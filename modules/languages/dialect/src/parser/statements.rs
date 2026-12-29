@@ -1,6 +1,5 @@
-use crate::{Block, Expr, ExprKind, Stmt, StmtKind};
-
 use super::{K, Parser, declarations::fragment_keyword};
+use crate::{Block, Expr, ExprKind, Stmt, StmtKind};
 
 impl Parser<'_> {
     pub(super) fn block(&mut self, remaining: usize) -> Block {
@@ -62,7 +61,7 @@ impl Parser<'_> {
                 };
                 self.expect(K::Semicolon, "expected ';' after return");
                 StmtKind::Return(value)
-            }
+            },
             "let" | "const" | "var" => self.local(remaining),
             "while" => {
                 if remaining == 0 {
@@ -76,7 +75,7 @@ impl Parser<'_> {
                 let body = self.block(remaining - 1);
                 self.height = siblings.max(self.height + 1);
                 StmtKind::While { condition, body }
-            }
+            },
             _ => self.value_statement(remaining, tail)?,
         };
         self.finish();

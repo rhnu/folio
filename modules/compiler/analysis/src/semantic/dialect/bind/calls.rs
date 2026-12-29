@@ -1,0 +1,338 @@
+//! Resolve call targets once. Preserve written argument order separately from
+//! parameter slots, so later evaluation and inlining have identical effects.
+use folio_hir::{Argument, CallTarget, Dispatch};
+
+use super::{
+    super::Import, Binder, Binding, E, Entry, ExprId, ParameterDefault, ReceiverKind, SourceSpan,
+    Symbol, Type, ast, display, reference,
+};
+
+struct Callable {
+    name: String,
+    symbol: Symbol,
+    definition: Option<SourceSpan>,
+    dispatch: Dispatch,
+    result: Type,
+    parameters: Vec<(String, Type, ParameterDefault)>,
+}
+
+impl Binder<'_> {
+    pub(super) fn call(
+        &mut self,
+        receiver: Option<ExprId>,
+        name: &ast::Name,
+        args: &[ast::Argument],
+        at: SourceSpan,
+    ) -> ExprId {
+        let here = self.at(name.range);
+        let Some(target) = self.callable(receiver, name) else {
+            for arg in args {
+                self.expr(&arg.value);
+            }
+            return self.missing(at);
+        };
+        let user_name = reference(self.file, name);
+        let binding = Binding {
+            name: user_name.clone(),
+            symbol: target.symbol.clone(),
+            definition: target.definition,
+        };
+        self.facts.record(
+            here,
+            binding.symbol.clone(),
+            target.result.clone(),
+            binding.definition,
+            false,
+        );
+        let callee_kind = match receiver {
+            Some(owner) => E::Member {
+                owner,
+                name: user_name,
+            },
+            None => E::Reference(user_name),
+        };
+        let callee_span = if let Some(owner) = receiver {
+            self.at(super::TextRange {
+                start: self.nodes[owner].span.range.start,
+                end: here.range.end,
+            })
+        } else {
+            here
+        };
+        let callee = self.push(
+            callee_span,
+            target.result.clone(),
+            callee_kind,
+            Some(binding),
+        );
+        let mut seen = vec![false; target.parameters.len()];
+        let arguments = self.arguments(&target, args, &mut seen);
+        let mut defaults = vec![None; target.parameters.len()];
+        for (index, (param, ty, default)) in target.parameters.iter().enumerate() {
+            if seen[index] {
+                continue;
+            }
+            match default {
+                ParameterDefault::Literal(value) => {
+                    defaults[index] = Some((ty.clone(), value.clone()));
+                },
+                ParameterDefault::Required => self.facts.error(
+                    here,
+                    "folio.missing-argument",
+                    format!("missing argument {param}"),
+                ),
+                ParameterDefault::Unknown => self.facts.error(
+                    here,
+                    "folio.unknown-default",
+                    format!("provide {param} explicitly. PEX does not preserve parameter defaults"),
+                ),
+            }
+        }
+        let target_info = CallTarget {
+            name: target.name,
+            dispatch: target.dispatch,
+            parameters: target.parameters.into_iter().map(|(_, ty, _)| ty).collect(),
+        };
+        self.push(
+            at,
+            target.result,
+            E::Call {
+                callee,
+                target: Some(target_info),
+                arguments,
+                parameter_defaults: defaults,
+            },
+            None,
+        )
+    }
+
+    fn arguments(
+        &mut self,
+        target: &Callable,
+        args: &[ast::Argument],
+        seen: &mut [bool],
+    ) -> Vec<Argument> {
+        let mut named = false;
+        let mut arguments = Vec::with_capacity(args.len());
+        for (ordinal, arg) in args.iter().enumerate() {
+            let value = self.expr(&arg.value);
+            let location = self.at(arg.range);
+            let parameter = if let Some(label) = &arg.label {
+                named = true;
+                let slot = target
+                    .parameters
+                    .iter()
+                    .position(|(n, ..)| n == &label.text);
+                if slot.is_none() {
+                    self.facts.error(
+                        self.at(label.range),
+                        "folio.unknown-argument",
+                        format!("no parameter named {}", label.text),
+                    );
+                }
+                slot
+            } else {
+                if named {
+                    self.facts.error(
+                        location,
+                        "folio.argument-order",
+                        "positional arguments must precede named arguments",
+                    );
+                }
+                if ordinal < target.parameters.len() {
+                    Some(ordinal)
+                } else {
+                    self.facts
+                        .error(location, "folio.too-many-arguments", "extra argument");
+                    None
+                }
+            };
+            if let Some(index) = parameter {
+                let (parameter_name, ty, _) = &target.parameters[index];
+                if std::mem::replace(&mut seen[index], true) {
+                    self.facts.error(
+                        location,
+                        "folio.duplicate-argument",
+                        format!("{parameter_name} is supplied twice"),
+                    );
+                }
+                if let Some(label) = &arg.label {
+                    if let Some(function) = target.definition {
+                        self.facts.labels.push(super::super::Label {
+                            span: self.at(label.range),
+                            function,
+                            index,
+                        });
+                    } else {
+                        let symbol = Symbol::Parameter {
+                            owner: Box::new(target.symbol.clone()),
+                            name: parameter_name.clone(),
+                        };
+                        self.facts
+                            .record(self.at(label.range), symbol, ty.clone(), None, false);
+                    }
+                }
+                self.coerce(value, ty);
+            }
+            arguments.push(Argument {
+                value,
+                label: arg.label.as_ref().map(|label| reference(self.file, label)),
+                parameter,
+            });
+        }
+        arguments
+    }
+
+    fn callable(&mut self, receiver: Option<ExprId>, name: &ast::Name) -> Option<Callable> {
+        let here = self.at(name.range);
+        let receiver_ty = receiver.map(|id| self.ty(id));
+        let receiver_kind = receiver.map(|id| self.nodes[id].receiver_kind());
+        let caller = &self.scope.owner;
+        let mut imported = false;
+        if matches!(receiver_ty, Some(Type::Error)) {
+            return None;
+        }
+        if matches!(receiver_ty, Some(Type::Nullable(_))) {
+            self.facts.error(
+                here,
+                "folio.nullable-receiver",
+                "check for none or use ?. before calling this method",
+            );
+            return None;
+        }
+        let mut entry = match &receiver_ty {
+            Some(Type::Script(owner)) => self.world.entry(owner, &name.text, true),
+            None => self.world.entry(caller, &name.text, true),
+            _ => None,
+        };
+        if receiver.is_none() {
+            if self.locals.contains_key(&name.text) {
+                self.facts.error(
+                    here,
+                    "folio.not-callable",
+                    "a local variable is not callable",
+                );
+                return None;
+            }
+            if entry.is_none()
+                && let Some(Import::Member(owner, member)) = self.scope.imports.get(&name.text)
+            {
+                imported = true;
+                entry = self.world.entry(owner, member, true);
+            }
+        }
+        if let Some(entry) = entry {
+            return self.member_call(entry, receiver, receiver_kind, imported, here);
+        }
+        if let Some(intrinsic) = crate::intrinsic_signature(&name.text, receiver_ty.as_ref())
+            && intrinsic.callable
+            && intrinsic.name == name.text
+        {
+            if (receiver.is_none() && self.global)
+                || matches!(
+                    receiver_kind,
+                    Some(ReceiverKind::Script | ReceiverKind::Parent)
+                )
+            {
+                self.facts.error(
+                    here,
+                    "folio.instance-required",
+                    "this operation needs an instance",
+                );
+                return None;
+            }
+            let dispatch = if let Some(array) =
+                receiver.filter(|_| matches!(receiver_ty, Some(Type::Array(_))))
+            {
+                Dispatch::ArrayFind {
+                    array,
+                    reverse: name.text == "RFind",
+                }
+            } else {
+                Dispatch::Method { receiver }
+            };
+            return Some(Callable {
+                symbol: Symbol::Intrinsic {
+                    name: intrinsic.name.clone(),
+                },
+                name: intrinsic.name,
+                definition: None,
+                dispatch,
+                result: intrinsic.result,
+                parameters: intrinsic.parameters,
+            });
+        }
+        let owner = receiver_ty.as_ref().map_or_else(|| caller.clone(), display);
+        self.facts.error(
+            here,
+            "folio.unknown-function",
+            format!(
+                "no function {owner}.{} (spelling is case-sensitive)",
+                name.text
+            ),
+        );
+        None
+    }
+
+    fn member_call(
+        &mut self,
+        entry: Entry,
+        receiver: Option<ExprId>,
+        kind: Option<ReceiverKind>,
+        imported: bool,
+        at: SourceSpan,
+    ) -> Option<Callable> {
+        let caller = &self.scope.owner;
+        if !entry.callable() {
+            self.facts.conflict(
+                at,
+                "folio.not-callable",
+                format!("{} is not a function or event", entry.info.name),
+                entry.info.definition,
+            );
+            return None;
+        }
+        if !entry.visible(caller) {
+            self.facts.conflict(
+                at,
+                "folio.inaccessible-member",
+                format!("{} is private to {}", entry.info.name, entry.owner()),
+                entry.info.definition,
+            );
+        }
+        let dispatch = if entry.info.global {
+            if receiver.is_some() && kind != Some(ReceiverKind::Script) {
+                self.facts.error(
+                    at,
+                    "folio.global-receiver",
+                    "use a script or module name to call a global function",
+                );
+            }
+            Dispatch::Global {
+                script: entry.owner().into(),
+            }
+        } else {
+            if kind == Some(ReceiverKind::Script) || imported || (receiver.is_none() && self.global)
+            {
+                self.facts.error(
+                    at,
+                    "folio.instance-required",
+                    "an instance function requires a receiver",
+                );
+            }
+            match kind {
+                Some(ReceiverKind::Parent) => Dispatch::Parent,
+                Some(ReceiverKind::SelfRef) => Dispatch::Method { receiver: None },
+                _ => Dispatch::Method { receiver },
+            }
+        };
+        Some(Callable {
+            name: entry.runtime().to_owned(),
+            symbol: entry.symbol,
+            definition: entry.info.definition,
+            dispatch,
+            result: entry.info.ty,
+            parameters: entry.info.parameters,
+        })
+    }
+}

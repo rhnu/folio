@@ -89,9 +89,7 @@ enum PropertyForm {
 }
 
 impl PropertyForm {
-    fn auto(&self) -> bool {
-        matches!(self, Self::Auto | Self::AutoReadOnly)
-    }
+    fn auto(&self) -> bool { matches!(self, Self::Auto | Self::AutoReadOnly) }
 
     fn readable(&self) -> bool {
         !matches!(
@@ -169,12 +167,11 @@ impl MemberTable {
 }
 
 struct World {
+    folio: dialect::Catalog,
     scripts: BTreeMap<String, Arc<ScriptInfo>>,
 }
 
-fn key(name: &str) -> String {
-    name.to_ascii_lowercase()
-}
+fn key(name: &str) -> String { name.to_ascii_lowercase() }
 
 fn state_runtime_intrinsic_type(name: &str) -> Option<Type> {
     crate::intrinsic_signature(name, None).map(|signature| signature.result)
@@ -278,16 +275,17 @@ fn source_declaration_node(
 }
 
 /// Body binding and isolated replacement compilation share the selected declarations.
-struct Signatures {
+struct Signatures<'a> {
+    program: dialect::Program<'a>,
     analysis: WorkingAnalysis,
     world: World,
     roots: BTreeMap<OwnerId, String>,
 }
 
-fn collect_signatures(
-    view: &AnalysisView,
+fn collect_signatures<'a>(
+    view: &'a AnalysisView,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Signatures, AnalysisCancelled> {
+) -> Result<Signatures<'a>, AnalysisCancelled> {
     if cancelled() {
         return Err(AnalysisCancelled);
     }
@@ -298,16 +296,21 @@ fn collect_signatures(
         project_diagnostics: Vec::new(),
     };
     let mut world = World {
+        folio: dialect::Catalog::default(),
         scripts: BTreeMap::new(),
     };
     let mut roots = BTreeMap::new();
     collect_source_scripts(view, cancelled, &mut analysis, &mut world, &mut roots)?;
+    let mut program =
+        dialect::Program::collect(view, &mut analysis, &mut world, &mut roots, cancelled)?;
     for (&owner, name) in &roots {
         analysis.index.scripts.insert(name.clone(), owner);
     }
     collect_external_scripts(view, cancelled, &mut analysis, &mut world)?;
     collect_source_members(view, cancelled, &mut analysis, &mut world, &roots)?;
+    program.signatures(&mut analysis, &mut world, cancelled)?;
     Ok(Signatures {
+        program,
         analysis,
         world,
         roots,
@@ -321,10 +324,12 @@ pub(super) fn analyze_with_cancel(
 ) -> Result<Analysis, AnalysisCancelled> {
     let started = std::time::Instant::now();
     let Signatures {
+        program,
         mut analysis,
         mut world,
         roots,
     } = collect_signatures(view, cancelled)?;
+    program.bind(view, &mut analysis, &mut world, cancelled)?;
     let mut reusable = reuse::reusable_units(view, &analysis, &mut world, &roots, cancelled)?;
     let pending = reuse::pending_units(&roots, &reusable, &mut analysis, cancelled)?;
     export_inherited_members(&mut analysis, &world, &pending, cancelled)?;
@@ -359,6 +364,7 @@ pub(super) fn analyze_with_cancel(
             cancelled,
         )?;
     }
+    dialect::attach_modules(&mut analysis, &world, cancelled)?;
     export_referenced_members(&mut analysis, &world, &pending, cancelled)?;
     if cancelled() {
         return Err(AnalysisCancelled);
@@ -375,7 +381,16 @@ pub(super) fn analyze_with_cancel(
             revision: view
                 .revision(owner.file)
                 .expect("unit has a primary declaration"),
-            script: Arc::new(result.script),
+            // Target diagnostics are keyed by the identity of the final HIR.
+            // A module body or source position change is visible in that HIR.
+            script: view
+                .completed()
+                .and_then(|previous| previous.units.get(&owner))
+                .filter(|unit| {
+                    unit.script.language == crate::SourceLanguage::Folio
+                        && *unit.script == result.script
+                })
+                .map_or_else(|| Arc::new(result.script), |old| Arc::clone(&old.script)),
             diagnostics: result.diagnostics,
         });
         analysis.index.register(owner, &unit.script);
@@ -389,17 +404,20 @@ pub(super) fn analyze_with_cancel(
         }
         units.insert(owner, unit);
     }
-    Ok(Analysis {
+    let mut result = Analysis {
         roots,
         units,
         index: analysis.index,
         diagnostics: analysis.diagnostics,
         project_diagnostics: analysis.project_diagnostics,
         world,
-    })
+    };
+    result.resolve_labels();
+    Ok(result)
 }
 
 mod contracts;
+mod dialect;
 mod exports;
 mod member;
 mod pipeline;

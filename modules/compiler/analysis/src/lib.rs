@@ -22,9 +22,22 @@ pub use intrinsics::{IntrinsicSignature, intrinsic_signature};
 /// Visible semantic name with an optional real source definition.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompletionCandidate {
+    /// Original exact spelling or local import alias when distinct from the runtime name.
+    pub spelling: Option<String>,
     pub symbol: folio_hir::Symbol,
     pub ty: Type,
     pub definition: Option<SourceSpan>,
+}
+
+/// A physical source occurrence, including names without executable expressions
+/// (imports, type references, named arguments and implementation headers).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FolioOccurrence {
+    pub span: SourceSpan,
+    pub symbol: folio_hir::Symbol,
+    pub definition: Option<SourceSpan>,
+    pub ty: Type,
+    pub declaration: bool,
 }
 
 /// An analysis request was abandoned before its result was published to the view.
@@ -50,7 +63,7 @@ impl Syntax {
         match language {
             SourceLanguage::Papyrus(dialect) => {
                 Self::Papyrus(Arc::new(folio_papyrus::parse(text, dialect)))
-            }
+            },
             SourceLanguage::Folio => Self::Folio(Arc::new(folio_dialect::parse(text))),
         }
     }
@@ -142,9 +155,7 @@ pub struct AnalysisHost {
 }
 
 impl AnalysisHost {
-    pub fn new() -> Self {
-        Self::default()
-    }
+    pub fn new() -> Self { Self::default() }
 
     /// Replaces the selected external API snapshots independently of editable files.
     pub fn set_external_declarations(&mut self, bundles: Vec<DeclarationBundle>) {
@@ -244,11 +255,11 @@ impl AnalysisHost {
             match edit {
                 InputEdit::Remove { .. } if !self.active.contains_key(&file) => {
                     return Err(InputError::UnknownFile(file));
-                }
+                },
                 InputEdit::Upsert { text, .. } if text.len() > u32::MAX as usize => {
                     return Err(InputError::TextTooLarge(file));
-                }
-                _ => {}
+                },
+                _ => {},
             }
         }
         if edits.is_empty() {
@@ -345,9 +356,7 @@ impl AnalysisHost {
 
     /// Materializes one coherent result set; it can outlive later host edits.
     #[tracing::instrument(skip(self), fields(generation = self.generation, phase = "analysis.query"))]
-    pub fn view(&self) -> AnalysisView {
-        self.view.get_or_init(|| self.materialize_view()).clone()
-    }
+    pub fn view(&self) -> AnalysisView { self.view.get_or_init(|| self.materialize_view()).clone() }
 
     /// Retains complete semantic facts until an actual host input changes.
     fn materialize_view(&self) -> AnalysisView {
@@ -419,13 +428,9 @@ impl AnalysisView {
         self.external_declarations.script(name)
     }
 
-    pub fn user_flags(&self) -> &[folio_profiles::UserFlag] {
-        &self.user_flags
-    }
+    pub fn user_flags(&self) -> &[folio_profiles::UserFlag] { &self.user_flags }
 
-    pub fn fill_missing_arguments(&self) -> bool {
-        self.fill_missing_arguments
-    }
+    pub fn fill_missing_arguments(&self) -> bool { self.fill_missing_arguments }
 
     /// Enumerates matching names through the checker's selected world and lookup precedence.
     /// The prefix is ASCII case insensitive; cancellation never returns partial candidates.
@@ -509,13 +514,9 @@ impl AnalysisView {
         })
     }
 
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
+    pub fn generation(&self) -> u64 { self.generation }
 
-    pub fn file_ids(&self) -> impl Iterator<Item = FileId> + '_ {
-        self.files.keys().copied()
-    }
+    pub fn file_ids(&self) -> impl Iterator<Item = FileId> + '_ { self.files.keys().copied() }
 
     pub fn revision(&self, file: FileId) -> Option<Revision> {
         self.files.get(&file).map(|item| item.revision)
@@ -580,9 +581,7 @@ impl AnalysisView {
     }
 
     /// Check the complete diagnostic set without copying it into an adapter.
-    pub fn has_errors(&self) -> bool {
-        self.semantic().has_errors()
-    }
+    pub fn has_errors(&self) -> bool { self.semantic().has_errors() }
 
     /// Reports syntax and semantic problems for one editable source file.
     pub fn diagnostics(&self, file: FileId) -> Option<Vec<Diagnostic>> {
@@ -623,8 +622,7 @@ impl AnalysisView {
             .scripts
             .get(&name.to_ascii_lowercase())
             .and_then(|owner| index.sources.get(owner))
-            .map(|files| files.iter().copied().collect())
-            .unwrap_or_default()
+            .map_or_default(|files| files.iter().copied().collect())
     }
 
     pub fn script_at(&self, file: FileId, offset: usize) -> Option<Arc<Script>> {
@@ -647,6 +645,17 @@ impl AnalysisView {
             .filter_map(|part| analysis.units.get(&part.owner))
             .map(|unit| Arc::clone(&unit.script))
             .collect()
+    }
+
+    /// Exact names, ordered by physical byte offset. Helpers copied for code generation
+    /// do not introduce new source occurrences.
+    pub fn folio_occurrences(&self, file: FileId) -> &[FolioOccurrence] {
+        self.semantic().folio_occurrences(file)
+    }
+
+    /// Includes every selected Folio script, projected to its Papyrus interface.
+    pub fn folio_exports(&self) -> Vec<folio_format_declarations::Script> {
+        self.semantic().folio_exports()
     }
 
     /// Definition IDs are only valid within the view that produced them.
@@ -675,6 +684,13 @@ impl AnalysisView {
 
     /// Finds the type of the smallest expression covering a UTF-8 byte offset.
     pub fn type_at(&self, file: FileId, offset: usize) -> Option<Type> {
+        if let Some(item) = self
+            .folio_occurrences(file)
+            .iter()
+            .find(|item| item.span.range.start <= offset && offset < item.span.range.end)
+        {
+            return Some(item.ty.clone());
+        }
         self.script_at(file, offset)?
             .expression_at(file, offset)
             .map(|(_, fact)| fact.ty.clone())
@@ -682,6 +698,13 @@ impl AnalysisView {
 
     /// Finds a source definition for a bound name; external declarations have no local span.
     pub fn definition(&self, file: FileId, offset: usize) -> Option<SourceSpan> {
+        if let Some(item) = self
+            .folio_occurrences(file)
+            .iter()
+            .find(|item| item.span.range.start <= offset && offset < item.span.range.end)
+        {
+            return item.definition;
+        }
         let script = self.script_at(file, offset)?;
         script
             .expressions()

@@ -11,9 +11,7 @@ fn modifier(word: &str) -> bool {
     )
 }
 
-pub(super) fn fragment_keyword(word: &str) -> bool {
-    matches!(word, "script" | "impl" | "module")
-}
+pub(super) fn fragment_keyword(word: &str) -> bool { matches!(word, "script" | "impl" | "module") }
 
 impl Parser<'_> {
     pub(super) fn fragments(&mut self) -> Vec<Fragment> {
@@ -30,7 +28,7 @@ impl Parser<'_> {
                 _ => {
                     self.unexpected("expected a script, impl or module declaration");
                     continue;
-                }
+                },
             };
             self.wrap(checkpoint, node);
             self.bump();
@@ -159,7 +157,7 @@ impl Parser<'_> {
                     self.unexpected("expected a member declaration");
                 }
                 return None;
-            }
+            },
         };
         self.wrap(checkpoint, node);
         self.bump();
@@ -173,7 +171,7 @@ impl Parser<'_> {
                 let binding = self.binding(keyword, MAX_NESTING);
                 self.expect(K::Semicolon, "expected ';' after binding");
                 MemberKind::Binding(binding)
-            }
+            },
         };
         self.finish();
         Some(Member {

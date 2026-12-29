@@ -187,6 +187,16 @@ impl Scope<'_> {
                 format!("ambiguous imported member {}", name.text),
                 name.span,
             );
+        } else if let Some(definition) = std::iter::once(&self.script.name)
+            .chain(self.imports.iter())
+            .find_map(|owner| self.world.hidden_definition(owner, &name.text))
+        {
+            self.issue_related(
+                "semantic.not-exported",
+                format!("{} is not exported to Papyrus", name.text),
+                name.span,
+                Some(definition),
+            );
         } else {
             self.issue(
                 "semantic.unknown-name",
@@ -216,7 +226,7 @@ impl Scope<'_> {
         let member = match &owner.ty {
             Type::Script(script) => {
                 self.resolve_script_member(script, &name.text, access, Some(kind))
-            }
+            },
             _ => None,
         };
         if !selects_value(access, member.map(|(_, item)| item.kind))
@@ -252,7 +262,14 @@ impl Scope<'_> {
             return (Type::Error, None);
         };
         let Some((script, member)) = member else {
-            if self.world.scripts.contains_key(&key(script_name)) {
+            if let Some(definition) = self.world.hidden_definition(script_name, &name.text) {
+                self.issue_related(
+                    "semantic.not-exported",
+                    format!("{} is not exported to Papyrus", name.text),
+                    name.span,
+                    Some(definition),
+                );
+            } else if self.world.scripts.contains_key(&key(script_name)) {
                 self.issue(
                     "semantic.unknown-member",
                     format!("unknown member {}", name.text),

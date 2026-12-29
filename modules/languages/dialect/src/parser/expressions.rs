@@ -1,6 +1,5 @@
-use crate::{Argument, Expr, ExprKind, is_keyword};
-
 use super::{K, Parser};
+use crate::{Argument, Expr, ExprKind, is_keyword};
 
 /// High binding powers attach first. Null coalescing associates to the right.
 fn extension(word: &str) -> Option<(K, u8)> {
@@ -80,7 +79,7 @@ impl Parser<'_> {
                     receiver: left,
                     index: Box::new(index),
                 }
-            }
+            },
             K::CastExpr => ExprKind::Cast {
                 value: left,
                 ty: self.type_ref(true),
@@ -143,14 +142,14 @@ impl Parser<'_> {
             ) =>
             {
                 K::LiteralExpr
-            }
+            },
             _ => {
                 let range = self.missing("expected an expression");
                 return Expr {
                     kind: ExprKind::Error,
                     range,
                 };
-            }
+            },
         };
         if remaining == 0 && !matches!(node, K::LiteralExpr | K::NameExpr) {
             self.nesting_error();
@@ -165,12 +164,12 @@ impl Parser<'_> {
             K::LiteralExpr => {
                 self.bump();
                 ExprKind::Literal(word.into())
-            }
+            },
             _ => {
                 let nested = self.nested_prefix(node, remaining - 1);
                 self.height += 1;
                 nested
-            }
+            },
         };
         self.finish();
         Expr {
@@ -195,7 +194,7 @@ impl Parser<'_> {
                     element,
                     length: Box::new(length),
                 }
-            }
+            },
             K::UnaryExpr => ExprKind::Unary {
                 op: word.into(),
                 operand: Box::new(self.subexpression(15, remaining)),
@@ -205,7 +204,7 @@ impl Parser<'_> {
                 let inner = self.expression(remaining);
                 self.expect(K::RParen, "expected closing ')'");
                 inner.kind
-            }
+            },
         }
     }
 

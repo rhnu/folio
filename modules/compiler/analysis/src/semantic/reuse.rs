@@ -8,9 +8,7 @@ use super::{
 };
 
 impl AnalysisView {
-    fn completed(&self) -> Option<&Analysis> {
-        self.previous.as_ref()?.get()
-    }
+    pub(super) fn completed(&self) -> Option<&Analysis> { self.previous.as_ref()?.get() }
 
     /// An owner revision includes the dialect and text. Project policy changes discard the baseline.
     fn unchanged(&self, owner: OwnerId) -> Option<&AnalyzedUnit> {
@@ -138,7 +136,13 @@ pub(super) fn reusable_units(
         let new = &analysis.units[&owner].script;
         // Include locations, defaults, flags and property forms. Stale definitions are observable in the IDE.
         if prior == current
-            && old.members == new.members
+            && old
+                .members
+                .iter()
+                .enumerate()
+                .filter(|(id, _)| !old.module_helpers.contains(&folio_hir::MemberId(*id)))
+                .map(|(_, member)| member)
+                .eq(new.members.iter())
             && old.states == new.states
             && old.flags == new.flags
         {

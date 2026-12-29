@@ -9,47 +9,18 @@ pub struct LexToken {
 }
 
 impl LexToken {
-    pub fn text<'a>(&self, source: &'a str) -> &'a str {
-        &source[self.range.start..self.range.end]
-    }
+    pub fn text<'a>(&self, source: &'a str) -> &'a str { &source[self.range.start..self.range.end] }
 }
 
-/// Keywords are case sensitive. Accessor names are contextual within a property.
-pub fn is_keyword(text: &str) -> bool {
-    matches!(
-        text,
-        "script"
-            | "impl"
-            | "module"
-            | "import"
-            | "as"
-            | "fn"
-            | "property"
-            | "event"
-            | "state"
-            | "pub"
-            | "export"
-            | "private"
-            | "inline"
-            | "global"
-            | "native"
-            | "auto"
-            | "override"
-            | "let"
-            | "var"
-            | "const"
-            | "if"
-            | "else"
-            | "while"
-            | "return"
-            | "true"
-            | "false"
-            | "none"
-            | "new"
-            | "self"
-            | "parent"
-    )
-}
+/// Reserved words are shared by parsing, rename and editor completion.
+/// Accessor names remain contextual within a property.
+pub const KEYWORDS: &[&str] = &[
+    "as", "auto", "const", "else", "event", "export", "false", "fn", "global", "if", "impl",
+    "import", "inline", "let", "module", "native", "new", "none", "override", "parent", "private",
+    "property", "pub", "return", "script", "self", "state", "true", "var", "while",
+];
+
+pub fn is_keyword(text: &str) -> bool { KEYWORDS.contains(&text) }
 
 pub fn is_identifier(text: &str) -> bool {
     let mut bytes = text.bytes();
@@ -58,9 +29,7 @@ pub fn is_identifier(text: &str) -> bool {
         && !is_keyword(text)
 }
 
-fn identifier_part(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
+fn identifier_part(byte: u8) -> bool { byte.is_ascii_alphanumeric() || byte == b'_' }
 
 /// Preserve all original bytes. A line break has no grammatical significance.
 pub fn lex(source: &str) -> Vec<LexToken> {
@@ -86,7 +55,7 @@ fn token(source: &str) -> (K, usize) {
                 K::Comment,
                 source.find(['\r', '\n']).unwrap_or(source.len()),
             );
-        }
+        },
         [b'/', b'*', ..] => return comment(bytes),
         [b'"', ..] => return string(bytes),
         [b'0'..=b'9', ..] => return (K::Number, number_len(bytes)),
@@ -95,14 +64,14 @@ fn token(source: &str) -> (K, usize) {
                 K::Ident,
                 source.bytes().take_while(|b| identifier_part(*b)).count(),
             );
-        }
+        },
         [b, ..] if b.is_ascii_whitespace() => {
             return (
                 K::Whitespace,
                 source.bytes().take_while(u8::is_ascii_whitespace).count(),
             );
-        }
-        _ => {}
+        },
+        _ => {},
     }
     let pair = match bytes.get(..2) {
         Some(b"?.") => K::SafeDot,
@@ -151,7 +120,7 @@ fn token(source: &str) -> (K, usize) {
                 K::Unknown,
                 source.chars().next().expect("nonempty source").len_utf8(),
             );
-        }
+        },
     };
     (kind, 1)
 }
@@ -199,11 +168,11 @@ fn comment(bytes: &[u8]) -> (K, usize) {
                 if level == 0 {
                     return (K::Comment, cursor + 2);
                 }
-            }
+            },
             _ => {
                 cursor += 1;
                 continue;
-            }
+            },
         }
         cursor += 2;
     }

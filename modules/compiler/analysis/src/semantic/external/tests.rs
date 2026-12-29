@@ -69,6 +69,7 @@ fn cancelled_external_state_validation_retries_without_partial_diagnostics() {
     let view = host.view();
     let external = &view.external_declarations;
     let world = World {
+        folio: super::super::dialect::Catalog::default(),
         scripts: BTreeMap::from([("api".into(), Arc::clone(&external.entries[0].info))]),
     };
     // A single project entry must still yield during its state-member checks.

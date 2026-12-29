@@ -1,8 +1,9 @@
 //! The identity of a compilation unit is its main declaration. File offsets are
 //! only used to select the appropriate part of the unit for an editor query.
+use std::collections::{BTreeMap, BTreeSet};
+
 use folio_hir::{DefId, MemberId, OwnerId, Script};
 use folio_source::{FileId, SourceSpan, TextRange};
-use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Fragment {
@@ -55,9 +56,7 @@ impl DefinitionIndex {
         self.definitions.get(&span).copied()
     }
 
-    pub fn body(&self, def: DefId) -> Option<usize> {
-        self.bodies.get(&def).copied()
-    }
+    pub fn body(&self, def: DefId) -> Option<usize> { self.bodies.get(&def).copied() }
 
     pub fn at(&self, file: FileId, byte: usize) -> Option<OwnerId> {
         let parts = self.parts.get(&file)?;

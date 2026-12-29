@@ -28,6 +28,23 @@ impl Scope<'_> {
         self.diagnostics.push(diagnostic(code, message, at));
     }
 
+    fn issue_related(
+        &mut self,
+        code: &str,
+        message: impl Into<String>,
+        at: SourceSpan,
+        definition: Option<SourceSpan>,
+    ) {
+        let mut issue = diagnostic(code, message, at);
+        if let Some(span) = definition {
+            issue.related.push(folio_diagnostics::RelatedLocation {
+                span,
+                message: "member declared here".into(),
+            });
+        }
+        self.diagnostics.push(issue);
+    }
+
     pub(super) fn collect_parameters(&mut self) {
         for parameter in &self.member.parameters {
             let name = &parameter.name;
@@ -112,7 +129,7 @@ impl Scope<'_> {
                     span: span(self.file, &node),
                     value,
                 })
-            }
+            },
             SyntaxKind::VariableDecl => self.local_variable(&node),
             SyntaxKind::AssignmentStmt => Some(self.assignment_statement(&node)),
             SyntaxKind::IfStmt => self.conditional_statement(&node),
@@ -128,7 +145,7 @@ impl Scope<'_> {
                     condition,
                     body,
                 })
-            }
+            },
             kind if is_expression(kind) => Some(Statement::Expression(self.expr(&node))),
             _ => Some(Statement::Error(span(self.file, &node))),
         }

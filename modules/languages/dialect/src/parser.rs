@@ -56,17 +56,11 @@ impl<'a> Parser<'a> {
             .filter(|token| !token.kind.is_trivia())
     }
 
-    fn current(&self) -> Option<LexToken> {
-        self.significant().next()
-    }
+    fn current(&self) -> Option<LexToken> { self.significant().next() }
 
-    fn text(&self) -> &'a str {
-        self.current().map_or("", |token| token.text(self.source))
-    }
+    fn text(&self) -> &'a str { self.current().map_or("", |token| token.text(self.source)) }
 
-    fn at(&self, kind: K) -> bool {
-        self.current().is_some_and(|token| token.kind == kind)
-    }
+    fn at(&self, kind: K) -> bool { self.current().is_some_and(|token| token.kind == kind) }
 
     fn start(&self) -> usize {
         self.current()
@@ -94,9 +88,7 @@ impl<'a> Parser<'a> {
         self.builder.start_node_at(checkpoint, kind.raw());
     }
 
-    fn finish(&mut self) {
-        self.builder.finish_node();
-    }
+    fn finish(&mut self) { self.builder.finish_node(); }
 
     fn emit(&mut self, token: LexToken) {
         let issue = match token.kind {
@@ -222,7 +214,7 @@ impl<'a> Parser<'a> {
                 K::RBrace | K::RParen | K::RBracket | K::Comma | K::Semicolon if open == 0 => break,
                 K::LBrace | K::LParen | K::LBracket => open += 1,
                 K::RBrace | K::RParen | K::RBracket => open -= 1,
-                _ => {}
+                _ => {},
             }
             self.bump();
         }

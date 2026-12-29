@@ -37,9 +37,7 @@ impl SyntaxKind {
         )
     }
 
-    pub(crate) fn raw(self) -> rowan::SyntaxKind {
-        rowan::SyntaxKind(self as u16)
-    }
+    pub(crate) fn raw(self) -> rowan::SyntaxKind { rowan::SyntaxKind(self as u16) }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -48,17 +46,14 @@ pub enum DialectLanguage {}
 impl Language for DialectLanguage {
     type Kind = SyntaxKind;
 
-    fn kind_from_raw(raw: rowan::SyntaxKind) -> SyntaxKind {
-        KINDS[usize::from(raw.0)]
-    }
+    fn kind_from_raw(raw: rowan::SyntaxKind) -> SyntaxKind { KINDS[usize::from(raw.0)] }
 
-    fn kind_to_raw(kind: SyntaxKind) -> rowan::SyntaxKind {
-        kind.raw()
-    }
+    fn kind_to_raw(kind: SyntaxKind) -> rowan::SyntaxKind { kind.raw() }
 }
 
 pub type SyntaxNode = rowan::SyntaxNode<DialectLanguage>;
 pub type SyntaxToken = rowan::SyntaxToken<DialectLanguage>;
+pub type SyntaxElement = rowan::SyntaxElement<DialectLanguage>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SyntaxError {
@@ -86,7 +81,5 @@ pub struct Parse {
 }
 
 impl Parse {
-    pub fn syntax(&self) -> SyntaxNode {
-        SyntaxNode::new_root(self.green.clone())
-    }
+    pub fn syntax(&self) -> SyntaxNode { SyntaxNode::new_root(self.green.clone()) }
 }

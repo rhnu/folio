@@ -51,7 +51,7 @@ pub(super) fn export_inherited_members(
                 let (identity, inherited_member) = match &member.symbol {
                     Symbol::Member { name, .. } => {
                         (key(name), parent.members.callables.get(&key(name)))
-                    }
+                    },
                     Symbol::StateMember { state, name, .. } => (
                         format!("{}:{}", key(state), key(name)),
                         parent
@@ -125,7 +125,8 @@ pub(super) fn export_referenced_members(
     let mut checks = Cancellation::new(cancelled);
     let mut source_members = HashMap::new();
     let mut exports = Vec::new();
-    for (&unit, script_key) in roots {
+    let runtime = roots.iter().map(|(&unit, name)| (unit, name.as_str()));
+    for (unit, script_key) in runtime.chain(world.folio.module_owners()) {
         checks.check()?;
         let script = &analysis.units[&unit].script;
         let mut seen = HashSet::new();
@@ -177,7 +178,7 @@ pub(super) fn export_referenced_members(
                             index.insert(SymbolKey::new(&member.symbol), member);
                         }
                         entry.insert(index)
-                    }
+                    },
                 };
                 if let Some(source) = members.get(&identity) {
                     referenced.push((*source).clone());
@@ -191,7 +192,7 @@ pub(super) fn export_referenced_members(
                         continue;
                     };
                     members
-                }
+                },
                 _ => continue,
             };
             if let Some(member) = members.get(&key(name)) {

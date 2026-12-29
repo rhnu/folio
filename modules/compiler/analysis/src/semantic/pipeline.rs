@@ -210,9 +210,9 @@ pub(super) fn collect_source_members(
                         },
                     );
                     continue;
-                }
+                },
                 Declaration::Script { .. } | Declaration::Import { .. } => continue,
-                _ => {}
+                _ => {},
             }
             let Some(node) = source_declaration_node(view, file, item.range) else {
                 continue;
@@ -308,9 +308,7 @@ fn register_source_member(
 }
 
 impl UnitAnalysis {
-    pub(super) fn source_script(&self) -> &Script {
-        self.prior.as_deref().unwrap_or(&self.script)
-    }
+    pub(super) fn source_script(&self) -> &Script { self.prior.as_deref().unwrap_or(&self.script) }
 
     /// Use the same declaration node for header documentation and both name locations.
     fn collect_header(
@@ -409,7 +407,7 @@ fn source_member_shape(declaration: &Declaration) -> (HirMemberKind, Vec<String>
                 },
                 flags.clone(),
             )
-        }
+        },
         Declaration::Function { modifiers, .. } | Declaration::Event { modifiers, .. } => (
             HirMemberKind::Function {
                 event: matches!(declaration, Declaration::Event { .. }),

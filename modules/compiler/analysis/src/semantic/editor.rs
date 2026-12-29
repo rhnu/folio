@@ -19,6 +19,11 @@ pub(crate) fn completion_candidates(
     view.try_warm_semantics(cancelled)?;
     checkpoint(cancelled)?;
     let analysis = view.semantic();
+    if view.language(file) == Some(crate::SourceLanguage::Folio) {
+        return super::dialect::editor::completion_candidates(
+            view, file, byte, receiver, prefix, cancelled,
+        );
+    }
     let Some(facts) = analysis.single(file) else {
         return Ok(Vec::new());
     };
@@ -201,6 +206,7 @@ impl<'a> CandidateCollector<'a> {
             self.names.insert(
                 name_key,
                 vec![crate::CompletionCandidate {
+                    spelling: None,
                     symbol: declaration.symbol.clone(),
                     ty: declaration.ty.clone(),
                     definition: Some(declaration.span),
@@ -293,6 +299,7 @@ impl<'a> CandidateCollector<'a> {
                         }
                     };
                     crate::CompletionCandidate {
+                        spelling: None,
                         symbol,
                         ty: member.ty.clone(),
                         definition: member.definition,
@@ -316,6 +323,7 @@ impl<'a> CandidateCollector<'a> {
             self.cancellation.check()?;
             self.names.entry(script_key.clone()).or_insert_with(|| {
                 vec![crate::CompletionCandidate {
+                    spelling: None,
                     symbol: Symbol::Script(script.name.clone()),
                     ty: Type::Script(script.name.clone()),
                     definition: script.definition,
@@ -363,6 +371,7 @@ impl<'a> CandidateCollector<'a> {
             if let [(owner, member)] = items.as_slice() {
                 self.names.entry(name_key).or_insert_with(|| {
                     vec![crate::CompletionCandidate {
+                        spelling: None,
                         symbol: Symbol::Member {
                             namespace: member.kind.namespace(),
                             script: owner.name.clone(),
@@ -379,7 +388,7 @@ impl<'a> CandidateCollector<'a> {
 }
 
 /// Normalized keys place every prefix match in one contiguous ordered range.
-fn prefix_entries<'a, T>(
+pub(super) fn prefix_entries<'a, T>(
     entries: &'a BTreeMap<String, T>,
     prefix: &'a str,
 ) -> impl Iterator<Item = (&'a String, &'a T)> {
