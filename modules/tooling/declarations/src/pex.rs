@@ -1,5 +1,7 @@
 //! Pure conversion of Skyrim PEX binaries into the API facts they actually retain.
 
+use std::collections::HashSet;
+
 use folio_format_declarations::{
     Member, MemberData, Parameter, ParameterDefault, PropertyAccess, Script, State, ValidatedBundle,
 };
@@ -83,14 +85,20 @@ fn extract_object(file: &PexFile, object: &folio_format_pex::PexObject) -> Scrip
     let auto_state = string(file, object.auto_state_name);
     let mut members = Vec::new();
     let mut states = Vec::new();
+    // A PEX string table may contain several IDs for the same Papyrus name.
+    let backing = object
+        .properties
+        .iter()
+        .filter_map(|property| property.auto_var)
+        .map(|id| string(file, id))
+        .filter(|name| !name.starts_with("::"))
+        .map(str::to_ascii_lowercase)
+        .collect::<HashSet<_>>();
     for variable in &object.variables {
         let variable_name = string(file, variable.name);
         // Generated auto-property storage has no independent source API.
         if variable_name.starts_with("::")
-            || object
-                .properties
-                .iter()
-                .any(|property| property.auto_var == Some(variable.name))
+            || (!backing.is_empty() && backing.contains(&variable_name.to_ascii_lowercase()))
         {
             continue;
         }

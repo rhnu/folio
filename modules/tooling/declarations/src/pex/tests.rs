@@ -1,7 +1,55 @@
 use folio_format_declarations::MemberKind;
-use folio_format_pex::{PexHeader, PexParameter};
+use folio_format_pex::{PexHeader, PexObject, PexParameter, PexProperty, PexValue, PexVariable};
 
 use super::*;
+
+#[test]
+fn automatic_property_storage_uses_ascii_name_identity_across_string_ids() {
+    let mut file = PexFile::default();
+    let empty = file.intern("").unwrap();
+    let int = file.intern("Int").unwrap();
+    let object = PexObject {
+        name: file.intern("Demo").unwrap(),
+        parent_class_name: empty,
+        documentation_string: empty,
+        user_flags: 0,
+        auto_state_name: empty,
+        variables: ["Backing", "Bac\u{212a}ing"]
+            .into_iter()
+            .map(|name| PexVariable {
+                name: file.intern(name).unwrap(),
+                type_name: int,
+                user_flags: 0,
+                default_value: PexValue::None,
+            })
+            .collect(),
+        properties: vec![PexProperty {
+            name: file.intern("Value").unwrap(),
+            type_name: int,
+            documentation_string: empty,
+            user_flags: 0,
+            is_readable: true,
+            is_writable: true,
+            is_auto: true,
+            auto_var: Some(file.intern("BACKING").unwrap()),
+            read_function: None,
+            write_function: None,
+        }],
+        states: vec![],
+    };
+    let script = extract_object(&file, &object);
+    assert_eq!(
+        script
+            .members
+            .iter()
+            .map(|m| (m.name.as_str(), m.kind()))
+            .collect::<Vec<_>>(),
+        [
+            ("Bac\u{212a}ing", MemberKind::Variable),
+            ("Value", MemberKind::Property)
+        ]
+    );
+}
 
 #[test]
 fn parameter_names_are_restored_only_from_unambiguous_folio_slots() {
