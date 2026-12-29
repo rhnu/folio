@@ -115,7 +115,7 @@ script Meter {
 }
 ```
 
-Use `@editor` on a writable automatic property to preserve its name and make it configurable in the Creation Kit. This annotation is independent of source visibility. Other properties are hidden from the editor. The compiler enforces access using project declarations. A PEX file alone cannot describe all three access levels or prevent name-based calls in the game.
+Use `@editor` on a writable automatic property to preserve its name and make it configurable in the Creation Kit. This annotation is independent of source visibility. The runtime property name stays reserved in descendants of either language, even with different capitalization or a private parent property. Other properties are hidden from the editor. The compiler enforces access using project declarations. A PEX file alone cannot describe all three access levels or prevent name-based calls in the game.
 
 ## Expressions and types
 

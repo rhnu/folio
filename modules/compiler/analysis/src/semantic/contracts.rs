@@ -21,9 +21,12 @@ pub(super) fn validate_world(
             .units
             .get_mut(&owner)
             .expect("source file script identities refer to initialized analysis files");
+        // Folio checks its full set of properties before projecting the
+        // Papyrus API, including restricted accessors and editor-only names.
+        let papyrus = file_analysis.source_script().language != folio_hir::SourceLanguage::Folio;
         let diagnostics = &mut file_analysis.diagnostics;
         let ancestry = collect_ancestry(world, script, None, &mut checks)?;
-        validate_contracts(script, &ancestry.parents, diagnostics, &mut checks)?;
+        validate_contracts(script, &ancestry.parents, papyrus, diagnostics, &mut checks)?;
         if let Some(parent) = &script.parent
             && let Some(parent_ref) = &file_analysis.script.parent
         {
@@ -60,7 +63,13 @@ pub(super) fn validate_external_world(
             continue;
         }
         let ancestry = collect_ancestry(world, script, Some(ancestors), &mut checks)?;
-        validate_contracts(script, &ancestry.parents, &mut diagnostics, &mut checks)?;
+        validate_contracts(
+            script,
+            &ancestry.parents,
+            true,
+            &mut diagnostics,
+            &mut checks,
+        )?;
         if let Some(parent) = &script.parent
             && ancestry.parents.is_empty()
         {
@@ -187,6 +196,7 @@ pub(super) fn validate_external_defaults(script: &ScriptInfo, diagnostics: &mut 
 fn validate_contracts(
     script: &ScriptInfo,
     parents: &[&ScriptInfo],
+    check_properties: bool,
     diagnostics: &mut Vec<Diagnostic>,
     checks: &mut Cancellation<'_>,
 ) -> Result<(), AnalysisCancelled> {
@@ -200,17 +210,24 @@ fn validate_contracts(
             ),
         });
     };
-    for (name, member) in &script.members.properties {
-        checks.check()?;
-        for parent in parents {
+    if check_properties {
+        for (name, member) in &script.members.properties {
             checks.check()?;
-            if parent.members.properties.contains_key(name) {
-                report(
-                    "semantic.property-override",
-                    member,
-                    format!("inherited property {} cannot be redefined", member.name),
-                );
-                break;
+            for parent in parents {
+                checks.check()?;
+                if parent.members.properties.contains_key(name)
+                    || parent.members.reserved_properties.contains(name)
+                {
+                    report(
+                        "semantic.property-override",
+                        member,
+                        format!(
+                            "inherited property {}.{} cannot be redefined",
+                            parent.name, member.name
+                        ),
+                    );
+                    break;
+                }
             }
         }
     }

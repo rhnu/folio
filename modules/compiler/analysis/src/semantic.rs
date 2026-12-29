@@ -128,6 +128,8 @@ struct ScriptInfo {
 struct MemberTable {
     fields: BTreeMap<String, MemberInfo>,
     properties: BTreeMap<String, MemberInfo>,
+    /// Runtime names occupied by properties outside the Papyrus source API.
+    reserved_properties: BTreeSet<String>,
     callables: BTreeMap<String, MemberInfo>,
 }
 

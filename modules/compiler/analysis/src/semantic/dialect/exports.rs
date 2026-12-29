@@ -44,6 +44,11 @@ pub(super) fn project(world: &mut World) {
         for entry in unit.names.members.values() {
             if let Some(info) = entry.exported() {
                 script.members.insert(key(&info.name), info);
+            } else if entry.info.kind == MemberKind::Property {
+                script
+                    .members
+                    .reserved_properties
+                    .insert(key(entry.runtime()));
             }
         }
         for ((state, _), entry) in &unit.names.states {

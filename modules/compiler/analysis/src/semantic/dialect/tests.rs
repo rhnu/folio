@@ -554,6 +554,23 @@ fn editor_exposure_and_source_access_are_independent() {
 }
 
 #[test]
+fn editor_only_names_are_reserved_for_papyrus_descendants_without_being_exported() {
+    let base = "script Base; property Slot:Int;";
+    let middle = "ScriptName Middle extends Base\n";
+    let child = "ScriptName Child extends Middle\nBool Property SLOT Auto\n";
+    let mut project = host(&[base, middle, child]);
+    valid(&project.view());
+    project
+        .apply_batch([edit(0, 2, "script Base; @editor property Slot:Int;")])
+        .unwrap();
+    let view = project.view();
+    assert_eq!(codes(&view, 2), ["semantic.property-override"]);
+    assert_eq!(view.folio_exports()[0].members, []);
+    project.apply_batch([edit(0, 3, base)]).unwrap();
+    valid(&project.view());
+}
+
+#[test]
 fn a_right_operand_can_invalidate_the_left_guard() {
     for body in [
         "if x != none && { x = none; true } { x } else { self }",
