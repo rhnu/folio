@@ -1,6 +1,61 @@
 use super::*;
 
 #[test]
+fn read_only_none_keeps_the_declared_array_type_for_length_and_indexing() {
+    let mut member = property(true);
+    member.ty = Type::Array(Box::new(Type::Int));
+    member.initial_literal = Some("None".into());
+    let mut body = TestBody::default();
+    let array = body.bound(
+        "Amount",
+        member.ty.clone(),
+        ExpressionKind::Place(Place::AutoProperty { read_only: true }),
+        member.symbol.clone(),
+    );
+    let length = body.expr(
+        Type::Int,
+        ExpressionKind::ArrayLength {
+            array,
+            name: name("Length"),
+        },
+    );
+    let index = body.literal(Type::Int, "0");
+    let value = body.expr(
+        Type::Int,
+        ExpressionKind::Place(Place::Element { array, index }),
+    );
+    let mut input = body.program(
+        vec![
+            Statement::Expression(length),
+            Statement::Return {
+                span: span(),
+                value: Some(value),
+            },
+        ],
+        Type::Int,
+    );
+    input.members.push(member);
+    let output = support::lower(&input);
+    let function = source_function(&output, "Use");
+    let arrays = operations(function)
+        .filter_map(|op| match op {
+            Op::ArrayLength { array, .. } | Op::ArrayGet { array, .. } => Some(array),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(arrays.len(), 2);
+    for array in arrays {
+        let Value::Slot(SlotId::Local(id)) = array else {
+            panic!("missing typed receiver")
+        };
+        assert_eq!(
+            function.locals[*id].ty,
+            MirType::Array(Box::new(MirType::Int))
+        );
+    }
+}
+
+#[test]
 fn qualified_field_returns_apply_the_contextual_conversion() {
     for (return_type, expected) in [(Type::Bool, MirType::Bool), (Type::String, MirType::String)] {
         let mut body = TestBody::default();

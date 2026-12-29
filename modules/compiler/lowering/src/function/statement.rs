@@ -294,6 +294,13 @@ impl FunctionLowerer<'_> {
     ) -> Option<Value> {
         Some(match place {
             Place::Slot(slot) => Value::Slot(*slot),
+            Place::Constant(Value::None) if matches!(ty, Type::Array(_) | Type::Script(_)) => {
+                // Inline None carries no type. A receiver still needs the property's
+                // declared array or object type for selection and MIR validation.
+                let dest = self.temp(ty, span)?;
+                self.emit(Op::Assign(dest, Value::None), span);
+                Value::Slot(dest)
+            },
             Place::Constant(value) => value.clone(),
             Place::Property { name, receiver } => {
                 let dest = self.temp(ty, span)?;
