@@ -19,6 +19,7 @@ fn selection() -> SuccessRecord {
             target: "skyrim-se".into(),
             profile: "dev".into(),
             fingerprint: "a".repeat(64),
+            clean_decisions: None,
             artifacts: vec![ArtifactRecord {
                 kind: "pex".into(),
                 path: "Foo.pex".into(),

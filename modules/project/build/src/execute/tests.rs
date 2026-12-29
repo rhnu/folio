@@ -23,12 +23,15 @@ fn a_semantic_error_in_a_non_emitting_file_prevents_artifact_generation() {
             panic!("an invalid project must stop before generating any artifacts");
         };
         assert!(
-            issues.iter().any(|issue| issue.severity == Severity::Error
-                && issue.primary.is_some_and(|span| {
-                    let source = &snapshot.view().sources[&span.file];
-                    source.display_path == "src/Behavior.folio"
-                        && &source.text[span.range.start..span.range.end] == "Missing"
-                })),
+            issues
+                .issues
+                .iter()
+                .any(|issue| issue.severity == Severity::Error
+                    && issue.primary.is_some_and(|span| {
+                        let source = &snapshot.view().sources[&span.file];
+                        source.display_path == "src/Behavior.folio"
+                            && &source.text[span.range.start..span.range.end] == "Missing"
+                    })),
             "{issues:?}"
         );
     }
@@ -68,6 +71,7 @@ fn fixture() -> (ProjectPlan, UnitRecord) {
         target: "skyrim-se".into(),
         profile: "dev".into(),
         fingerprint: "key".into(),
+        clean_decisions: None,
         generation: "abc/generations/g123-abc-0".into(),
         artifacts: vec![ArtifactRecord {
             kind: "pex".into(),
@@ -89,14 +93,28 @@ fn a_matching_pex_name_does_not_authorize_reuse_from_another_folio_primary() {
     unit.artifacts[0].source_path = "src/Bundle.folio".into();
     unit.fingerprint = unit_fingerprint("key", &plan.units[0]);
     let mut previous = prepare_success(&plan, vec![unit], false).unwrap();
-    let target = TargetPlan {
-        project: plan,
-        scripts: BTreeMap::new(),
-        diagnostics: Vec::new(),
-    };
-    assert!(target.matches_output(&previous, "key"));
+    assert!(plan.matches_output(&previous, "key"));
     previous.units[0].artifacts[0].source_path = "src/Other.folio".into();
-    assert!(!target.matches_output(&previous, "key"));
+    assert!(!plan.matches_output(&previous, "key"));
+}
+
+#[test]
+fn early_reuse_requires_clean_decisions_bound_to_the_current_inputs_and_plan() {
+    let (mut plan, mut unit) = fixture();
+    let inputs = blake3::hash(b"all semantic inputs").to_hex().to_string();
+    let decisions = fingerprint::decision_key(&[]);
+    let command = fingerprint::command_key(&inputs, &decisions);
+    unit.fingerprint = unit_fingerprint(&command, &plan.units[0]);
+    let mut previous = prepare_success(&plan, vec![unit], false).unwrap();
+    assert!(!plan.matches_clean_build(&previous, &inputs));
+    previous.units[0].clean_decisions = Some(decisions.clone());
+    assert!(plan.matches_clean_build(&previous, &inputs));
+    assert!(!plan.matches_clean_build(&previous, "different inputs"));
+    previous.units[0].clean_decisions = Some(blake3::hash(b"other").to_hex().to_string());
+    assert!(!plan.matches_clean_build(&previous, &inputs));
+    previous.units[0].clean_decisions = Some(decisions);
+    plan.units[0].scripts[0].source_path = "src/Other.folio".into();
+    assert!(!plan.matches_clean_build(&previous, &inputs));
 }
 
 #[test]

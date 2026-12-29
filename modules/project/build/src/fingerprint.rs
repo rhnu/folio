@@ -51,6 +51,25 @@ pub fn command_fingerprint(
     compiler_identity: &str,
     target_decisions: &[DecisionKey<'_>],
 ) -> String {
+    command_key(
+        &input_key(project, compiler_identity),
+        &decision_key(target_decisions),
+    )
+}
+
+pub(crate) fn decision_key(decisions: &[DecisionKey<'_>]) -> String {
+    let bytes = serde_json::to_vec(decisions).expect("target decisions are serializable");
+    blake3::hash(&bytes).to_hex().to_string()
+}
+
+/// The decision digest can be recovered from a verified successful generation
+/// only when recombining it with today's inputs reproduces the full unit key.
+pub(crate) fn command_key(inputs: &str, decisions: &str) -> String {
+    let bytes = serde_json::to_vec(&(inputs, decisions)).expect("keys are serializable");
+    blake3::hash(&bytes).to_hex().to_string()
+}
+
+pub(crate) fn input_key(project: &ResolvedProject, compiler_identity: &str) -> String {
     let loaded = project.loaded();
     let root = &loaded.root.manifest;
     let context = project.context();
@@ -125,7 +144,6 @@ pub fn command_fingerprint(
         sources,
         declarations,
         selections,
-        target_decisions,
     ))
     .expect("build key inputs are serializable");
     blake3::hash(&payload).to_hex().to_string()

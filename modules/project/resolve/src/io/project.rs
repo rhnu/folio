@@ -136,6 +136,13 @@ impl ResolvedProject {
     #[must_use]
     pub fn shares_disk_with(&self, other: &Self) -> bool { Arc::ptr_eq(&self.disk, &other.disk) }
 
+    /// Only an immutable loader capture with no overlays can reuse a previous
+    /// build's validation before projecting the source and declaration inputs.
+    #[must_use]
+    pub fn is_disk_capture(&self) -> bool {
+        self.current.capture.is_some() && self.overlays.is_empty()
+    }
+
     /// Reuse only an API identity computed from this immutable load. An editor
     /// cache or a caller-supplied bundle can carry independently modified data.
     #[must_use]

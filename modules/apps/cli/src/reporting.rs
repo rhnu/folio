@@ -28,7 +28,7 @@ pub(super) fn print_build(
 pub(super) fn write_build_json(
     output: &mut impl Write,
     outcome: &execute::BuildOutcome,
-    diagnostics: &CheckReport,
+    diagnostics: Option<&CheckReport>,
 ) -> Result<(), CliError> {
     let cache = outcome
         .cache_decisions
@@ -42,7 +42,8 @@ pub(super) fn write_build_json(
             serde_json::json!({"unit_id": unit, "status": status, "reason": reason})
         })
         .collect::<Vec<_>>();
-    let report = serde_json::json!({"schema": 4, "success": outcome.success, "cache": cache, "unchanged": outcome.unchanged, "diagnostics": diagnostics.diagnostics});
+    let diagnostics = diagnostics.map_or(&[][..], |report| report.diagnostics.as_slice());
+    let report = serde_json::json!({"schema": 4, "success": outcome.success, "cache": cache, "unchanged": outcome.unchanged, "diagnostics": diagnostics});
     write_json(output, &report)
 }
 

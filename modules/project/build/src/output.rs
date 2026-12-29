@@ -54,6 +54,10 @@ pub struct UnitRecord {
     pub target: String,
     pub profile: String,
     pub fingerprint: String,
+    /// A diagnostic-free build can prove its unit identity before lowering.
+    /// Missing evidence never affects ownership of existing output files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clean_decisions: Option<String>,
     pub generation: String,
     pub artifacts: Vec<ArtifactRecord>,
 }

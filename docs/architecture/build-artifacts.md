@@ -5,10 +5,11 @@
 ## Build flow
 
 1. Load and verify the manifest, local dependencies, declarations and root sources. Select script providers.
-2. Project the loaded text into a consistent analysis view and check names, types, and target requirements.
-3. Lower selected root scripts through MIR to validated Skyrim IR, then encode PEX.
-4. Stage complete artifacts in an internal generation and recheck the input snapshot.
-5. Check output ownership and digests, publish files, and update the latest successful build index.
+2. Check whether the last successful generation can be reused with the current inputs and published files.
+3. When validation is needed, project the loaded text into a consistent analysis view and check names, types, and target requirements.
+4. Lower selected root scripts through MIR to validated Skyrim IR. Reuse verified PEX or encode it from the validated scripts.
+5. Stage complete artifacts in an internal generation and recheck the input snapshot.
+6. Check output ownership and digests, publish files, and update the latest successful build index.
 
 The workspace, target, and profile identify a build instance. Files, declarations, and functions may be internal units of computation, but every build has project context. Dependencies contribute API declarations without producing deployable code. Build tasks run in a deterministic order.
 
@@ -25,6 +26,8 @@ A fully selected dependency from a verified capture supplies its original normal
 The [command fingerprint](../../modules/project/build/src/fingerprint.rs) includes enabled source extensions, the target ABI and limits, PEX game ID and write version, and structured feature selections in script-key order. Each selection carries the operation, selected representation, final script key, portable source path and byte range. Internal file numbers, diagnostic text and Rust debug formatting are outside this identity. The full text of an `impl` or `module` file participates even when the file contributes no primary declaration. An edit to an inlined body therefore invalidates the build even when its signature is unchanged.
 
 Configured user flags contribute their names, explicit or allocated bit indexes, and declaration scopes to semantic identity. Allocation is deterministic, reserves the standard Hidden/Conditional bits, and checks names, scopes, and bit conflicts before generation. Lowering carries the complete flag table in Skyrim IR alongside the masks. Skyrim IR validation checks for conflicting definitions and uses of undefined bits before the backend writes the table.
+
+For a verified disk capture with no diagnostics, the generation and success index retain a `clean_decisions` digest. The [build executor](../../modules/project/build/src/execute.rs) combines this digest with the current semantic input digest and build plan. It can skip source projection, analysis and lowering only when the complete unit fingerprint and artifact provenance match. It still verifies the private generation, published files and physical inputs. A missing digest leaves output ownership intact and requires normal validation. Builds with warnings repeat validation so their reports keep current locations.
 
 Provenance labels, historical source locations, declaration documentation, carrier encoding, semantically irrelevant script or member ordering, and absolute host paths are excluded from the API digest. Root source text still contributes in full. Invalidation remains conservative: one changed semantic input may rebuild the entire build instance. Corrupt cache entries or mismatched digests are discarded and rebuilt.
 
@@ -74,7 +77,7 @@ Each PEX header names one source file. The [build](../../modules/project/build/s
 
 The output layout is flat. The [build plan](../../modules/project/build/src/plan.rs) preserves each selected root provider's spelling and uses the lowercase `.pex` extension. With the default output directory, `MyQuest.psc` produces `Scripts/MyQuest.pex` even if the header reads `ScriptName myquest`. A `Bundle.folio` file containing `script First {}` and `script Second {}` produces `Scripts/First.pex` and `Scripts/Second.pex`. Both artifacts record the same primary file. Supplementary `impl` fragments and compile-time modules produce no separate files. [Provider selection](project-model.md#script-selection-and-runtime-requirements) and duplicate detection compare script names without regard to ASCII case.
 
-The project-local `.folio` directory holds caches, private generations, the publication guard and the [last successful index](../../modules/project/build/src/output/index.rs). A build holds the exclusive guard through publication and cleanup. `folio verify` holds a shared guard while checking the generation and visible files.
+The project-local `.folio` directory holds caches, private generations, the publication guard and the [last successful index](../../modules/project/build/src/output/index.rs). A build holds the exclusive guard from reading the index through publication and cleanup. `folio verify` reads the manifest and holds a shared guard while checking the recorded generation and visible files. It skips source and dependency loading. Use `folio build` to establish whether the artifacts match the current sources and APIs.
 
 A valid index records the previous output directory, root identity, artifact names and digests. Missing or damaged private copies require regeneration. The index still identifies which visible files Folio may replace. A malformed index stops publication until a valid index is restored or the old index and conflicting outputs have been set aside. A foreign file with matching bytes has no recorded owner. A modified owned file also blocks replacement.
 

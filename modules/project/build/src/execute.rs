@@ -14,8 +14,8 @@ use folio_source::FileId;
 use tracing::{debug, info, warn};
 
 use crate::{
-    ProjectAnalysisView, ProjectSnapshot, check,
-    fingerprint::{DecisionKey, command_fingerprint, unit_fingerprint},
+    ProjectAnalysis, ProjectAnalysisView, ProjectSnapshot, ProjectionError, check,
+    fingerprint::{self, DecisionKey, unit_fingerprint},
     output::{
         self, CacheDecision, ExternalRecord, OutputError, PreparedArtifact, SuccessRecord,
         UnitRecord,
@@ -23,10 +23,34 @@ use crate::{
     plan::{self, PlanError, ProjectPlan},
 };
 
+/// Keep diagnostic locations bound to their original analysis revision.
+pub struct BuildDiagnostics {
+    pub snapshot: ProjectSnapshot,
+    pub issues: Vec<Diagnostic>,
+}
+
+impl BuildDiagnostics {
+    fn collect(snapshot: &ProjectSnapshot, issues: Vec<Diagnostic>) -> Option<Self> {
+        (!issues.is_empty()).then(|| Self {
+            snapshot: snapshot.clone(),
+            issues,
+        })
+    }
+}
+
+impl std::fmt::Debug for BuildDiagnostics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BuildDiagnostics")
+            .field("issues", &self.issues)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug)]
 pub enum BuildError {
     Plan(PlanError),
-    Diagnostics(Vec<Diagnostic>),
+    Analysis(ProjectionError),
+    Diagnostics(BuildDiagnostics),
     MissingSemantic(String),
     InvalidSelection(String),
     InputsChanged,
@@ -39,8 +63,13 @@ impl std::fmt::Display for BuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Plan(cause) => write!(f, "build plan: {cause}"),
+            Self::Analysis(cause) => write!(f, "project analysis: {cause}"),
             Self::Diagnostics(items) => {
-                write!(f, "build rejected with {} diagnostic(s)", items.len())
+                write!(
+                    f,
+                    "build rejected with {} diagnostic(s)",
+                    items.issues.len()
+                )
             },
             Self::MissingSemantic(script) => {
                 write!(f, "no semantic model for selected script {script}")
@@ -61,6 +90,7 @@ impl std::error::Error for BuildError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Plan(cause) => Some(cause),
+            Self::Analysis(cause) => Some(cause),
             Self::VerifyInputs(cause) => Some(cause.as_ref()),
             Self::Output(cause) => Some(cause),
             _ => None,
@@ -97,14 +127,16 @@ impl TargetPlan {
         }
         Ok(decisions)
     }
+}
 
+impl ProjectPlan {
     fn matches_output(&self, previous: &SuccessRecord, command_key: &str) -> bool {
-        previous.output == self.project.output
-            && previous.units.len() == self.project.units.len()
+        previous.output == self.output
+            && previous.units.len() == self.units.len()
             && previous
                 .units
                 .iter()
-                .zip(&self.project.units)
+                .zip(&self.units)
                 .all(|(record, planned)| {
                     record.unit_id == planned.id
                         && record.fingerprint == unit_fingerprint(command_key, planned)
@@ -113,6 +145,46 @@ impl TargetPlan {
                             |(artifact, script)| artifact.matches_script(script, &planned.format),
                         )
                 })
+    }
+
+    fn matches_clean_build(&self, previous: &SuccessRecord, inputs: &str) -> bool {
+        let [unit] = previous.units.as_slice() else {
+            return false;
+        };
+        unit.clean_decisions.as_deref().is_some_and(|decisions| {
+            self.matches_output(previous, &fingerprint::command_key(inputs, decisions))
+        })
+    }
+
+    /// Reuse only after checking both published files and physical inputs.
+    /// A relocated declaration can preserve the API while changing provenance.
+    fn reuse_verified(
+        &self,
+        previous: &SuccessRecord,
+        build_root: &Path,
+        cancelled: &AtomicBool,
+        diagnostics: Option<BuildDiagnostics>,
+    ) -> Result<BuildOutcome, BuildError> {
+        let success = prepare_success(
+            self,
+            previous.units.clone(),
+            cancelled.load(Ordering::Relaxed),
+        )?;
+        if success != *previous {
+            output::publish(build_root, &success)?;
+            info!(output = %self.output, "refreshed source provenance for reused artifacts");
+        }
+        info!(output = %self.output, "workspace snapshot and published output unchanged");
+        Ok(BuildOutcome {
+            success,
+            cache_decisions: self
+                .units
+                .iter()
+                .map(|unit| (unit.id.clone(), CacheDecision::Hit))
+                .collect(),
+            unchanged: true,
+            diagnostics,
+        })
     }
 }
 
@@ -128,7 +200,10 @@ fn target_plan(
         .iter()
         .any(|issue| issue.severity == Severity::Error)
     {
-        return Err(BuildError::Diagnostics(diagnostics));
+        return Err(BuildError::Diagnostics(BuildDiagnostics {
+            snapshot: snapshot.clone(),
+            issues: diagnostics,
+        }));
     }
     Ok(TargetPlan {
         project,
@@ -142,7 +217,7 @@ pub struct BuildOutcome {
     pub success: SuccessRecord,
     pub cache_decisions: Vec<(String, CacheDecision)>,
     pub unchanged: bool,
-    pub diagnostics: Vec<Diagnostic>,
+    pub diagnostics: Option<BuildDiagnostics>,
 }
 
 /// PEX directory inputs must survive writes to the current and previous outputs.
@@ -160,8 +235,7 @@ fn pex_roots(project: &ResolvedProject) -> impl Iterator<Item = &Path> {
 fn verify_current_inputs(
     project: &ResolvedProject,
     compiler_identity: &str,
-    decisions: &[DecisionKey<'_>],
-    command_key: &str,
+    inputs: &str,
 ) -> Result<(), BuildError> {
     let loaded = project.loaded();
     let Cow::Owned(current) = project
@@ -174,7 +248,7 @@ fn verify_current_inputs(
     if current.loaded().input_snapshots != loaded.input_snapshots
         || current.metadata().output != project.metadata().output
         || !pex_roots(&current).eq(pex_roots(project))
-        || command_fingerprint(&current, compiler_identity, decisions) != command_key
+        || fingerprint::input_key(&current, compiler_identity) != inputs
     {
         return Err(BuildError::InputsChanged);
     }
@@ -261,14 +335,12 @@ pub fn prepare_success(
 ///
 /// # Panics
 /// Panics if a build unit lacks its root package version or a package source identity cannot be serialized.
-#[tracing::instrument(name = "project.build", skip_all, fields(package = %snapshot.project().metadata().root.name, target = snapshot.project().context().target.id(), revision = snapshot.view().analysis.generation()))]
+#[tracing::instrument(name = "project.build", skip_all, fields(package = %project.metadata().root.name, target = project.context().target.id(), revision = tracing::field::Empty))]
 pub fn build_project(
-    snapshot: &ProjectSnapshot,
+    project: &ResolvedProject,
     compiler_identity: &str,
     cancelled: &AtomicBool,
 ) -> Result<BuildOutcome, BuildError> {
-    let project = snapshot.project();
-    let metadata = project.metadata();
     let project_root = Path::new(&project.loaded().root_key)
         .parent()
         .ok_or_else(|| BuildError::InvalidSelection("manifest has no parent directory".into()))?;
@@ -277,44 +349,56 @@ pub fn build_project(
             "compiler identity is required".into(),
         ));
     }
-    let target = target_plan(snapshot, &|| cancelled.load(Ordering::Relaxed))?;
     if cancelled.load(Ordering::Relaxed) {
         return Err(BuildError::Cancelled);
     }
-    let decisions = target.decision_keys(snapshot.view())?;
-    let command_key = command_fingerprint(project, compiler_identity, &decisions);
     let (build_root, cache_root) = output::managed_paths(project_root)?;
     let pex_inputs = pex_roots(project).collect::<Vec<_>>();
     output::check_private_inputs(&build_root, &cache_root, &pex_inputs)?;
     let lock = output::BuildLock::acquire(&build_root)?;
     let prior = output::read_index(&build_root)?;
+    // Caller-assembled projects and editor overlays still need projection.
+    let mut inputs = None;
     if let output::IndexRead::Complete(previous) = &prior
-        && target.matches_output(previous, &command_key)
+        && project.is_disk_capture()
+        && previous
+            .units
+            .first()
+            .is_some_and(|unit| unit.clean_decisions.is_some())
+    {
+        let key = fingerprint::input_key(project, compiler_identity);
+        let plan = plan::project_plan(project).map_err(BuildError::Plan)?;
+        if plan.matches_clean_build(previous, &key)
+            && output::verify_published(project_root, previous)?
+        {
+            debug!("reused verified target decisions before semantic analysis");
+            verify_current_inputs(project, compiler_identity, &key)?;
+            return plan.reuse_verified(previous, &build_root, cancelled, None);
+        }
+        inputs = Some(key);
+    }
+    let snapshot = ProjectAnalysis::new()
+        .sync_project(project)
+        .map_err(BuildError::Analysis)?;
+    tracing::Span::current().record("revision", snapshot.view().analysis.generation());
+    let target = target_plan(&snapshot, &|| cancelled.load(Ordering::Relaxed))?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(BuildError::Cancelled);
+    }
+    let inputs = inputs.unwrap_or_else(|| fingerprint::input_key(project, compiler_identity));
+    let decisions = fingerprint::decision_key(&target.decision_keys(snapshot.view())?);
+    let command_key = fingerprint::command_key(&inputs, &decisions);
+    if let output::IndexRead::Complete(previous) = &prior
+        && target.project.matches_output(previous, &command_key)
         && output::verify_published(project_root, previous)?
     {
-        verify_current_inputs(project, compiler_identity, &decisions, &command_key)?;
-        // Carrier relocation can preserve the API and PEX while changing provenance.
-        let success = prepare_success(
-            &target.project,
-            previous.units.clone(),
-            cancelled.load(Ordering::Relaxed),
-        )?;
-        if success != *previous {
-            output::publish(&build_root, &success)?;
-            info!(output = %metadata.output, "refreshed source provenance for reused artifacts");
-        }
-        info!(output = %metadata.output, "workspace snapshot and published output unchanged");
-        return Ok(BuildOutcome {
-            success,
-            cache_decisions: target
-                .project
-                .units
-                .iter()
-                .map(|unit| (unit.id.clone(), CacheDecision::Hit))
-                .collect(),
-            unchanged: true,
-            diagnostics: target.diagnostics,
-        });
+        verify_current_inputs(project, compiler_identity, &inputs)?;
+        return target.project.reuse_verified(
+            previous,
+            &build_root,
+            cancelled,
+            BuildDiagnostics::collect(&snapshot, target.diagnostics),
+        );
     }
     let previous = match &prior {
         output::IndexRead::Missing => None,
@@ -326,10 +410,12 @@ pub fn build_project(
     };
     let mut generations = output::Generations::new(&lock, &build_root, &cache_root, previous);
     let context = BuildContext {
-        view: snapshot.view(),
+        snapshot: &snapshot,
         debug_info: project.context().build.debug_info,
         target: &target,
         command_key: &command_key,
+        clean_decisions: (target.diagnostics.is_empty() && project.is_disk_capture())
+            .then_some(&decisions),
         cache_root: &cache_root,
         cancelled,
     };
@@ -341,7 +427,7 @@ pub fn build_project(
         cache_decisions.push((unit.id.clone(), decision));
     }
     let success = prepare_success(&target.project, units, cancelled.load(Ordering::Relaxed))?;
-    verify_current_inputs(project, compiler_identity, &decisions, &command_key)?;
+    verify_current_inputs(project, compiler_identity, &inputs)?;
     if cancelled.load(Ordering::Relaxed) {
         return Err(BuildError::Cancelled);
     }
@@ -351,16 +437,17 @@ pub fn build_project(
         success,
         cache_decisions,
         unchanged: false,
-        diagnostics: target.diagnostics,
+        diagnostics: BuildDiagnostics::collect(&snapshot, target.diagnostics),
     })
 }
 
 /// Shared immutable inputs used while generating and staging root build units.
 struct BuildContext<'a> {
-    view: &'a ProjectAnalysisView,
+    snapshot: &'a ProjectSnapshot,
     debug_info: bool,
     target: &'a TargetPlan,
     command_key: &'a str,
+    clean_decisions: Option<&'a str>,
     cache_root: &'a Path,
     cancelled: &'a AtomicBool,
 }
@@ -431,6 +518,7 @@ impl BuildContext<'_> {
             target: unit.target.clone(),
             profile: unit.profile.clone(),
             fingerprint,
+            clean_decisions: self.clean_decisions.map(str::to_owned),
             generation,
             artifacts,
         };
@@ -456,7 +544,8 @@ impl BuildContext<'_> {
         let mut options = folio_backend_pex::EmissionOptions {
             debug_info: self.debug_info,
             source_text: self
-                .view
+                .snapshot
+                .view()
                 .sources
                 .iter()
                 .map(|(&file, input)| (file, std::sync::Arc::clone(&input.text)))
@@ -474,9 +563,13 @@ impl BuildContext<'_> {
                 .ok_or_else(|| BuildError::MissingSemantic(script.script.clone()))?;
             options
                 .source_file_name
-                .clone_from(&self.view.sources[file].display_path);
-            let bytes =
-                folio_backend_pex::emit_validated(ir, &options).map_err(BuildError::Diagnostics)?;
+                .clone_from(&self.snapshot.view().sources[file].display_path);
+            let bytes = folio_backend_pex::emit_validated(ir, &options).map_err(|issues| {
+                BuildError::Diagnostics(BuildDiagnostics {
+                    snapshot: self.snapshot.clone(),
+                    issues,
+                })
+            })?;
             generated.push(PreparedArtifact::pex(script, &unit.format, bytes));
         }
         Ok(generated)

@@ -202,7 +202,9 @@ impl CliError {
                 | LoadError::InputChanged(_),
             )
             | Self::Analysis(_)
-            | Self::Build(BuildError::Diagnostics(_) | BuildError::Plan(_))
+            | Self::Build(
+                BuildError::Diagnostics(_) | BuildError::Analysis(_) | BuildError::Plan(_),
+            )
             | Self::ProjectCreation(_)
             | Self::Format(_)
             | Self::Lint(_) => ExitCode::from(2),

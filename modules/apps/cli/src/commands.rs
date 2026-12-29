@@ -20,7 +20,8 @@ use folio_lint::{LintConfig, lint_script};
 use folio_papyrus::PapyrusDialect;
 use folio_profiles::SourceLanguage;
 use folio_project_resolve::{
-    io::{load_root_sources, manifest_dialect},
+    ResolvedProject,
+    io::{discover, editor_manifest, load_root_sources, manifest_dialect},
     load_and_resolve,
 };
 use tracing::info;
@@ -221,6 +222,15 @@ fn run_command(
         Some(ProjectCommand::Declarations { command }) => {
             run_declarations(output, command, manifest)?;
         },
+        Some(ProjectCommand::Verify { format }) => {
+            let cwd = std::env::current_dir().map_err(CliError::CurrentDirectory)?;
+            let path = discover(&cwd, manifest).map_err(CliError::Project)?;
+            editor_manifest(&path).map_err(CliError::Project)?;
+            let root = path.parent().ok_or_else(|| {
+                CliError::ProjectCreation("manifest has no parent directory".into())
+            })?;
+            result = verify_project(output, root, format)?;
+        },
         Some(command) => {
             result = run_project(output, &command, manifest)?;
         },
@@ -296,15 +306,13 @@ fn run_project(
             .sync_project(&project)
             .map_err(CliError::Analysis)
     };
-    let root = Path::new(&project.loaded().root_key)
-        .parent()
-        .ok_or_else(|| CliError::ProjectCreation("manifest has no parent directory".into()))?;
     match command {
         ProjectCommand::Lsp => unreachable!("handled before locking stdout"),
         ProjectCommand::Init { .. }
         | ProjectCommand::Pex(_)
         | ProjectCommand::New { .. }
         | ProjectCommand::Declarations { .. }
+        | ProjectCommand::Verify { .. }
         | ProjectCommand::Fmt { .. } => {
             unreachable!("handled before project loading")
         },
@@ -315,10 +323,7 @@ fn run_project(
             result = lint_project(output, &snapshot()?, *format)?;
         },
         ProjectCommand::Build { format } => {
-            result = build_project(output, &snapshot()?, *format)?;
-        },
-        ProjectCommand::Verify { format } => {
-            result = verify_project(output, root, *format)?;
+            result = build_project(output, &project, *format)?;
         },
         ProjectCommand::Metadata {
             format: OutputFormat::Json,
@@ -399,7 +404,7 @@ fn report_diagnostics(
 /// Execute the build operation using resolved project inputs.
 fn build_project(
     output: &mut impl Write,
-    snapshot: &ProjectSnapshot,
+    project: &ResolvedProject,
     format: OutputFormat,
 ) -> Result<ExitCode, CliError> {
     let mut result = ExitCode::SUCCESS;
@@ -414,15 +419,18 @@ fn build_project(
     })?;
     let compiler_identity = blake3::hash(&executable_bytes).to_hex().to_string();
     let cancellation = AtomicBool::new(false);
-    match execute::build_project(snapshot, &compiler_identity, &cancellation) {
+    match execute::build_project(project, &compiler_identity, &cancellation) {
         Ok(outcome) => {
-            let report = CheckReport::new(snapshot, &outcome.diagnostics);
+            let report = outcome
+                .diagnostics
+                .as_ref()
+                .map(|d| CheckReport::new(&d.snapshot, &d.issues));
             match format {
                 OutputFormat::Json => {
-                    write_build_json(output, &outcome, &report)?;
+                    write_build_json(output, &outcome, report.as_ref())?;
                 },
                 OutputFormat::Text => {
-                    if !outcome.diagnostics.is_empty() {
+                    if let Some(report) = report {
                         print_check(output, &report, "build")?;
                     }
                     print_build(output, &outcome)?;
@@ -430,7 +438,7 @@ fn build_project(
             }
         },
         Err(BuildError::Diagnostics(issues)) => {
-            let report = CheckReport::new(snapshot, &issues);
+            let report = CheckReport::new(&issues.snapshot, &issues.issues);
             match format {
                 OutputFormat::Json => write_json(output, &report)?,
                 OutputFormat::Text => print_check(output, &report, "check")?,
