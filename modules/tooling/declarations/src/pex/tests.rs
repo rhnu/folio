@@ -4,6 +4,48 @@ use folio_format_pex::{PexHeader, PexParameter};
 use super::*;
 
 #[test]
+fn parameter_names_are_restored_only_from_unambiguous_folio_slots() {
+    let mut file = PexFile::new(PexHeader::skyrim(0, "Demo.psc", "", ""));
+    let function = PexFunction {
+        name: file.intern("Run").unwrap(),
+        return_type_name: file.intern("NONE").unwrap(),
+        documentation_string: file.intern("").unwrap(),
+        user_flags: 0,
+        is_global: false,
+        is_native: false,
+        parameters: [
+            "::folio_arg0_amount_value",
+            "::folio_arg1",
+            "::folio_arg42_wrong",
+            "::folio_arg3_If",
+            "Plain",
+        ]
+        .into_iter()
+        .map(|name| PexParameter {
+            name: file.intern(name).unwrap(),
+            type_name: file.intern("Int").unwrap(),
+        })
+        .collect(),
+        locals: vec![],
+        instructions: vec![],
+    };
+    let api = callable(&file, &function);
+    assert_eq!(
+        api.parameters()
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "amount_value",
+            "::folio_arg1",
+            "::folio_arg42_wrong",
+            "::folio_arg3_If",
+            "Plain"
+        ],
+    );
+}
+
+#[test]
 fn native_no_result_signatures_retain_only_the_facts_present_in_pex() {
     let mut file = PexFile::new(PexHeader::skyrim(0, "Demo.psc", "", ""));
     let function = PexFunction {

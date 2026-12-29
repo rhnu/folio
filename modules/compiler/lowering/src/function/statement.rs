@@ -260,12 +260,21 @@ impl FunctionLowerer<'_> {
         let binding = target.binding.as_ref()?;
         match place {
             BoundPlace::Frame => self.slots.get(&binding.symbol).copied().map(Place::Slot),
-            BoundPlace::Field | BoundPlace::AutoProperty { read_only: false } => self
-                .layout
-                .storage
-                .get(&binding.symbol)
-                .copied()
-                .map(Place::Slot),
+            BoundPlace::Field | BoundPlace::AutoProperty { read_only: false } => {
+                let slot = *self.layout.storage.get(&binding.symbol)?;
+                // PEX uses a shared identifier space. Slot references remain stable
+                // when we disambiguate the frame name after an earlier reference.
+                if !self.shadowing_parameters.is_empty()
+                    && matches!(place, BoundPlace::Field)
+                    && let Some(index) = self
+                        .shadowing_parameters
+                        .remove(&binding.name.text.to_ascii_lowercase())
+                {
+                    let parameter = &mut self.function.parameters[index];
+                    parameter.name = self.target.abi.shadowing_parameter(index, &parameter.name);
+                }
+                Some(Place::Slot(slot))
+            },
             BoundPlace::AutoProperty { read_only: true } if !writing => {
                 let member = self.layout.constants.get(&binding.symbol)?;
                 let value = literal(member.initial_literal.as_deref()?, &member.ty)?;

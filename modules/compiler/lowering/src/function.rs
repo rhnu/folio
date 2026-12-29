@@ -93,6 +93,7 @@ pub(super) struct FunctionLowerer<'a> {
     target: TargetProfile,
     function: Function,
     slots: HashMap<Symbol, SlotId>,
+    shadowing_parameters: HashMap<String, usize>,
     used_names: BTreeSet<String>,
     flow: Flow,
     interrupted: bool,
@@ -155,20 +156,18 @@ impl<'a> FunctionLowerer<'a> {
             source: member.span,
         };
         let mut slots = HashMap::new();
-        // PEX addresses parameters, locals and fields with the same identifier.
-        // Preserve field names used by saved objects even when a parameter hides one.
+        // Only a field actually accessed in this body can conflict with a parameter.
+        let mut shadowing_parameters = HashMap::new();
         let mut used_names = BTreeSet::new();
         for (index, parameter) in member.parameters.iter().enumerate() {
             let parameter_name = parameter.name.clone();
-            let slot = if !layout.fields.contains(&parameter_name.to_ascii_lowercase())
-                && used_names.insert(parameter_name.to_ascii_lowercase())
-            {
-                parameter_name.clone()
-            } else {
-                format!("::folio_arg{index}")
-            };
+            let key = parameter_name.to_ascii_lowercase();
+            if !global && !native && layout.fields.contains(&key) {
+                shadowing_parameters.insert(key.clone(), index);
+            }
+            used_names.insert(key);
             function.parameters.push(Local {
-                name: slot,
+                name: parameter_name.clone(),
                 ty: required_type(&parameter.ty, parameter.span)?,
             });
             slots.insert(
@@ -186,6 +185,7 @@ impl<'a> FunctionLowerer<'a> {
             target,
             function,
             slots,
+            shadowing_parameters,
             used_names,
             flow: Flow::default(),
             interrupted: false,

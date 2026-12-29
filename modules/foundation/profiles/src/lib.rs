@@ -24,6 +24,27 @@ pub enum TargetAbi {
 }
 
 impl TargetAbi {
+    /// Preserve a shadowing source parameter's name without changing saved field names.
+    pub fn shadowing_parameter(self, index: usize, name: &str) -> String {
+        match self {
+            Self::SkyrimSe => format!("::folio_arg{index}_{name}"),
+        }
+    }
+
+    /// Decode only this ABI's explicit escape. Other compiler-generated names
+    /// carry no reliable source spelling and remain available by position.
+    pub fn parameter_name(self, index: usize, slot: &str) -> &str {
+        match self {
+            Self::SkyrimSe => slot
+                .strip_prefix("::folio_arg")
+                .and_then(|tail| tail.split_once('_'))
+                .filter(|(ordinal, name)| {
+                    *ordinal == index.to_string() && PapyrusDialect::Skyrim.is_identifier(name)
+                })
+                .map_or(slot, |(_, name)| name),
+        }
+    }
+
     /// The compiler supplies these methods even when SDK declarations omit them.
     pub const fn state_methods(self) -> [&'static str; 2] {
         match self {

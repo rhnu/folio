@@ -175,8 +175,11 @@ fn callable(file: &PexFile, function: &PexFunction) -> Member {
             parameters: function
                 .parameters
                 .iter()
-                .map(|parameter| Parameter {
-                    name: string(file, parameter.name).into(),
+                .enumerate()
+                .map(|(index, parameter)| Parameter {
+                    name: folio_profiles::TargetAbi::SkyrimSe
+                        .parameter_name(index, string(file, parameter.name))
+                        .into(),
                     ty: string(file, parameter.type_name).into(),
                     default: ParameterDefault::Unknown,
                 })

@@ -374,6 +374,7 @@ dependencies = [
  "folio-format-declarations",
  "folio-format-pex",
  "folio-papyrus",
+ "folio-profiles",
  "tracing",
 ]
 

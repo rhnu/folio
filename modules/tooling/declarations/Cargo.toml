@@ -9,4 +9,5 @@ blake3.workspace = true
 folio-format-declarations = { path = "../../formats/declarations" }
 folio-format-pex = { path = "../../formats/pex" }
 folio-papyrus = { path = "../../languages/papyrus" }
+folio-profiles = { path = "../../foundation/profiles" }
 tracing.workspace = true

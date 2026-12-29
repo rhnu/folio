@@ -99,6 +99,39 @@ fn qualified_field_returns_apply_the_contextual_conversion() {
 }
 
 #[test]
+fn a_parameter_keeps_its_source_name_when_the_field_is_never_accessed() {
+    for global in [true, false] {
+        let mut body = TestBody::default();
+        let value = body.bound(
+            "X",
+            Type::Int,
+            ExpressionKind::Place(Place::Frame),
+            Symbol::Parameter {
+                owner: Box::new(symbol(MemberNamespace::Callable, "Use")),
+                name: "X".into(),
+            },
+        );
+        let mut input = body.returns(value);
+        input.members[0].kind = MemberKind::Function {
+            global,
+            native: false,
+            event: false,
+        };
+        input.members[0].parameters.push(folio_hir::ParameterFact {
+            name: "X".into(),
+            ty: Type::Int,
+            default: ParameterDefault::Required,
+            span: span(),
+        });
+        support::with_field(&mut input);
+        let script = support::lower(&input);
+        let function = source_function(&script, "Use");
+        assert_eq!(function.parameters[0].name, "X");
+        assert_literal_return(function, Value::Slot(SlotId::Parameter(0)));
+    }
+}
+
+#[test]
 fn explicit_self_and_a_parameter_with_the_same_name_have_distinct_storage() {
     let mut body = TestBody::default();
     let field = body.field("counter", Type::Int);
@@ -146,6 +179,10 @@ fn explicit_self_and_a_parameter_with_the_same_name_have_distinct_storage() {
     let (parameter_name, parameter_ty) = script.slot(function, *source).unwrap();
     assert_eq!(field_name, "counter");
     assert!(!field_name.eq_ignore_ascii_case(parameter_name));
+    assert_eq!(
+        script.target.abi.parameter_name(0, parameter_name),
+        "Counter"
+    );
     assert_eq!(*field_ty, MirType::Int);
     assert_eq!(*parameter_ty, MirType::Int);
 }
