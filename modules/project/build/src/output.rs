@@ -7,10 +7,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use folio_project_resolve::io::is_link;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
 
+mod index;
 mod publication;
+pub use index::{IndexRead, read_index, verify_success};
 pub use publication::publish_project;
 
 /// Persisted provenance for one generated PEX.
@@ -101,6 +104,9 @@ fn error(operation: &'static str, path: &Path, cause: impl std::fmt::Display) ->
 pub fn safe_workspace_path(value: &str) -> bool {
     !value.is_empty()
         && !value.contains('\\')
+        && value
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | ".."))
         && !value.to_ascii_lowercase().starts_with(".folio/")
         && !value.eq_ignore_ascii_case(".folio")
         && Path::new(value)
@@ -131,7 +137,7 @@ fn existing_output_directory(
     for part in Path::new(relative).components() {
         directory.push(part.as_os_str());
         match fs::symlink_metadata(&directory) {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            Ok(metadata) if is_link(&metadata) || !metadata.is_dir() => {
                 return Ok(None);
             },
             Ok(_) => {},
@@ -208,7 +214,7 @@ pub fn safe_artifact_name(name: &str) -> bool {
 
 fn ensure_plain_directory(path: &Path) -> Result<(), OutputError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => Err(error(
+        Ok(metadata) if is_link(&metadata) || !metadata.is_dir() => Err(error(
             "inspect managed directory",
             path,
             "not a plain directory",
@@ -244,7 +250,7 @@ pub fn existing_build_root(project_root: &Path) -> Result<Option<PathBuf>, Outpu
     let build = folio.join("build");
     for path in [&folio, &build] {
         match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            Ok(metadata) if is_link(&metadata) || !metadata.is_dir() => {
                 return Err(error(
                     "inspect managed directory",
                     path,
@@ -262,6 +268,9 @@ pub fn existing_build_root(project_root: &Path) -> Result<Option<PathBuf>, Outpu
 /// # Errors
 /// Returns an error if managed directories or a fresh generation directory cannot be created safely.
 pub fn create_generation(build: &Path, unit_id: &str) -> Result<(String, PathBuf), OutputError> {
+    if !safe_hex(unit_id) {
+        return Err(error("create generation", build, "invalid unit identity"));
+    }
     let unit_root = build.join(unit_id);
     ensure_plain_directory(&unit_root)?;
     let generations = unit_root.join("generations");
@@ -312,7 +321,7 @@ fn read_verified(path: &Path, digest: &str) -> Result<Option<Vec<u8>>, OutputErr
         Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(cause) => return Err(error("inspect artifact", path, cause)),
     };
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
+    if !metadata.is_file() || is_link(&metadata) {
         return Ok(None);
     }
     let bytes = fs::read(path).map_err(|cause| error("read artifact", path, cause))?;
@@ -321,7 +330,7 @@ fn read_verified(path: &Path, digest: &str) -> Result<Option<Vec<u8>>, OutputErr
 
 fn existing_plain_artifact(path: &Path) -> Result<bool, OutputError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+        Ok(metadata) if is_link(&metadata) || !metadata.is_file() => {
             Err(error("inspect output artifact", path, "not a plain file"))
         },
         Ok(_) => Ok(true),
@@ -351,7 +360,7 @@ pub fn read_cache(
         return Ok((CacheDecision::Invalid("fingerprint"), Vec::new()));
     }
     match fs::symlink_metadata(&dir) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+        Ok(metadata) if is_link(&metadata) || !metadata.is_dir() => {
             return Ok((CacheDecision::Invalid("cache directory"), Vec::new()));
         },
         Ok(_) => {},
@@ -368,7 +377,7 @@ pub fn read_cache(
         },
         Err(cause) => return Err(error("inspect cache manifest", &manifest, cause)),
     };
-    if !manifest_metadata.is_file() || manifest_metadata.file_type().is_symlink() {
+    if !manifest_metadata.is_file() || is_link(&manifest_metadata) {
         return Ok((CacheDecision::Invalid("manifest file"), Vec::new()));
     }
     let bytes = match fs::read(&manifest) {
@@ -404,7 +413,10 @@ pub fn read_cache(
 }
 
 fn safe_hex(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Discard only a fingerprint-named directory directly beneath Folio's cache.
@@ -422,7 +434,7 @@ pub fn discard_cache(cache: &Path, fingerprint: &str) -> Result<(), OutputError>
         return Err(error("discard cache", &dir, "outside cache root"));
     }
     match fs::symlink_metadata(&dir) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
+        Ok(metadata) if is_link(&metadata) => {
             fs::remove_file(&dir).map_err(|cause| error("discard cache symlink", &dir, cause))
         },
         Ok(metadata) if metadata.is_dir() => {
@@ -496,123 +508,27 @@ pub fn write_generation_manifest(dir: &Path, unit: &UnitRecord) -> Result<(), Ou
     Ok(())
 }
 
-/// Verify every declared generation and artifact before considering an index valid.
-///
-/// # Errors
-/// Returns an error if recorded generation paths or artifact contents cannot be inspected safely.
-pub fn verify_success(build: &Path, result: &SuccessRecord) -> Result<bool, OutputError> {
-    if result.schema != 2 || !safe_workspace_path(&result.output) {
-        return Ok(false);
-    }
-    for unit in &result.units {
-        if !safe_generation(&unit.generation, &unit.unit_id) {
-            return Ok(false);
-        }
-        let dir = build.join(&unit.generation);
-        let unit_root = build.join(&unit.unit_id);
-        let generations = unit_root.join("generations");
-        for part in [&unit_root, &generations, &dir] {
-            let Ok(metadata) = fs::symlink_metadata(part) else {
-                return Ok(false);
-            };
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Ok(false);
-            }
-        }
-        let manifest = dir.join("manifest.json");
-        let Ok(manifest_metadata) = fs::symlink_metadata(&manifest) else {
-            return Ok(false);
-        };
-        if !manifest_metadata.is_file() || manifest_metadata.file_type().is_symlink() {
-            return Ok(false);
-        }
-        let manifest_bytes = match fs::read(&manifest) {
-            Ok(bytes) => bytes,
-            Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(cause) => return Err(error("read generation manifest", &manifest, cause)),
-        };
-        let Ok(persisted) = serde_json::from_slice::<UnitRecord>(&manifest_bytes) else {
-            return Ok(false);
-        };
-        if &persisted != unit {
-            return Ok(false);
-        }
-        for artifact in &unit.artifacts {
-            if !safe_artifact_name(&artifact.path)
-                || read_verified(&dir.join(&artifact.path), &artifact.digest)?.is_none()
-            {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
-}
-
 #[must_use]
 pub fn safe_generation(path: &str, unit_id: &str) -> bool {
     let Some(id) = path.strip_prefix(&format!("{unit_id}/generations/")) else {
         return false;
     };
-    !unit_id.is_empty()
-        && unit_id.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && !id.is_empty()
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'g' || byte == b'-')
+    !unit_id.is_empty() && unit_id.bytes().all(|byte| byte.is_ascii_hexdigit()) && generation_id(id)
 }
 
-/// Current verified selection, with invalid state surfaced to inspection.
-pub struct IndexRead {
-    pub result: Option<SuccessRecord>,
-    pub invalid: bool,
-}
-
-/// # Errors
-/// Returns an error if the successful build index cannot be inspected or read.
-pub fn read_index(build: &Path) -> Result<IndexRead, OutputError> {
-    let path = build.join("last-success.json");
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            return Ok(IndexRead {
-                result: None,
-                invalid: true,
-            });
-        },
-        Ok(_) => {},
-        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(IndexRead {
-                result: None,
-                invalid: false,
-            });
-        },
-        Err(cause) => return Err(error("inspect success index", &path, cause)),
-    }
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(IndexRead {
-                result: None,
-                invalid: false,
-            });
-        },
-        Err(cause) => return Err(error("read success index", &path, cause)),
+fn generation_id(id: &str) -> bool {
+    let Some(value) = id.strip_prefix('g') else {
+        return false;
     };
-    let Ok(record) = serde_json::from_slice::<SuccessRecord>(&bytes) else {
-        return Ok(IndexRead {
-            result: None,
-            invalid: true,
-        });
-    };
-    if !verify_success(build, &record)? {
-        return Ok(IndexRead {
-            result: None,
-            invalid: true,
-        });
-    }
-    Ok(IndexRead {
-        result: Some(record),
-        invalid: false,
-    })
+    let mut parts = value.split('-');
+    (0..3).all(|_| {
+        parts.next().is_some_and(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    }) && parts.next().is_none()
 }
 
 /// Publish one complete selection through a synced same-directory temporary file.
@@ -644,20 +560,24 @@ pub fn publish(build: &Path, result: &SuccessRecord) -> Result<(), OutputError> 
         .create_new(true)
         .open(&staging)
         .map_err(|cause| error("create staged success index", &staging, cause))?;
-    file.write_all(&body)
-        .map_err(|cause| error("write staged success index", &staging, cause))?;
-    file.sync_all()
-        .map_err(|cause| error("sync staged success index", &staging, cause))?;
+    let operation = file
+        .write_all(&body)
+        .map_err(|cause| error("write staged success index", &staging, cause))
+        .and_then(|()| {
+            file.sync_all()
+                .map_err(|cause| error("sync staged success index", &staging, cause))
+        });
     drop(file);
-    // On Windows rename can fail while another process holds the destination open.
-    // The staged file is retained for recovery and the old index remains selected.
-    fs::rename(&staging, &path).map_err(|cause| {
-        error(
-            "publish success index; staged file retained",
-            &staging,
-            cause,
-        )
-    })?;
+    // The old index remains authoritative on failure. Its replacement must never
+    // reference an abandoned generation when the caller rolls the outputs back.
+    if let Err(cause) = operation.and_then(|()| {
+        fs::rename(&staging, &path).map_err(|cause| error("publish success index", &path, cause))
+    }) {
+        if let Err(cleanup) = fs::remove_file(&staging) {
+            tracing::warn!(path = %staging.display(), %cleanup, "could not remove staged success index");
+        }
+        return Err(cause);
+    }
     info!(units = result.units.len(), path = %path.display(), "published build selection");
     Ok(())
 }
@@ -668,12 +588,32 @@ pub struct BuildLock {
 }
 
 impl BuildLock {
+    /// Hold a shared lock through inspection so a publisher cannot retire the
+    /// selected generation while its files and visible outputs are being read.
+    ///
+    /// # Errors
+    /// Returns an error when the existing guard cannot be safely opened or locked.
+    pub fn for_inspection(build: &Path) -> Result<Self, OutputError> {
+        let path = build.join(".publish.guard");
+        if !existing_plain_artifact(&path)? {
+            return Err(error(
+                "inspect build guard",
+                &path,
+                "missing guard, run folio build first",
+            ));
+        }
+        let file = File::open(&path).map_err(|cause| error("open build guard", &path, cause))?;
+        file.try_lock_shared()
+            .map_err(|cause| error("lock build for inspection", &path, cause))?;
+        Ok(Self { _file: file })
+    }
+
     /// # Errors
     /// Returns an error if the build publication guard cannot be created or is already held.
     pub fn acquire(build: &Path) -> Result<Self, OutputError> {
         let path = build.join(".publish.guard");
         if let Ok(metadata) = fs::symlink_metadata(&path)
-            && (metadata.file_type().is_symlink() || !metadata.is_file())
+            && (is_link(&metadata) || !metadata.is_file())
         {
             return Err(error("inspect build lock", &path, "not a plain file"));
         }

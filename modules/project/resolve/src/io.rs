@@ -441,7 +441,8 @@ fn load_inputs(
 }
 
 /// Windows junctions are reparse points even when their file type is not a symlink.
-fn is_link(metadata: &fs::Metadata) -> bool {
+#[must_use]
+pub fn is_link(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

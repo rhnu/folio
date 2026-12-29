@@ -53,6 +53,13 @@ impl std::fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
+/// The same identity binds persisted generations to their originating root.
+pub(crate) fn unit_id(package: &PackageId, target: &str, profile: &str) -> String {
+    let identity =
+        serde_json::to_vec(&(package, target, profile)).expect("build identity is serializable");
+    blake3::hash(&identity).to_hex().to_string()
+}
+
 /// Plan only resolver-selected scripts owned by the current workspace.
 ///
 /// # Errors
@@ -89,10 +96,8 @@ pub fn project_plan(project: &ResolvedProject) -> Result<ProjectPlan, PlanError>
     }
     // Resolver selections are unique and sorted by script key. The manifest has one root.
     let version = folio_backend_pex::format_for(target.abi).pex_version();
-    let identity = serde_json::to_vec(&(package, target.id(), &context.build.profile))
-        .expect("build identity is serializable");
     let unit = BuildUnit {
-        id: blake3::hash(&identity).to_hex().to_string(),
+        id: unit_id(package, target.id(), &context.build.profile),
         package: package.clone(),
         target: target.id().to_owned(),
         profile: context.build.profile.clone(),

@@ -514,16 +514,20 @@ fn inspect_project(
     let build_root = output::existing_build_root(root)
         .map_err(CliError::ManagedOutput)?
         .ok_or_else(|| CliError::ProjectCreation("no successful build is recorded".into()))?;
-    let index = output::read_index(&build_root).map_err(CliError::ManagedOutput)?;
-    if index.invalid {
-        return Err(CliError::ProjectCreation(
-            "last successful build index is corrupt or its artifacts are missing".into(),
-        ));
-    }
-    let Some(success) = index.result else {
-        return Err(CliError::ProjectCreation(
-            "no successful build is recorded".into(),
-        ));
+    let _guard = output::BuildLock::for_inspection(&build_root).map_err(CliError::ManagedOutput)?;
+    let success = match output::read_index(&build_root).map_err(CliError::ManagedOutput)? {
+        output::IndexRead::Missing => {
+            return Err(CliError::ProjectCreation(
+                "no successful build is recorded".into(),
+            ));
+        },
+        output::IndexRead::Incomplete(_) => {
+            return Err(CliError::ProjectCreation(
+                "internal generation is missing or damaged, run folio build to regenerate it"
+                    .into(),
+            ));
+        },
+        output::IndexRead::Complete(record) => record,
     };
     if !output::verify_published(root, &success).map_err(CliError::ManagedOutput)? {
         return Err(CliError::ProjectCreation(

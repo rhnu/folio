@@ -37,7 +37,7 @@ fn fixture() -> (ProjectPlan, UnitRecord) {
         target: "skyrim-se".into(),
         profile: "dev".into(),
         fingerprint: "key".into(),
-        generation: "abc/generations/g123".into(),
+        generation: "abc/generations/g123-abc-0".into(),
         artifacts: vec![ArtifactRecord {
             kind: "pex".into(),
             path: "Sky.pex".into(),

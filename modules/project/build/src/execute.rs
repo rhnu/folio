@@ -273,7 +273,7 @@ pub fn build_project(
     let (build_root, cache_root) = output::managed_paths(project_root)?;
     let _lock = output::BuildLock::acquire(&build_root)?;
     let prior = output::read_index(&build_root)?;
-    if let Some(previous) = &prior.result
+    if let output::IndexRead::Complete(previous) = &prior
         && target.matches_output(previous, &command_key)
         && output::verify_published(project_root, previous)?
     {
@@ -307,6 +307,14 @@ pub fn build_project(
             diagnostics: target.diagnostics,
         });
     }
+    let previous = match &prior {
+        output::IndexRead::Missing => None,
+        output::IndexRead::Complete(record) => Some(record),
+        output::IndexRead::Incomplete(record) => {
+            warn!(output = %record.output, "internal generation missing or damaged, rebuilding with recorded output ownership");
+            Some(record)
+        },
+    };
     let context = BuildContext {
         view: snapshot.view(),
         debug_info: project.context().build.debug_info,
@@ -333,7 +341,7 @@ pub fn build_project(
     if cancelled.load(Ordering::Relaxed) {
         return Err(BuildError::Cancelled);
     }
-    output::publish_project(project_root, &build_root, prior.result.as_ref(), &success)?;
+    output::publish_project(project_root, &build_root, previous, &success)?;
     Ok(BuildOutcome {
         success,
         cache_decisions,
