@@ -503,5 +503,7 @@ pub fn load_and_resolve_with_home(
     explicit: Option<&Path>,
     home: &FolioHome,
 ) -> Result<ResolvedProject, LoadError> {
-    load_with_home(start, explicit, home)?.resolve()
+    // Only this uninterrupted path retains proof that the selected source and API
+    // facts were derived from the checked physical snapshot.
+    load_with_home(start, explicit, home)?.resolve_capture(start, explicit)
 }

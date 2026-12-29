@@ -63,7 +63,7 @@ impl FolioHome {
     #[must_use]
     pub fn repo(&self) -> PathBuf { self.path.join("repo") }
 
-    fn contained(&self, path: &Path) -> Result<PathBuf, LoadError> {
+    pub(super) fn contained(&self, path: &Path) -> Result<PathBuf, LoadError> {
         let home = canonical_allow_missing(&self.path)?;
         let repo = canonical_allow_missing(&self.repo())?;
         let actual = canonical_allow_missing(path)?;

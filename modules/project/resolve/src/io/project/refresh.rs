@@ -124,6 +124,7 @@ impl ResolvedProject {
             };
         }
         let disk = Arc::new(Selection {
+            capture: None,
             loaded,
             metadata: Arc::clone(&self.disk.metadata),
             roots: Arc::clone(&self.disk.roots),

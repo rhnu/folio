@@ -285,3 +285,29 @@ fn replacing_buffers_restores_the_original_provider_and_drops_closed_roots() {
     assert_eq!(closed.metadata(), disk.metadata());
     assert!(closed.loaded().source_inputs.is_empty());
 }
+
+#[test]
+fn only_an_immutable_capture_can_supply_the_precomputed_api_identity() {
+    let loaded = project();
+    let expected = semantic_digest(&loaded.declaration_bundles["dependency:0"]);
+    let captured = loaded
+        .clone()
+        .resolve_capture(Path::new("."), None)
+        .unwrap();
+    assert_eq!(captured.captured_api_digest(0), Some(expected.as_str()));
+    assert_eq!(captured.captured_api_digest(1), None);
+
+    let editing = captured
+        .with_overlays(BTreeMap::from([(
+            PathBuf::from("D:/synthetic/api/External.psc"),
+            Arc::from("ScriptName External\nBool Function Run() Native\n"),
+        )]))
+        .unwrap();
+    assert_eq!(editing.captured_api_digest(0), None);
+    assert_eq!(captured.captured_api_digest(0), Some(expected.as_str()));
+
+    let mut altered = loaded;
+    Arc::make_mut(altered.declaration_bundles.get_mut("dependency:0").unwrap()).scripts[0].parent =
+        Some("Other".into());
+    assert_eq!(altered.resolve().unwrap().captured_api_digest(0), None);
+}

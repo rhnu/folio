@@ -72,6 +72,11 @@ pub fn command_fingerprint(
                     .declaration_bundles
                     .get(&dependency.source_key)
                     .expect("selected declaration inputs were validated during projection");
+                if names.len() == bundle.scripts.len()
+                    && let Some(digest) = project.captured_api_digest(index)
+                {
+                    return digest.to_owned();
+                }
                 folio_format_declarations::selected_semantic_digest(bundle, |script| {
                     names.contains(script.name.to_ascii_lowercase().as_str())
                 })

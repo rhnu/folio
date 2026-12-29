@@ -31,7 +31,14 @@ struct DependencyTexts {
     by_occurrence: Mutex<BTreeMap<usize, BTreeMap<PathBuf, Arc<str>>>>,
 }
 
+/// Issued only for a verified disk load that never escaped as a mutable `LoadedProject`.
+struct Capture {
+    start: PathBuf,
+    explicit: Option<PathBuf>,
+}
+
 struct Selection {
+    capture: Option<Capture>,
     loaded: LoadedProject,
     metadata: Arc<Metadata>,
     roots: Arc<BTreeMap<PathBuf, usize>>,
@@ -48,6 +55,7 @@ impl Selection {
             .map(|(index, source)| (source.canonical_path.clone(), index))
             .collect();
         Ok(Self {
+            capture: None,
             roots: Arc::new(roots),
             loaded,
             metadata: Arc::new(metadata),
@@ -68,7 +76,31 @@ impl LoadedProject {
         self,
         buffers: BTreeMap<PathBuf, Arc<str>>,
     ) -> Result<ResolvedProject, LoadError> {
-        let disk = Arc::new(Selection::new(self)?);
+        self.select(buffers, None)
+    }
+
+    pub(super) fn resolve_capture(
+        self,
+        start: &Path,
+        explicit: Option<&Path>,
+    ) -> Result<ResolvedProject, LoadError> {
+        self.select(
+            BTreeMap::new(),
+            Some(Capture {
+                start: start.to_owned(),
+                explicit: explicit.map(Path::to_owned),
+            }),
+        )
+    }
+
+    fn select(
+        self,
+        buffers: BTreeMap<PathBuf, Arc<str>>,
+        capture: Option<Capture>,
+    ) -> Result<ResolvedProject, LoadError> {
+        let mut selection = Selection::new(self)?;
+        selection.capture = capture;
+        let disk = Arc::new(selection);
         let initial = Arc::new(buffers);
         Ok(ResolvedProject {
             current: Arc::clone(&disk),
@@ -85,6 +117,57 @@ impl LoadedProject {
 impl ResolvedProject {
     #[must_use]
     pub fn shares_disk_with(&self, other: &Self) -> bool { Arc::ptr_eq(&self.disk, &other.disk) }
+
+    /// Reuse only an API identity computed from this immutable load. An editor
+    /// cache or a caller-supplied bundle can carry independently modified data.
+    #[must_use]
+    pub fn captured_api_digest(&self, index: usize) -> Option<&str> {
+        self.current.capture.as_ref()?;
+        match &self.loaded().dependencies.get(index)?.source_id {
+            SourceId::Dependency { digest, .. } => Some(digest),
+            SourceId::Project => None,
+        }
+    }
+
+    /// Return the original selection when every physical input still matches.
+    /// Buffers and publicly constructed selections need an independent disk
+    /// selection for the caller to compare against its planned output.
+    ///
+    /// # Errors
+    /// Reports changed inputs, redirects, invalid output paths and I/O failures.
+    pub fn confirmed_disk(&self) -> Result<Cow<'_, Self>, LoadError> {
+        let loaded = self.loaded();
+        let manifest = Path::new(&loaded.root_key);
+        let Some(base) = manifest.parent() else {
+            return Err(LoadError::InvalidPath {
+                path: manifest.to_owned(),
+                reason: "manifest has no parent directory",
+            });
+        };
+        let Some(origin) = self
+            .current
+            .capture
+            .as_ref()
+            .filter(|_| self.overlays.is_empty())
+        else {
+            let disk = super::load_and_resolve_with_home(base, None, &loaded.folio_home)?;
+            return Ok(Cow::Owned(disk));
+        };
+        if super::discover(&origin.start, origin.explicit.as_deref())? != manifest {
+            return Err(LoadError::InputChanged(manifest.to_owned()));
+        }
+        // Recheck mutable path constraints which byte equality alone cannot prove.
+        let settings = &loaded.root.manifest;
+        super::validate_workspace_directory(base, &settings.source_path.value, true)?;
+        super::validate_workspace_directory(base, &settings.output_path.value, false)?;
+        for snapshot in &loaded.input_snapshots {
+            if let InputSnapshot::Probe { path, .. } = snapshot {
+                loaded.folio_home.contained(path)?;
+            }
+        }
+        super::verify_snapshots(&loaded.input_snapshots)?;
+        Ok(Cow::Borrowed(self))
+    }
 
     /// Disk sources exclude unsaved files introduced solely by a live buffer.
     #[must_use]

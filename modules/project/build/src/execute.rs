@@ -1,16 +1,14 @@
 //! Serial project build orchestration. Semantic results are the sole compiler input.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use folio_diagnostics::{Diagnostic, Severity};
-use folio_project_resolve::{
-    ResolvedProject,
-    io::{LoadError, load_and_resolve_with_home, verify_snapshots},
-};
+use folio_project_resolve::{ResolvedProject, io::LoadError};
 use folio_source::FileId;
 use tracing::{debug, info, warn};
 
@@ -142,16 +140,19 @@ pub struct BuildOutcome {
 /// Recheck the physical selection separately from the API-based cache identity.
 /// An edited input cannot authorize publication even if its new API hashes identically.
 fn verify_current_inputs(
-    project_root: &Path,
     project: &ResolvedProject,
     compiler_identity: &str,
     decisions: &[DecisionKey<'_>],
     command_key: &str,
 ) -> Result<(), BuildError> {
     let loaded = project.loaded();
-    let current = verify_snapshots(&loaded.input_snapshots)
-        .and_then(|()| load_and_resolve_with_home(project_root, None, &loaded.folio_home))
-        .map_err(|cause| BuildError::VerifyInputs(Box::new(cause)))?;
+    let Cow::Owned(current) = project
+        .confirmed_disk()
+        .map_err(|cause| BuildError::VerifyInputs(Box::new(cause)))?
+    else {
+        // Same immutable selection, compiler identity and target decisions.
+        return Ok(());
+    };
     if current.loaded().input_snapshots != loaded.input_snapshots
         || current.metadata().output != project.metadata().output
         || command_fingerprint(&current, compiler_identity, decisions) != command_key
@@ -277,13 +278,7 @@ pub fn build_project(
         && target.matches_output(previous, &command_key)
         && output::verify_published(project_root, previous)?
     {
-        verify_current_inputs(
-            project_root,
-            project,
-            compiler_identity,
-            &decisions,
-            &command_key,
-        )?;
+        verify_current_inputs(project, compiler_identity, &decisions, &command_key)?;
         // Carrier relocation can preserve the API and PEX while changing provenance.
         let success = prepare_success(
             &target.project,
@@ -332,13 +327,7 @@ pub fn build_project(
         cache_decisions.push((unit.id.clone(), decision));
     }
     let success = prepare_success(&target.project, units, cancelled.load(Ordering::Relaxed))?;
-    verify_current_inputs(
-        project_root,
-        project,
-        compiler_identity,
-        &decisions,
-        &command_key,
-    )?;
+    verify_current_inputs(project, compiler_identity, &decisions, &command_key)?;
     if cancelled.load(Ordering::Relaxed) {
         return Err(BuildError::Cancelled);
     }

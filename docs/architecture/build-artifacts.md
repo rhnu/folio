@@ -4,10 +4,10 @@
 
 ## Build flow
 
-1. Load the manifest, local dependencies, declarations, and root sources; select script providers.
+1. Load and verify the manifest, local dependencies, declarations and root sources. Select script providers.
 2. Project the loaded text into a consistent analysis view and check names, types, and target requirements.
 3. Generate and validate MIR for selected root scripts, then encode PEX.
-4. Recheck input snapshots and stage complete artifacts in an internal generation.
+4. Stage complete artifacts in an internal generation and recheck the input snapshot.
 5. Check output ownership and digests, publish files, and update the latest successful build index.
 
 The workspace, target, and profile identify a build instance. Files, declarations, and functions may be internal units of computation, but every build has project context. Dependencies contribute API declarations without producing deployable code. Build tasks run in a deterministic order.
@@ -17,6 +17,10 @@ The workspace, target, and profile identify a build instance. Files, declaration
 Salsa reuses queries within a process; the disk cache reuses artifacts across processes. These caches are independent.
 
 Disk fingerprints cover compiler identity, root source text, normalized APIs of selected declarations, dependency entry order and provider selection, target rules, user flags, and settings that affect output. Parameter defaults and unknown API facts are part of the declaration API digest.
+
+The [loader](../../modules/project/resolve/src/io/scan.rs) shares physical bytes and directory listings within one collection. Each occurrence keeps its own declared path, encoding, ordering and extension filter. The initial load verifies the captured inputs once. Before publication or an unchanged result, the [disk check](../../modules/project/resolve/src/io/project.rs) verifies discovery, workspace paths, repository containment, candidate existence, path resolutions, directory membership and exact bytes again. An unchanged, immutable capture retains its decoded text and provider choices. Editor buffers and caller-assembled projects require a fresh disk selection for comparison.
+
+A fully selected dependency from a verified capture supplies its original normalized API digest. If any scripts are shadowed, only the selected subset contributes. A mutable input record cannot establish that its digest still matches its declarations.
 
 The [command fingerprint](../../modules/project/build/src/fingerprint.rs) includes the target ABI and limits, PEX game ID and write version, and structured feature selections in script-key order. Each selection carries the operation, the selected representation and byte range within its script. Internal file numbers, diagnostic text and Rust debug formatting are outside this identity.
 
