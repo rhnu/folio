@@ -10,7 +10,7 @@ fn new_project_with_reused_file_numbers_cannot_inherit_foreign_outline_or_positi
     assert_eq!(old.outline(file).unwrap().search("first").count(), 1);
     old.positions(file).unwrap();
     let new = project(&[("Second", "ScriptName Second\nFunction Run() Native\n")]);
-    let current = IdeSnapshot::with_previous(new.project, Some(&old));
+    let current = IdeSnapshot::with_previous(new.analysis, new.has_source_issues, Some(&old));
     let outline = current.outline(file).unwrap();
     assert_eq!(
         outline.search("first").collect::<Vec<_>>(),
@@ -183,11 +183,7 @@ fn hierarchy_uses_the_selected_whole_script_and_root_source_precedence() {
         )
         .unwrap();
     }
-    let view = IdeSnapshot::from(folio_build::ProjectAnalysisView {
-        analysis: host.view(),
-        sources: root.sources.clone(),
-        issues: Vec::new(),
-    });
+    let view = IdeSnapshot::new(host.view(), false);
     assert_eq!(
         crate::implementation_symbols(&view, &Symbol::Script("BASE".into())),
         vec![
@@ -233,7 +229,7 @@ fn sibling_body_edits_keep_bindings_but_moved_definitions_change_navigation() {
             )
             .unwrap();
         view.analysis.try_warm_semantics(|| false).unwrap();
-        IdeSnapshot::with_previous(Arc::new(view), previous)
+        IdeSnapshot::with_previous(view.analysis, !view.issues.is_empty(), previous)
     };
     let first = revision("ScriptName Other\n", None);
     let caller = file(&first, "Caller");

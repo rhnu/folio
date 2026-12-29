@@ -85,7 +85,7 @@ impl Source {
     fn ready(project: &Server, path: &Path, text: &str) -> Option<(IdeSnapshot, FileId)> {
         let project = project.project.as_ref()?;
         let file = *project.documents.paths.get(path)?;
-        (project.view.analysis.text(file)? == text).then(|| (project.view.clone(), file))
+        (project.view.analysis().text(file)? == text).then(|| (project.view.clone(), file))
     }
 
     fn positions(&self) -> PositionIndex<'_> {
@@ -472,18 +472,21 @@ impl ProjectSources {
     fn sources(&mut self) -> Option<(String, Vec<Source>)> {
         if let Some(project) = &self.ready {
             let name = project.resolved.loaded().root.manifest.name.clone();
+            let analysis = project.view.analysis();
             let sources = project
-                .view
-                .sources
+                .documents
+                .files
                 .iter()
-                .map(|(&file, src)| Source {
-                    path: src.canonical_path.clone(),
-                    text: Arc::clone(&src.text),
-                    dialect: src.dialect,
-                    disk: !self.buffers.contains_key(&src.canonical_path),
-                    ready: Some((project.view.clone(), file)),
+                .map(|(&file, path)| {
+                    Some(Source {
+                        path: path.clone(),
+                        text: analysis.shared_text(file)?,
+                        dialect: analysis.dialect(file)?,
+                        disk: !self.buffers.contains_key(path),
+                        ready: Some((project.view.clone(), file)),
+                    })
                 })
-                .collect();
+                .collect::<Option<Vec<_>>>()?;
             return Some((name, sources));
         }
         let root = self.catalog()?;

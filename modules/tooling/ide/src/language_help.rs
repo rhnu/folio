@@ -15,20 +15,6 @@ pub struct LanguageHelp {
     pub reference_url: &'static str,
 }
 
-/// Query a supplied snapshot, including dependency PSC and generated API documents.
-/// This never loads files or accesses documentation websites.
-pub fn language_hover(
-    text: &str,
-    dialect: PapyrusDialect,
-    byte: usize,
-) -> Option<(Hover, TextRange)> {
-    if !text.is_char_boundary(byte) {
-        return None;
-    }
-    let parse = folio_papyrus::parse(text, dialect);
-    at(&token_at(&parse.syntax(), byte)?, parse.dialect)
-}
-
 pub(crate) fn token_at(root: &SyntaxNode, byte: usize) -> Option<SyntaxToken> {
     if byte >= usize::from(root.text_range().end()) {
         return None;

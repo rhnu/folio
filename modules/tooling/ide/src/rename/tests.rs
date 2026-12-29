@@ -1,3 +1,6 @@
+use folio_analysis::AnalysisHost;
+use folio_source::Revision;
+
 use super::*;
 use crate::tests::{file, project};
 
@@ -92,6 +95,41 @@ fn project_member_rename_updates_cross_script_uses() {
 }
 
 #[test]
+fn shortening_a_member_preserves_later_bindings_in_each_file() {
+    let base = "ScriptName Base\nInt Property Quantity Auto\nInt Property Limit Auto\n";
+    let user = "ScriptName User\nBase Property Owner Auto\nFunction Read()\n ; 🦊\n Owner.Quantity = Owner.Quantity + Owner.Limit\n Int after = Owner.Quantity\n Owner.Limit = after\nEndFunction\n";
+    let view = project(&[("Base", base), ("User", user)]);
+    let provider = file(&view, "Base");
+    let caller = file(&view, "User");
+    let edits = rename(&view, provider, base.find("Quantity").unwrap(), "N").unwrap();
+    assert_eq!(edits.len(), 4);
+    assert_eq!(
+        edits.iter().filter(|edit| edit.span.file == caller).count(),
+        3
+    );
+    for edit in edits {
+        let text = view.analysis.text(edit.span.file).unwrap();
+        assert_eq!(
+            &text[edit.span.range.start..edit.span.range.end],
+            "Quantity"
+        );
+        assert_eq!(edit.replacement, "N");
+    }
+}
+
+#[test]
+fn a_project_header_issue_blocks_an_otherwise_valid_rename() {
+    let text = "ScriptName Actual\nInt value\n";
+    let view = project(&[("Different", text)]);
+    let id = file(&view, "Actual");
+    assert!(!view.analysis.has_errors());
+    assert_eq!(
+        prepare_rename(&view, id, text.find("value").unwrap()),
+        Err(RenameError::IncompleteAnalysis)
+    );
+}
+
+#[test]
 fn parameter_rename_updates_named_calls() {
     let text = "Scriptname Example\nFunction Work(Int amount)\n Int result = amount\nEndFunction\nFunction Use()\n Work(amount=1)\nEndFunction\n";
     let view = project(&[("Example", text)]);
@@ -172,11 +210,7 @@ fn warning_only_analysis_allows_independently_verified_local_rename() {
         view.analysis.dialect(file).unwrap(),
     )
     .unwrap();
-    view = IdeSnapshot::from(folio_build::ProjectAnalysisView {
-        analysis: host.view(),
-        sources: view.sources.clone(),
-        issues: Vec::new(),
-    });
+    view = IdeSnapshot::new(host.view(), false);
     let diagnostics = view.analysis.diagnostics(file).unwrap();
     assert!(
         diagnostics

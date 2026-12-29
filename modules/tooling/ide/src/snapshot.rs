@@ -1,14 +1,12 @@
 //! Disposable editor indices bound to one immutable semantic project snapshot.
 use std::{
     collections::{BTreeMap, HashMap},
-    ops::Deref,
     sync::{Arc, Mutex, OnceLock},
 };
 
-use folio_analysis::{AnalysisCancelled, SingleFlight};
-use folio_build::ProjectAnalysisView;
+use folio_analysis::{AnalysisCancelled, AnalysisView, SingleFlight};
 use folio_hir::{Symbol, SymbolKey};
-use folio_source::{FileId, LineIndex, SourceSpan};
+use folio_source::{FileId, SourceSpan};
 
 use crate::{DeclarationDocument, Outline, PositionIndex, navigation::SymbolOccurrence};
 
@@ -22,7 +20,6 @@ type ApiDocuments = Mutex<HashMap<String, Arc<DeclarationDocument>>>;
 
 #[derive(Default)]
 struct SyntaxCache {
-    lines: OnceLock<Arc<LineIndex>>,
     outline: OnceLock<Arc<Outline>>,
 }
 
@@ -40,24 +37,33 @@ struct QueryCache {
 /// A request cancellation predicate belongs to its clone, never to the shared cache.
 #[derive(Clone)]
 pub struct IdeSnapshot {
-    project: Arc<ProjectAnalysisView>,
+    pub(crate) analysis: AnalysisView,
+    pub(crate) has_source_issues: bool,
     cache: Arc<QueryCache>,
     cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl IdeSnapshot {
-    pub fn new(project: Arc<ProjectAnalysisView>) -> Self { Self::with_previous(project, None) }
+    /// Source selection issues block destructive edits even if the script bodies are valid.
+    pub fn new(analysis: AnalysisView, has_source_issues: bool) -> Self {
+        Self::with_previous(analysis, has_source_issues, None)
+    }
+
+    pub fn analysis(&self) -> &AnalysisView { &self.analysis }
 
     /// Share only indices whose immutable inputs survived the update. File IDs
     /// and revision numbers alone can repeat across different projects.
-    pub fn with_previous(project: Arc<ProjectAnalysisView>, previous: Option<&Self>) -> Self {
-        let syntax = project
-            .analysis
+    pub fn with_previous(
+        analysis: AnalysisView,
+        has_source_issues: bool,
+        previous: Option<&Self>,
+    ) -> Self {
+        let syntax = analysis
             .file_ids()
             .map(|file| {
                 let cache = previous.and_then(|old| {
                     let before = old.analysis.parse(file)?;
-                    let after = project.analysis.parse(file)?;
+                    let after = analysis.parse(file)?;
                     Arc::ptr_eq(&before, &after).then(|| Arc::clone(&old.cache.syntax[&file]))
                 });
                 (file, cache.unwrap_or_default())
@@ -66,26 +72,26 @@ impl IdeSnapshot {
         let same_api = previous.filter(|old| {
             std::ptr::eq(
                 old.analysis.external_declarations(),
-                project.analysis.external_declarations(),
+                analysis.external_declarations(),
             )
         });
         // Occurrences also depend on type references and named argument definitions
         // from other files. A matching local parse alone cannot prove their validity.
-        let stable = same_api.filter(|old| old.same_definitions(&project));
-        let occurrences = project
-            .analysis
+        let stable = same_api.filter(|old| old.same_definitions(&analysis));
+        let occurrences = analysis
             .file_ids()
             .map(|file| {
                 let cell = stable.and_then(|old| {
                     let before = old.analysis.cached_hir(file)?;
-                    let after = project.analysis.cached_hir(file)?;
+                    let after = analysis.cached_hir(file)?;
                     Arc::ptr_eq(before, after).then(|| Arc::clone(&old.cache.occurrences[&file]))
                 });
                 (file, cell.unwrap_or_default())
             })
             .collect();
         Self {
-            project,
+            analysis,
+            has_source_issues,
             cache: Arc::new(QueryCache {
                 syntax,
                 api: same_api.map_or_default(|old| Arc::clone(&old.cache.api)),
@@ -99,12 +105,12 @@ impl IdeSnapshot {
         }
     }
 
-    fn same_definitions(&self, next: &ProjectAnalysisView) -> bool {
-        self.analysis.file_ids().eq(next.analysis.file_ids())
-            && next.analysis.file_ids().all(|file| {
+    fn same_definitions(&self, next: &AnalysisView) -> bool {
+        self.analysis.file_ids().eq(next.file_ids())
+            && next.file_ids().all(|file| {
                 self.analysis
                     .cached_hir(file)
-                    .zip(next.analysis.cached_hir(file))
+                    .zip(next.cached_hir(file))
                     .is_some_and(|(before, after)| {
                         Arc::ptr_eq(before, after)
                             || (before.name == after.name
@@ -124,17 +130,22 @@ impl IdeSnapshot {
 
     pub fn is_cancelled(&self) -> bool { (self.cancelled)() }
 
+    /// Check speculative edits with the same cancellation scope as the request.
+    pub(crate) fn preview(&self, replacements: BTreeMap<FileId, Arc<str>>) -> Option<Self> {
+        let analysis = self
+            .analysis
+            .preview(replacements, || self.is_cancelled())?;
+        analysis.try_warm_semantics(|| self.is_cancelled()).ok()?;
+        Some(
+            Self::with_previous(analysis, self.has_source_issues, Some(self))
+                .with_cancellation(Arc::clone(&self.cancelled)),
+        )
+    }
+
     pub fn positions(&self, file: FileId) -> Option<PositionIndex<'_>> {
-        let text = self.analysis.text(file)?;
-        let lines = self.cache.syntax.get(&file)?.lines.get_or_init(|| {
-            Arc::new(self.sources.get(&file).map_or_else(
-                || LineIndex::new(text),
-                |source| LineIndex::from_arc(Arc::clone(&source.text)),
-            ))
-        });
         Some(PositionIndex {
-            text,
-            lines: Arc::clone(lines),
+            text: self.analysis.text(file)?,
+            lines: self.analysis.line_index(file)?,
         })
     }
 
@@ -183,6 +194,19 @@ impl IdeSnapshot {
         text: Arc<str>,
         dialect: folio_papyrus::PapyrusDialect,
     ) -> Arc<DeclarationDocument> {
+        self.psc_document_with(owner, text, dialect, |text| {
+            crate::external::psc_document(text, dialect)
+        })
+    }
+
+    /// A request that already parsed this text can build the same index from its tree.
+    pub(crate) fn psc_document_with(
+        &self,
+        owner: &str,
+        text: Arc<str>,
+        dialect: folio_papyrus::PapyrusDialect,
+        build: impl FnOnce(Arc<str>) -> DeclarationDocument,
+    ) -> Arc<DeclarationDocument> {
         let key = (owner.to_ascii_lowercase(), dialect);
         let cache = &self.cache.psc;
         if let Some(document) = cache.lock().expect("PSC cache lock").get(&key)
@@ -190,7 +214,7 @@ impl IdeSnapshot {
         {
             return Arc::clone(document);
         }
-        let document = Arc::new(crate::external::psc_document(text, dialect));
+        let document = Arc::new(build(text));
         cache
             .lock()
             .expect("PSC cache lock")
@@ -291,16 +315,6 @@ fn cached<'a, T>(
 ) -> Option<&'a T> {
     cell.warm(&|| view.is_cancelled(), || build().ok_or(AnalysisCancelled))
         .ok()
-}
-
-impl From<ProjectAnalysisView> for IdeSnapshot {
-    fn from(project: ProjectAnalysisView) -> Self { Self::new(Arc::new(project)) }
-}
-
-impl Deref for IdeSnapshot {
-    type Target = ProjectAnalysisView;
-
-    fn deref(&self) -> &Self::Target { &self.project }
 }
 
 #[cfg(test)]

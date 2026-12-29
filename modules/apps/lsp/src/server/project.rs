@@ -21,6 +21,7 @@ pub(super) struct EditorProject {
 #[derive(Default)]
 pub(super) struct DocumentIndex {
     pub paths: BTreeMap<PathBuf, FileId>,
+    pub files: BTreeMap<FileId, PathBuf>,
     pub uris: BTreeMap<String, FileId>,
     pub external_paths: BTreeMap<PathBuf, String>,
     pub external_uris: BTreeMap<String, String>,
@@ -29,12 +30,16 @@ pub(super) struct DocumentIndex {
 impl EditorProject {
     pub fn new(snapshot: &ProjectSnapshot, previous: Option<&Self>) -> Self {
         let resolved = snapshot.project().clone();
-        let view =
-            IdeSnapshot::with_previous(Arc::clone(snapshot.view()), previous.map(|p| &p.view));
+        let input = snapshot.view();
+        let view = IdeSnapshot::with_previous(
+            input.analysis.clone(),
+            !input.issues.is_empty(),
+            previous.map(|p| &p.view),
+        );
         if let Some(old) = previous
             && std::ptr::eq(resolved.metadata(), old.resolved.metadata())
-            && old.documents.paths.len() == view.sources.len()
-            && view
+            && old.documents.paths.len() == input.sources.len()
+            && input
                 .sources
                 .iter()
                 .all(|(file, source)| old.documents.paths.get(&source.canonical_path) == Some(file))
@@ -46,8 +51,9 @@ impl EditorProject {
             };
         }
         let mut documents = DocumentIndex::default();
-        for (&file, source) in &view.sources {
+        for (&file, source) in &input.sources {
             documents.paths.insert(source.canonical_path.clone(), file);
+            documents.files.insert(file, source.canonical_path.clone());
             documents
                 .uris
                 .insert(path_to_uri(&source.canonical_path), file);
@@ -128,7 +134,7 @@ impl Server {
                     .as_ref()
                     .expect("published before diagnostics")
                     .clone();
-                self.publish(&project.view, generation, diagnostics)?;
+                self.publish(&project, generation, diagnostics)?;
             },
             Ok(None) => {},
             Err(message) => {
@@ -169,7 +175,7 @@ impl Server {
             && let Some(project) = self.project.as_ref()
         {
             if let Some(file) = project.documents.paths.get(path)
-                && project.view.analysis.text(*file) == self.documents.files.text(path)
+                && project.view.analysis().text(*file) == self.documents.files.text(path)
             {
                 return Ok(());
             }
@@ -229,7 +235,7 @@ impl Server {
             return Ok(());
         }
         if !self.loading
-            && let Some(text) = project.view.analysis.text(*file)
+            && let Some(text) = project.view.analysis().text(*file)
             && disk_matches(path, text)
         {
             if self.documents.files.text(path) != Some(text) {

@@ -48,6 +48,13 @@ struct WorkingAnalysis {
 }
 
 impl Analysis {
+    pub(super) fn has_errors(&self) -> bool {
+        self.project_diagnostics
+            .iter()
+            .chain(self.files.values().flat_map(|file| &file.diagnostics))
+            .any(|issue| issue.severity == Severity::Error)
+    }
+
     pub fn file(&self, file: FileId) -> Option<&AnalyzedFile> { self.files.get(&file) }
 }
 

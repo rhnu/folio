@@ -1,7 +1,7 @@
 //! Completion edits and argument hints derived from shared semantic facts.
 use std::cmp::Ordering;
 
-use folio_build::ProjectAnalysisView;
+use folio_analysis::AnalysisView;
 use folio_hir::{MemberNamespace, Symbol, Type};
 use folio_papyrus::{PapyrusDialect, SyntaxKind};
 use folio_source::{FileId, TextRange};
@@ -36,19 +36,19 @@ pub fn completion_hover(view: &crate::IdeSnapshot, item: &CompletionItem) -> Opt
 /// # Errors
 /// Returns an analysis cancellation error when the supplied predicate cancels the query.
 pub fn completion(
-    view: &ProjectAnalysisView,
+    view: &AnalysisView,
     file: FileId,
     byte: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<CompletionItem>, folio_analysis::AnalysisCancelled> {
     checkpoint(cancelled)?;
-    let Some(text) = view.analysis.text(file) else {
+    let Some(text) = view.text(file) else {
         return Ok(Vec::new());
     };
     if byte > text.len() || !text.is_char_boundary(byte) {
         return Ok(Vec::new());
     }
-    let Some(parse) = view.analysis.parse(file) else {
+    let Some(parse) = view.parse(file) else {
         return Ok(Vec::new());
     };
     let Some(offset) = byte.try_into().ok() else {
@@ -68,8 +68,8 @@ pub fn completion(
     let TextRange { start, .. } = replacement;
     let prefix = &text[start..byte];
     let before = text[..start].trim_end();
-    view.analysis.try_warm_semantics(cancelled)?;
-    let Some(script) = view.analysis.hir(file) else {
+    view.try_warm_semantics(cancelled)?;
+    let Some(script) = view.hir(file) else {
         return Ok(Vec::new());
     };
     let mut receiver = None;
@@ -96,9 +96,7 @@ pub fn completion(
             return Ok(Vec::new());
         }
     }
-    let candidates = view
-        .analysis
-        .completion_candidates(file, byte, receiver, prefix, cancelled)?;
+    let candidates = view.completion_candidates(file, byte, receiver, prefix, cancelled)?;
     let receiver = receiver.map(|fact| &fact.ty);
     let mut result = present_candidates(candidates, receiver, replacement, &mut cancellation)?;
     if receiver.is_none() {
@@ -304,11 +302,11 @@ pub struct InlayHint {
 }
 
 /// Maps source-order arguments back to declaration order and omits explicit or obvious labels.
-pub fn inlay_hints(view: &ProjectAnalysisView, file: FileId, range: TextRange) -> Vec<InlayHint> {
-    let Some(script) = view.analysis.hir(file) else {
+pub fn inlay_hints(view: &AnalysisView, file: FileId, range: TextRange) -> Vec<InlayHint> {
+    let Some(script) = view.hir(file) else {
         return Vec::new();
     };
-    let Some(text) = view.analysis.text(file) else {
+    let Some(text) = view.text(file) else {
         return Vec::new();
     };
     let index = symbols::MemberIndex::new(&script);

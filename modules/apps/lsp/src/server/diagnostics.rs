@@ -1,8 +1,7 @@
 //! Group diagnostics by physical source. The workspace selects a single publisher per URI.
 use folio_diagnostics::Severity;
-use folio_ide::IdeSnapshot;
 
-use super::{Arc, BTreeMap, Instant, LspError, Server, Value, json, send};
+use super::{Arc, BTreeMap, Instant, LspError, Server, Value, json, project::EditorProject, send};
 use crate::protocol::range_json;
 
 impl Server {
@@ -17,7 +16,7 @@ impl Server {
 
     pub(super) fn publish(
         &mut self,
-        view: &IdeSnapshot,
+        project: &EditorProject,
         generation: u64,
         diagnostics: Vec<folio_diagnostics::Diagnostic>,
     ) -> Result<(), LspError> {
@@ -29,10 +28,11 @@ impl Server {
                 project_messages.push(format!("{}: {}", diagnostic.code, diagnostic.message));
                 continue;
             };
-            let Some(source) = view.sources.get(&span.file) else {
+            let Some(path) = project.documents.files.get(&span.file) else {
                 continue;
             };
-            let Some(range) = view
+            let Some(range) = project
+                .view
                 .positions(span.file)
                 .and_then(|positions| positions.range(span.range, self.encoding))
             else {
@@ -43,7 +43,7 @@ impl Server {
                 Severity::Warning => 2,
                 Severity::Info => 3,
             };
-            grouped.entry(&source.canonical_path).or_insert_with(Vec::<Value>::new)
+            grouped.entry(path).or_insert_with(Vec::<Value>::new)
                 .push(json!({"range": range_json(range), "severity":severity,"code":diagnostic.code,"source":"folio","message":diagnostic.message}));
         }
         self.diagnostics = grouped

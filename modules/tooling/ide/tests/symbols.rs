@@ -23,7 +23,10 @@ fn view(text: &str) -> (IdeSnapshot, FileId) {
         .keys()
         .next()
         .expect("validated semantic index");
-    (view.into(), file)
+    (
+        IdeSnapshot::new(view.analysis, !view.issues.is_empty()),
+        file,
+    )
 }
 
 #[test]
@@ -141,7 +144,6 @@ fn declaration_navigation_reaches_selected_dependency_source() {
             },
         ])
         .expect("validated semantic index");
-    let view = IdeSnapshot::from(view);
     let child = view
         .sources
         .iter()
@@ -154,6 +156,7 @@ fn declaration_navigation_reaches_selected_dependency_source() {
         .find(|(_, source)| source.script_candidate == "Parent")
         .expect("validated semantic index")
         .0;
+    let view = IdeSnapshot::new(view.analysis, !view.issues.is_empty());
     let inherited_type = source_declaration(
         &view,
         *child,

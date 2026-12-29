@@ -11,6 +11,46 @@ fn replace_source(host: &mut AnalysisHost, file: u32, revision: u64, text: &str)
 }
 
 #[test]
+fn edit_previews_keep_line_indices_and_syntax_bound_to_their_source_revision() {
+    let mut host = AnalysisHost::new();
+    let edited = FileId(1);
+    let stable = FileId(2);
+    let old = "ScriptName Demo\r\nInt value\n";
+    let new = "ScriptName Demo\r; 🦊\rInt amount\n";
+    replace_source(&mut host, 1, 1, old);
+    replace_source(&mut host, 2, 1, "ScriptName Other\n");
+    let view = host.view();
+    let other_lines = view.line_index(stable).unwrap();
+    let lines = view.line_index(edited).unwrap();
+    let replacements = BTreeMap::from([(edited, Arc::<str>::from(new))]);
+    assert!(view.preview(replacements.clone(), || true).is_none());
+    let preview = view.preview(replacements, || false).unwrap();
+    assert_eq!(
+        preview
+            .line_index(edited)
+            .unwrap()
+            .line_col(new.find("amount").unwrap()),
+        Some((2, 4))
+    );
+    assert_eq!(lines.line_col(old.find("value").unwrap()), Some((1, 4)));
+    assert_eq!(view.text(edited), Some(old));
+    assert_eq!(preview.text(edited), Some(new));
+    assert!(Arc::ptr_eq(
+        &lines,
+        &host.view().line_index(edited).unwrap()
+    ));
+    assert!(Arc::ptr_eq(
+        &other_lines,
+        &preview.line_index(stable).unwrap()
+    ));
+    assert!(Arc::ptr_eq(
+        &view.parse(stable).unwrap(),
+        &preview.parse(stable).unwrap()
+    ));
+    assert!(!preview.has_errors());
+}
+
+#[test]
 fn declaration_docs_follow_the_owning_revision_and_survive_rebinding() {
     let text = "ScriptName Child Extends Base
 { Child docs }

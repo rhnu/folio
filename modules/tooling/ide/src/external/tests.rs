@@ -27,8 +27,10 @@ fn edited_dependency_replaces_its_index_but_older_readers_keep_the_original() {
 #[test]
 fn inverse_declaration_navigation_preserves_state_and_type_owner() {
     let text = "Scriptname Child Extends Base\nBase Property Owner Auto\nState Busy\n Function Work()\n EndFunction\nEndState\n";
+    let view = crate::tests::project(&[]);
+    let source = ExternalSource::psc("child", text.into());
     assert_eq!(
-        external_declaration_symbol(text, text.find("Work").unwrap(), PapyrusDialect::Skyrim),
+        source.symbol_at(&view, text.find("Work").unwrap(), PapyrusDialect::Skyrim),
         Some(Symbol::StateMember {
             script: "Child".into(),
             state: "Busy".into(),
@@ -36,11 +38,11 @@ fn inverse_declaration_navigation_preserves_state_and_type_owner() {
         })
     );
     assert_eq!(
-        external_declaration_symbol(text, text.find("Base").unwrap(), PapyrusDialect::Skyrim),
+        source.symbol_at(&view, text.find("Base").unwrap(), PapyrusDialect::Skyrim),
         Some(Symbol::Script("Base".into()))
     );
     assert_eq!(
-        external_declaration_symbol(text, text.find("Owner").unwrap(), PapyrusDialect::Skyrim),
+        source.symbol_at(&view, text.find("Owner").unwrap(), PapyrusDialect::Skyrim),
         Some(Symbol::Member {
             namespace: folio_hir::MemberNamespace::Property,
             script: "Child".into(),
@@ -103,6 +105,8 @@ fn locates_script_property_and_variable_name_spans() {
 #[test]
 fn exported_property_and_callable_with_same_spelling_round_trip_independently() {
     let text = "ScriptName Base\nInt Property Value Auto\nInt Function Value() Native\n";
+    let view = crate::tests::project(&[]);
+    let source = ExternalSource::psc("Base", text.into());
     for (namespace, at) in [
         (MemberNamespace::Property, text.find("Value").unwrap()),
         (MemberNamespace::Callable, text.rfind("Value").unwrap()),
@@ -115,7 +119,7 @@ fn exported_property_and_callable_with_same_spelling_round_trip_independently() 
         let range = external_declaration_range(text, &symbol, PapyrusDialect::Skyrim).unwrap();
         assert_eq!(range.start, at);
         assert_eq!(
-            external_declaration_symbol(text, at, PapyrusDialect::Skyrim),
+            source.symbol_at(&view, at, PapyrusDialect::Skyrim),
             Some(symbol)
         );
     }
@@ -124,6 +128,11 @@ fn exported_property_and_callable_with_same_spelling_round_trip_independently() 
 #[test]
 fn refuses_wrong_script_and_ambiguous_member() {
     let text = "ScriptName Base\nFunction Value() Native\nInt Function Value() Native\n";
+    let view = crate::tests::project(&[]);
+    let source = ExternalSource::psc("Base", text.into());
+    for byte in [text.find("Value").unwrap(), text.rfind("Value").unwrap()] {
+        assert_eq!(source.symbol_at(&view, byte, PapyrusDialect::Skyrim), None);
+    }
     assert!(
         external_declaration_range(
             text,
@@ -149,15 +158,17 @@ fn refuses_wrong_script_and_ambiguous_member() {
 #[test]
 fn flag_spellings_remain_navigable_only_in_type_and_script_positions() {
     let text = "ScriptName Example Extends Hidden Tag\nConditional Property Link Auto Hidden\n";
+    let view = crate::tests::project(&[]);
+    let source = ExternalSource::psc("Example", text.into());
     for name in ["Hidden", "Conditional"] {
         assert_eq!(
-            external_declaration_symbol(text, text.find(name).unwrap(), PapyrusDialect::Skyrim),
+            source.symbol_at(&view, text.find(name).unwrap(), PapyrusDialect::Skyrim),
             Some(Symbol::Script(name.into()))
         );
     }
     for flag in ["Tag", "Hidden"] {
         assert_eq!(
-            external_declaration_symbol(text, text.rfind(flag).unwrap(), PapyrusDialect::Skyrim),
+            source.symbol_at(&view, text.rfind(flag).unwrap(), PapyrusDialect::Skyrim),
             None
         );
     }

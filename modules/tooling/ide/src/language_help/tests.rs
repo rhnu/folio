@@ -11,7 +11,15 @@ fn mask_previews_show_signed_32_bit_values() {
 }
 
 fn language(text: &str, needle: &str) -> (Hover, TextRange) {
-    language_hover(text, PapyrusDialect::Skyrim, text.find(needle).unwrap()).unwrap()
+    help_at(text, text.find(needle).unwrap()).unwrap()
+}
+
+fn help_at(text: &str, byte: usize) -> Option<(Hover, TextRange)> {
+    crate::ExternalSource::psc("Example", text.into()).hover(
+        &project(&[]),
+        byte,
+        PapyrusDialect::Skyrim,
+    )
 }
 
 #[test]
@@ -54,18 +62,11 @@ fn standard_flags_are_contextual_and_auto_states_have_state_help() {
             .ends_with("State_Reference")
     );
     for needle in ["Hidden =", "Conditional =", "Hidden\nEndFunction"] {
-        assert!(language_hover(text, PapyrusDialect::Skyrim, text.find(needle).unwrap()).is_none());
+        assert!(help_at(text, text.find(needle).unwrap()).is_none());
     }
     let name = "ScriptName Hidden\nInt Property Conditional Auto\n";
-    assert!(language_hover(name, PapyrusDialect::Skyrim, name.find("Hidden").unwrap()).is_none());
-    assert!(
-        language_hover(
-            name,
-            PapyrusDialect::Skyrim,
-            name.find("Conditional").unwrap()
-        )
-        .is_none()
-    );
+    assert!(help_at(name, name.find("Hidden").unwrap()).is_none());
+    assert!(help_at(name, name.find("Conditional").unwrap()).is_none());
 }
 
 #[test]
@@ -154,21 +155,14 @@ fn trivia_and_other_dialects_keywords_do_not_trigger_language_help() {
         " ",
     ] {
         assert!(
-            language_hover(text, PapyrusDialect::Skyrim, text.find(needle).unwrap()).is_none(),
+            help_at(text, text.find(needle).unwrap()).is_none(),
             "{needle}"
         );
     }
-    assert!(language_hover(text, PapyrusDialect::Skyrim, text.len()).is_none());
-    assert!(language_hover(text, PapyrusDialect::Skyrim, usize::MAX).is_none());
+    assert!(help_at(text, text.len()).is_none());
+    assert!(help_at(text, usize::MAX).is_none());
     let unicode = "ScriptName Example\nString label = \"雪\"\n";
-    assert!(
-        language_hover(
-            unicode,
-            PapyrusDialect::Skyrim,
-            unicode.find('雪').unwrap() + 1
-        )
-        .is_none()
-    );
+    assert!(help_at(unicode, unicode.find('雪').unwrap() + 1).is_none());
 }
 
 #[test]

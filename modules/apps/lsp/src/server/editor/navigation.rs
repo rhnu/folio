@@ -1,10 +1,7 @@
 //! Rich hover, definition locations, and project-wide navigation.
 use folio_hir::MemberNamespace;
 
-use super::{
-    QueryContext, QueryResult, Symbol, Value, json, parse_position, presentation, range_json,
-    requests,
-};
+use super::{QueryContext, QueryResult, Symbol, Value, json, presentation, range_json, requests};
 
 impl QueryContext {
     pub(super) fn navigation(&self, method: &str, params: &Value) -> QueryResult {
@@ -13,9 +10,9 @@ impl QueryContext {
             let Some(owner) = params["uri"].as_str().and_then(presentation::virtual_owner) else {
                 return Err((-32602, "invalid declaration document URI".into()));
             };
-            return Ok(self.declaration_text(&owner).map_or(
+            return Ok(self.generated_source(&owner).map_or(
                 Value::Null,
-                |text| json!({"text":text,"languageId":"papyrus"}),
+                |source| json!({"text":source.text(),"languageId":"papyrus"}),
             ));
         }
         if method == "textDocument/hover" {
@@ -62,11 +59,15 @@ impl QueryContext {
         )
     }
 
-    pub(super) fn declaration_text(&self, owner: &str) -> Option<String> {
+    pub(super) fn generated_source(
+        &self,
+        owner: &str,
+    ) -> Option<folio_ide::ExternalSource<'static>> {
         let document = folio_ide::declaration_document(&self.project.view, owner)?;
-        let mut text = self.declaration_prefix(owner);
-        text.push_str(&document.text);
-        Some(text)
+        Some(folio_ide::ExternalSource::generated(
+            self.declaration_prefix(owner),
+            document,
+        ))
     }
 
     pub(super) fn implementation_locations(&self, symbol: &Symbol) -> Vec<Value> {
@@ -106,7 +107,6 @@ impl QueryContext {
 
     fn hover(&self, params: &Value) -> Option<Value> {
         let view = &self.project.view;
-        let uri = params["textDocument"]["uri"].as_str()?;
         let dialect = self.project.resolved.context().dialect;
         let (item, range) = if let Some((file, byte)) = self.at(params) {
             let item = folio_ide::hover(view, file, byte)?;
@@ -115,20 +115,9 @@ impl QueryContext {
                 .range(item.span?.range, self.encoding)?;
             (item, range)
         } else {
-            let text = self.document_source(uri)?;
-            let byte =
-                folio_ide::offset(&text, parse_position(&params["position"])?, self.encoding)?;
-            if let Some(symbol) = self.external_symbol(uri, &text, byte)
-                && let Some(item) = folio_ide::hover_symbol(view, &symbol)
-            {
-                let token = folio_papyrus::lex(&text, dialect)
-                    .into_iter()
-                    .find(|token| token.range.start <= byte && byte < token.range.end)?;
-                (item, folio_ide::range(&text, token.range, self.encoding)?)
-            } else {
-                let (item, range) = folio_ide::language_hover(&text, dialect, byte)?;
-                (item, folio_ide::range(&text, range, self.encoding)?)
-            }
+            let (source, byte) = self.external_at(params)?;
+            let (item, range) = source.hover(view, byte, dialect)?;
+            (item, folio_ide::range(source.text(), range, self.encoding)?)
         };
         let origin = item
             .owner_script

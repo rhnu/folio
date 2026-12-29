@@ -15,7 +15,7 @@ pub(super) struct SessionDocuments {
 }
 
 /// Workspace events update this table before routing the edit to individual projects.
-/// A rename holds the same lock from its final version check through the response write.
+/// Edit requests hold the same lock from their final version check through the response write.
 #[derive(Clone, Default)]
 pub(super) struct WorkspaceDocuments(Arc<Mutex<SessionDocuments>>);
 
@@ -35,6 +35,31 @@ pub(super) struct OpenUris(Arc<BTreeMap<PathBuf, Arc<OpenUri>>>);
 struct OpenUri {
     uri: String,
     path: PathBuf,
+}
+
+/// One edit targets either a specific open session or a file with no live overlay.
+pub(super) struct EditDocument {
+    pub text: Arc<str>,
+    key: PathBuf,
+    target: EditTarget,
+}
+
+enum EditTarget {
+    Open(Arc<OpenUri>, i32),
+    Closed(PathBuf),
+}
+
+impl EditDocument {
+    pub fn current(&self, live: &SessionDocuments) -> bool {
+        let open = live.opened.0.get(&self.key);
+        match &self.target {
+            EditTarget::Open(owner, version) => {
+                open.is_some_and(|now| Arc::ptr_eq(owner, now))
+                    && live.files.version(&owner.path) == Some(*version)
+            },
+            EditTarget::Closed(path) => open.is_none() && !live.files.is_open(path),
+        }
+    }
 }
 
 impl OpenUris {
@@ -63,6 +88,28 @@ impl OpenUris {
 }
 
 impl SessionDocuments {
+    /// Capture the authoritative buffer without waiting for a semantic project snapshot.
+    pub fn edit_document(
+        &self,
+        uri: &str,
+        path: PathBuf,
+        disk: impl FnOnce(&PathBuf) -> Option<Arc<str>>,
+    ) -> Option<EditDocument> {
+        let key = file_uri_path(uri)?;
+        let (target, text) = match (self.opened.0.get(&key), self.files.buffer(&path)) {
+            (Some(owner), Some((version, text))) if owner.path == path => {
+                (EditTarget::Open(Arc::clone(owner), version), text)
+            },
+            (None, None) => {
+                let text = disk(&path)?;
+                (EditTarget::Closed(path), text)
+            },
+            // Another URI owns this path or the requested URI now names a different file.
+            _ => return None,
+        };
+        Some(EditDocument { text, key, target })
+    }
+
     /// Reject changes to any input used to verify the rename, including a new alias
     /// that would make a previously unversioned disk edit target an open editor.
     pub fn edits_current(

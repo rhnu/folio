@@ -121,8 +121,8 @@ fn selected_psc_and_virtual_declarations_share_language_help_and_preserve_member
     let mut context = dependency(source);
     let psc_uri = path_to_uri(&PathBuf::from("D:/synthetic/api/External.psc"));
     let virtual_uri = presentation::virtual_uri(&context.project_id, "External");
-    let virtual_text = context.document_source(&virtual_uri).unwrap();
-    for (uri, text) in [(&psc_uri, source), (&virtual_uri, virtual_text.as_ref())] {
+    let generated = context.generated_source("External").unwrap();
+    for (uri, text) in [(&psc_uri, source), (&virtual_uri, generated.text())] {
         for needle in ["ScriptName", "Int", "42", "Auto", "Native"] {
             let result = value(&context, uri, text, needle);
             assert_ne!(result, Value::Null, "{uri}: {needle}");
@@ -156,6 +156,49 @@ fn selected_psc_and_virtual_declarations_share_language_help_and_preserve_member
             .unwrap()
             .contains("Value of literal: 7")
     );
+}
+
+#[test]
+fn dependency_hover_preserves_encoded_literal_ranges_and_prefixed_declarations() {
+    let source = "ScriptName External\r\nString Property Text = \"雪🦊\" Auto\r\nInt Property Count = -42 Auto\r\n";
+    let mut context = dependency(source);
+    let psc_uri = path_to_uri(&PathBuf::from("D:/synthetic/api/External.psc"));
+    let virtual_uri = presentation::virtual_uri(&context.project_id, "External");
+    let generated = context.generated_source("External").unwrap();
+    for (uri, text) in [(&psc_uri, source), (&virtual_uri, generated.text())] {
+        let line = text.lines().position(|line| line.contains("雪🦊")).unwrap();
+        for (encoding, width) in [(PositionEncoding::Utf16, 5), (PositionEncoding::Utf8, 9)] {
+            context.encoding = encoding;
+            let hover = value(&context, uri, text, "雪");
+            assert_eq!(
+                hover["range"],
+                json!({
+                    "start":{"line":line,"character":23},
+                    "end":{"line":line,"character":23 + width},
+                })
+            );
+        }
+        let member = value(&context, uri, text, "Count");
+        let declaration_line = text
+            .lines()
+            .position(|line| line.contains("Count"))
+            .unwrap();
+        assert_eq!(
+            member["range"],
+            json!({
+                "start":{"line":declaration_line,"character":13},
+                "end":{"line":declaration_line,"character":18},
+            })
+        );
+        let literal = value(&context, uri, text, "42");
+        assert_eq!(
+            literal["range"],
+            json!({
+                "start":{"line":declaration_line,"character":21},
+                "end":{"line":declaration_line,"character":24},
+            })
+        );
+    }
 }
 
 #[test]

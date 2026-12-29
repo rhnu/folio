@@ -1,7 +1,8 @@
 //! Project rename is accepted only after rechecking the complete edited semantic input.
-use folio_analysis::AnalysisHost;
+use std::collections::BTreeMap;
+
 use folio_hir::{MemberKind, MemberNamespace, Symbol};
-use folio_source::{FileId, Revision, SourceSpan};
+use folio_source::{FileId, SourceSpan};
 
 use crate::{
     IdeSnapshot,
@@ -58,20 +59,7 @@ pub fn prepare_rename(
     file: FileId,
     byte: usize,
 ) -> Result<RenameTarget, RenameError> {
-    if !view.issues.is_empty()
-        || view
-            .analysis
-            .project_diagnostics()
-            .iter()
-            .any(|diagnostic| diagnostic.severity == folio_diagnostics::Severity::Error)
-        || view.analysis.file_ids().any(|file| {
-            view.analysis.diagnostics(file).is_none_or(|items| {
-                items
-                    .iter()
-                    .any(|diagnostic| diagnostic.severity == folio_diagnostics::Severity::Error)
-            })
-        })
-    {
+    if view.has_source_issues || view.analysis.has_errors() {
         return Err(RenameError::IncompleteAnalysis);
     }
     let target = crate::symbol_at(view, file, byte).ok_or(RenameError::NoSymbol)?;
@@ -206,24 +194,45 @@ pub fn rename(
             }
         }
     }
-    let mut edits = navigation::references_to(view, &occurrence, true)
+    let spans = navigation::references_to(view, &occurrence, true);
+    if spans.is_empty() {
+        return Err(RenameError::UnverifiableEdit);
+    }
+    let (edited, offsets) = edited_project(view, &spans, new_name)?;
+    verify_bindings(view, &edited, &target, new_name, &offsets)?;
+    tracing::info!(edits=spans.len(),symbol=?target.symbol,"verified project rename");
+    Ok(spans
         .into_iter()
         .map(|span| RenameEdit {
             span,
             replacement: new_name.into(),
         })
-        .collect::<Vec<_>>();
-    if edits.is_empty() {
-        return Err(RenameError::UnverifiableEdit);
-    }
-    edits.sort_by_key(|edit| (edit.span.file, edit.span.range.start));
-    let edited = edited_project(view, &edits, new_name)?;
-    // Every original occurrence must retain its selected declaration, including unrelated names.
+        .collect())
+}
+
+/// Replacement identifiers cannot add or remove occurrences. Compare both
+/// sorted lists in source order, including unrelated names and their definitions.
+fn verify_bindings(
+    view: &IdeSnapshot,
+    edited: &IdeSnapshot,
+    target: &RenameTarget,
+    new_name: &str,
+    offsets: &OffsetMap,
+) -> Result<(), RenameError> {
     for file in view.analysis.file_ids() {
-        for original in navigation::occurrences(view, file) {
-            let start = map_offset(file, original.span.range.start, &edits);
-            let actual =
-                crate::symbol_at(&edited, file, start).ok_or(RenameError::UnverifiableEdit)?;
+        let originals = view
+            .occurrences(file)
+            .ok_or(RenameError::UnverifiableEdit)?;
+        let revised = edited
+            .occurrences(file)
+            .ok_or(RenameError::UnverifiableEdit)?;
+        if revised.len() != originals.len() {
+            return Err(RenameError::UnverifiableEdit);
+        }
+        for (index, (original, actual)) in originals.iter().zip(revised).enumerate() {
+            if index.is_multiple_of(64) && view.is_cancelled() {
+                return Err(RenameError::UnverifiableEdit);
+            }
             let mut expected = if matches!(
                 target.symbol,
                 Symbol::Local { .. } | Symbol::Parameter { .. }
@@ -235,92 +244,92 @@ pub fn rename(
             };
             // Local identity is its declaration offset; edits before it move that identity.
             if let Symbol::Local { identity, .. } = &mut expected {
-                *identity = map_offset(
+                *identity = offsets.map(
                     original.definition.map_or(file, |span| span.file),
                     *identity,
-                    &edits,
                 );
             }
-            let expected_definition = original.definition.map(|span| SourceSpan {
-                file: span.file,
-                range: folio_source::TextRange {
-                    start: map_offset(span.file, span.range.start, &edits),
-                    end: map_offset(span.file, span.range.end, &edits),
-                },
-            });
-            if !same(&actual.symbol, &expected) || actual.definition != expected_definition {
+            if actual.span != offsets.span(original.span)
+                || actual.definition != original.definition.map(|span| offsets.span(span))
+                || !same(&actual.symbol, &expected)
+            {
                 return Err(RenameError::UnverifiableEdit);
             }
         }
     }
-    tracing::info!(edits=edits.len(),symbol=?target.symbol,"verified project rename");
-    Ok(edits)
+    Ok(())
 }
 
-/// Reanalyze complete edited inputs before checking occurrence identities.
+/// Each pair records the original and edited byte offsets immediately after a name.
+#[derive(Default)]
+struct OffsetMap {
+    ends: BTreeMap<FileId, Vec<(usize, usize)>>,
+}
+
+impl OffsetMap {
+    fn span(&self, span: SourceSpan) -> SourceSpan {
+        SourceSpan {
+            file: span.file,
+            range: folio_source::TextRange {
+                start: self.map(span.file, span.range.start),
+                end: self.map(span.file, span.range.end),
+            },
+        }
+    }
+
+    fn map(&self, file: FileId, byte: usize) -> usize {
+        let Some(ends) = self.ends.get(&file) else {
+            return byte;
+        };
+        let count = ends.partition_point(|&(end, _)| end <= byte);
+        let Some(&(old, new)) = ends[..count].last() else {
+            return byte;
+        };
+        new + (byte - old)
+    }
+}
+
+/// References arrive sorted and deduplicated by file and range. Copy untouched
+/// text once and record cumulative positions while applying the replacements.
 fn edited_project(
     view: &IdeSnapshot,
-    edits: &[RenameEdit],
+    spans: &[SourceSpan],
     new_name: &str,
-) -> Result<IdeSnapshot, RenameError> {
-    let mut host = AnalysisHost::new();
-    host.set_shared_external_declarations(view.analysis.external_declarations().to_vec());
-    host.set_user_flags(view.analysis.user_flags().to_vec());
-    host.set_fill_missing_arguments(view.analysis.fill_missing_arguments());
-    for file in view.analysis.file_ids() {
-        let mut text = view
+) -> Result<(IdeSnapshot, OffsetMap), RenameError> {
+    let mut offsets = OffsetMap::default();
+    let mut replacements = BTreeMap::new();
+    for group in spans.chunk_by(|a, b| a.file == b.file) {
+        if view.is_cancelled() {
+            return Err(RenameError::UnverifiableEdit);
+        }
+        let file = group[0].file;
+        let text = view
             .analysis
             .text(file)
-            .ok_or(RenameError::IncompleteAnalysis)?
-            .to_owned();
-        for edit in edits.iter().rev().filter(|edit| edit.span.file == file) {
-            text.replace_range(edit.span.range.start..edit.span.range.end, new_name);
+            .ok_or(RenameError::IncompleteAnalysis)?;
+        let mut output = String::with_capacity(text.len());
+        let mut ends = Vec::with_capacity(group.len());
+        let mut last = 0;
+        for span in group {
+            output.push_str(
+                text.get(last..span.range.start)
+                    .ok_or(RenameError::UnverifiableEdit)?,
+            );
+            output.push_str(new_name);
+            last = span.range.end;
+            ends.push((last, output.len()));
         }
-        host.upsert(
-            file,
-            Revision(1),
-            text.into(),
-            view.analysis
-                .dialect(file)
-                .ok_or(RenameError::IncompleteAnalysis)?,
-        )
-        .map_err(|cause| {
-            tracing::debug!(?cause, "rename input rejected");
-            RenameError::UnverifiableEdit
-        })?;
+        output.push_str(text.get(last..).ok_or(RenameError::UnverifiableEdit)?);
+        offsets.ends.insert(file, ends);
+        replacements.insert(file, output.into());
     }
-    let analysis = host.view();
-    if analysis
-        .project_diagnostics()
-        .iter()
-        .any(|diagnostic| diagnostic.severity == folio_diagnostics::Severity::Error)
-        || analysis.file_ids().any(|file| {
-            analysis.diagnostics(file).is_none_or(|items| {
-                items
-                    .iter()
-                    .any(|diagnostic| diagnostic.severity == folio_diagnostics::Severity::Error)
-            })
-        })
-    {
+    let edited = view
+        .preview(replacements)
+        .ok_or(RenameError::UnverifiableEdit)?;
+    if edited.analysis.has_errors() {
         return Err(RenameError::Collision);
     }
-    Ok(IdeSnapshot::from(folio_build::ProjectAnalysisView {
-        analysis,
-        sources: view.sources.clone(),
-        issues: Vec::new(),
-    }))
-}
-
-fn map_offset(file: FileId, byte: usize, edits: &[RenameEdit]) -> usize {
-    let mut mapped = byte;
-    for edit in edits
-        .iter()
-        .filter(|edit| edit.span.file == file && edit.span.range.end <= byte)
-    {
-        let original = edit.span.range.end - edit.span.range.start;
-        mapped = mapped - original + edit.replacement.len();
-    }
-    mapped
+    Ok((edited, offsets))
 }
 
 /// A callable and a property with the same spelling can both be visible.

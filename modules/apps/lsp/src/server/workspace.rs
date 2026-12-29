@@ -308,7 +308,7 @@ impl Workspace {
             return self.reply(id, &editor::empty_answer(method));
         };
         if method == "textDocument/formatting" {
-            return project.format_document(id, params);
+            return project.format_document(id, params, path, received);
         }
         if method == "textDocument/documentSymbol"
             && let Some(path) = path.as_ref()

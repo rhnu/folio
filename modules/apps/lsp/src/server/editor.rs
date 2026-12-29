@@ -1,4 +1,4 @@
-//! All semantic editor queries run against one cancellable immutable snapshot.
+//! Editor queries run against immutable inputs and share cancellation and publication.
 use folio_hir::Symbol;
 use folio_source::{SourceSpan, TextRange};
 
@@ -33,6 +33,57 @@ pub(super) struct QueryContext {
 }
 
 pub(super) type QueryResult = Result<Value, (i32, String)>;
+
+enum EditorQuery {
+    Semantic(QueryContext),
+    Formatting(requests::Formatting),
+}
+
+impl EditorQuery {
+    fn answer_cancellable(
+        &mut self,
+        method: &str,
+        params: &Value,
+        obsolete: &Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> QueryResult {
+        if obsolete() {
+            return Err((-32800, "request cancelled".into()));
+        }
+        match self {
+            Self::Semantic(context) => {
+                context.project.view = context.project.view.with_cancellation(Arc::clone(obsolete));
+                context.answer(method, params)
+            },
+            Self::Formatting(query) => query.answer(),
+        }
+    }
+
+    /// Called under both publication and workspace locks, held through the response write.
+    fn check_edits(&self, live: &SessionDocuments, result: QueryResult) -> QueryResult {
+        match self {
+            Self::Semantic(context)
+                if !live.edits_current(
+                    &context.project.documents,
+                    &context.opened,
+                    &context.versions,
+                ) =>
+            {
+                Err((-32801, "open buffers changed during rename".into()))
+            },
+            Self::Formatting(query) if !query.document.current(live) => {
+                Err((-32801, "document changed during formatting".into()))
+            },
+            _ => result,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct QueryTiming {
+    received: Instant,
+    loading_wait_us: u128,
+    context_started: Instant,
+}
 
 /// Retains the original arrival time while the matching project snapshot is loading.
 pub(super) struct DeferredQuery {
@@ -103,6 +154,46 @@ fn finish_request(
 }
 
 impl Server {
+    /// A live buffer can be formatted before project analysis finishes. Closed files
+    /// can only use an already published source from the current generation.
+    pub(super) fn format_document(
+        &self,
+        id: &Value,
+        params: &Value,
+        path: Option<PathBuf>,
+        received: Instant,
+    ) -> Result<(), LspError> {
+        let context_started = Instant::now();
+        let Some(uri) = params["textDocument"]["uri"].as_str() else {
+            return self.error(id, -32602, "missing document URI");
+        };
+        let Some(path) = path else {
+            return self.error(id, -32602, "invalid document URI");
+        };
+        let query = requests::Formatting::capture(
+            &*self.workspace_documents.lock()?,
+            uri,
+            path,
+            self.format_dialect,
+            self.encoding,
+            self.project.as_ref().filter(|_| !self.loading),
+        );
+        let Some(query) = query else {
+            return self.reply(id, &json!([]));
+        };
+        self.submit_query(
+            id.clone(),
+            "textDocument/formatting",
+            params,
+            EditorQuery::Formatting(query),
+            QueryTiming {
+                received,
+                loading_wait_us: 0,
+                context_started,
+            },
+        )
+    }
+
     pub(super) fn editor_request(
         &mut self,
         id: Value,
@@ -157,7 +248,7 @@ impl Server {
     }
 
     fn enqueue_query(
-        &mut self,
+        &self,
         id: Value,
         method: &str,
         params: &Value,
@@ -168,13 +259,42 @@ impl Server {
         let Some(mut context) = self.query_context() else {
             return self.reply(&id, &empty_answer(method));
         };
-        let workspace = (method == "textDocument/rename").then(|| self.workspace_documents.clone());
-        if let Some(live) = &workspace {
-            let documents = live.lock()?;
-            if !context.capture_edit_inputs(&documents) {
-                return self.error(&id, -32801, "open buffers differ from the project snapshot");
-            }
+        if method == "textDocument/rename"
+            && !context.capture_edit_inputs(&*self.workspace_documents.lock()?)
+        {
+            return self.error(&id, -32801, "open buffers differ from the project snapshot");
         }
+        self.submit_query(
+            id,
+            method,
+            params,
+            EditorQuery::Semantic(context),
+            QueryTiming {
+                received,
+                loading_wait_us,
+                context_started,
+            },
+        )
+    }
+
+    fn submit_query(
+        &self,
+        id: Value,
+        method: &str,
+        params: &Value,
+        mut query: EditorQuery,
+        timing: QueryTiming,
+    ) -> Result<(), LspError> {
+        let QueryTiming {
+            received,
+            loading_wait_us,
+            context_started,
+        } = timing;
+        let (generation, edits) = match &query {
+            EditorQuery::Semantic(context) => (context.generation, method == "textDocument/rename"),
+            EditorQuery::Formatting(_) => (self.generation.load(Ordering::SeqCst), true),
+        };
+        let workspace = edits.then(|| self.workspace_documents.clone());
         let method = method.to_owned();
         let params = params.clone();
         let cancelled = Arc::clone(&self.cancelled);
@@ -187,8 +307,8 @@ impl Server {
             .map_err(|_poisoned| LspError::Protocol("pending lock poisoned".into()))?
             .insert(key.clone());
         let rejected_id = id.clone();
-        let obsolete = self.query_cancellation(context.generation, key.clone());
-        let meta = query_meta(&self.project_id, &key, context.generation, &method, &params);
+        let obsolete = self.query_cancellation(generation, key.clone());
+        let meta = query_meta(&self.project_id, &key, generation, &method, &params);
         let cancel_queued =
             self.queued_cancellation(id.clone(), method.clone(), received, loading_wait_us);
         let context_us = context_started.elapsed().as_micros();
@@ -198,11 +318,7 @@ impl Server {
             move || {
                 let started = Instant::now();
                 let queue_wait_us = queued.elapsed().as_micros();
-                context.project.view = context
-                    .project
-                    .view
-                    .with_cancellation(Arc::clone(&obsolete));
-                let result = context.answer_cancellable(&method, &params, &*obsolete);
+                let result = query.answer_cancellable(&method, &params, &obsolete);
                 let query_us = started.elapsed().as_micros();
                 let publication_started = Instant::now();
                 // The handler cannot invalidate or cancel between this check and the write.
@@ -215,14 +331,8 @@ impl Server {
                     Err((-32603, "publication state unavailable".into()))
                 } else if obsolete() {
                     Err((-32800, "request cancelled".into()))
-                } else if let Ok(Some(documents)) = &live
-                    && !documents.edits_current(
-                        &context.project.documents,
-                        &context.opened,
-                        &context.versions,
-                    )
-                {
-                    Err((-32801, "open buffers changed during rename".into()))
+                } else if let Ok(Some(documents)) = &live {
+                    query.check_edits(documents, result)
                 } else {
                     result
                 };
@@ -239,7 +349,7 @@ impl Server {
                 drop(publication_guard);
                 tracing::debug!(
                     method,
-                    generation = context.generation,
+                    generation,
                     loading_wait_us,
                     context_us,
                     queue_wait_us,
@@ -392,7 +502,7 @@ impl QueryContext {
                 return false;
             };
             if let Some(file) = index.paths.get(path) {
-                if self.project.view.analysis.text(*file) != Some(text.as_ref()) {
+                if self.project.view.analysis().text(*file) != Some(text.as_ref()) {
                     return false;
                 }
             } else if let Some(owner) = index.external_paths.get(path) {
@@ -409,20 +519,6 @@ impl QueryContext {
             self.versions.insert(path.clone(), version);
         }
         true
-    }
-
-    /// Published snapshots already contain complete semantic results.
-    fn answer_cancellable(
-        &self,
-        method: &str,
-        params: &Value,
-        obsolete: &dyn Fn() -> bool,
-    ) -> QueryResult {
-        if obsolete() {
-            Err((-32800, "request cancelled".into()))
-        } else {
-            self.answer(method, params)
-        }
     }
 
     fn answer(&self, method: &str, params: &Value) -> QueryResult {
@@ -470,8 +566,8 @@ impl QueryContext {
     }
 
     fn source_location(&self, span: SourceSpan) -> Option<Value> {
-        let source = self.project.view.sources.get(&span.file)?;
-        let uri = self.opened.uri(&source.canonical_path)?;
+        let path = self.project.documents.files.get(&span.file)?;
+        let uri = self.opened.uri(path)?;
         let range = self
             .project
             .view
@@ -487,9 +583,9 @@ impl QueryContext {
             .collect()
     }
 
-    fn document_source(&self, uri: &str) -> Option<Arc<str>> {
+    fn document_source(&self, uri: &str) -> Option<folio_ide::ExternalSource<'_>> {
         if let Some(owner) = presentation::virtual_owner(uri) {
-            return self.declaration_text(&owner).map(Arc::from);
+            return self.generated_source(&owner);
         }
         let documents = &self.project.documents;
         let owner = if let Some(path) = self.opened.path(uri) {
@@ -500,7 +596,10 @@ impl QueryContext {
                 .get(uri)
                 .or_else(|| documents.external_paths.get(&uri_to_path(uri)?))?
         };
-        Some(self.project.declaration_source(owner)?.1)
+        Some(folio_ide::ExternalSource::psc(
+            owner,
+            self.project.declaration_source(owner)?.1,
+        ))
     }
 
     fn occurrence(&self, params: &Value) -> Option<(Symbol, Option<SourceSpan>)> {
@@ -508,25 +607,24 @@ impl QueryContext {
             let occurrence = folio_ide::symbol_at(&self.project.view, file, byte)?;
             return Some((occurrence.symbol, occurrence.definition));
         }
-        let uri = params["textDocument"]["uri"].as_str()?;
-        let text = self.document_source(uri)?;
-        let byte = folio_ide::offset(&text, parse_position(&params["position"])?, self.encoding)?;
-        Some((self.external_symbol(uri, &text, byte)?, None))
+        let (source, byte) = self.external_at(params)?;
+        let symbol = source.symbol_at(
+            &self.project.view,
+            byte,
+            self.project.resolved.context().dialect,
+        )?;
+        Some((symbol, None))
     }
 
-    fn external_symbol(&self, uri: &str, text: &str, byte: usize) -> Option<Symbol> {
-        if let Some(owner) = presentation::virtual_owner(uri) {
-            let document = folio_ide::declaration_document(&self.project.view, &owner)?;
-            let prefix = text.len().checked_sub(document.text.len())?;
-            if let Some((symbol, _)) = document
-                .declarations
-                .iter()
-                .find(|(_, range)| range.start + prefix <= byte && byte < range.end + prefix)
-            {
-                return Some(symbol.clone());
-            }
-        }
-        folio_ide::external_declaration_symbol(text, byte, self.project.resolved.context().dialect)
+    fn external_at(&self, params: &Value) -> Option<(folio_ide::ExternalSource<'_>, usize)> {
+        let uri = params["textDocument"]["uri"].as_str()?;
+        let source = self.document_source(uri)?;
+        let byte = folio_ide::offset(
+            source.text(),
+            parse_position(&params["position"])?,
+            self.encoding,
+        )?;
+        Some((source, byte))
     }
 }
 

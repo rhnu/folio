@@ -14,6 +14,7 @@ use folio_project_resolve::{
 use super::*;
 use crate::{protocol::path_to_uri, server::documents::SessionDocuments};
 
+mod formatting;
 mod language_hover;
 
 #[test]
@@ -67,6 +68,9 @@ fn only_identical_automatic_requests_are_coalesced() {
             .coalesce_key
             .is_none()
     );
+    let format = query_meta("demo", "6", 2, "textDocument/formatting", &first);
+    assert!(!format.interactive);
+    assert!(format.coalesce_key.is_none());
 }
 
 const SOURCE: &str = "ScriptName Demo\n{Demo documentation.}\nInt Function Add(Int left, Int right = 2)\n{Adds values.}\n Return left + right\nEndFunction\nInt Function Use()\n Return Add(1)\nEndFunction\n";
@@ -238,9 +242,9 @@ fn reopened_disk_path_does_not_capture_an_existing_dependency_buffer() {
         .unwrap();
     context.opened = documents.opened;
     assert_eq!(context.file(&uri), None);
-    assert_eq!(context.document_source(&uri).as_deref(), Some(source));
+    assert_eq!(context.document_source(&uri).unwrap().text(), source);
     let view = &context.project.view;
-    let file = view.analysis.file_ids().next().unwrap();
+    let file = view.analysis().file_ids().next().unwrap();
     let outline = view.outline(file).unwrap();
     let symbols = outline.search("demo").collect::<Vec<_>>();
     assert_eq!(symbols.len(), 1);

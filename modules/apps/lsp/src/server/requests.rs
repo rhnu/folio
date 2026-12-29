@@ -4,46 +4,58 @@ use folio_ide::{Position, PositionIndex};
 use folio_project_model::{DependencyKind, SourceId};
 use folio_source::TextRange;
 
-use super::{LspError, Metadata, Ordering, PositionEncoding, Server, Value, json};
+use super::{
+    Metadata, PapyrusDialect, PathBuf, PositionEncoding, Value,
+    documents::{EditDocument, SessionDocuments},
+    editor::QueryResult,
+    json,
+    project::EditorProject,
+};
 use crate::protocol::range_json;
 
-impl Server {
-    /// Returns edits only for the current buffer generation and negotiated encoding.
-    pub(super) fn format_document(&self, id: &Value, params: &Value) -> Result<(), LspError> {
-        let Some(uri) = params["textDocument"]["uri"].as_str() else {
-            return self.error(id, -32602, "missing document URI");
-        };
-        let Some(path) = self.documents.opened.resolve(uri) else {
-            return self.error(id, -32602, "invalid document URI");
-        };
+/// Syntax-only work may start as soon as the manifest supplies a dialect.
+pub(super) struct Formatting {
+    pub document: EditDocument,
+    dialect: PapyrusDialect,
+    encoding: PositionEncoding,
+}
+
+impl Formatting {
+    pub fn capture(
+        live: &SessionDocuments,
+        uri: &str,
+        path: PathBuf,
+        dialect: Option<PapyrusDialect>,
+        encoding: PositionEncoding,
+        ready: Option<&EditorProject>,
+    ) -> Option<Self> {
+        let dialect = dialect?;
         if !path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("psc"))
         {
-            return self.reply(id, &json!([]));
+            return None;
         }
-        let Some(source) = self.documents.files.text(&path) else {
-            return self.reply(id, &json!([]));
-        };
-        let generation = self.generation.load(Ordering::SeqCst);
-        let version = self.documents.files.version(&path);
-        let Some(dialect) = self.format_dialect else {
-            return self.reply(id, &json!([]));
-        };
-        let formatted = match format_source(source, dialect) {
-            Ok(formatted) => formatted,
-            Err(error) => {
-                tracing::debug!(?error, uri, "document formatting rejected");
-                return self.error(id, -32001, "document cannot be safely formatted");
-            },
-        };
-        if generation != self.generation.load(Ordering::SeqCst)
-            || version != self.documents.files.version(&path)
-        {
-            return self.error(id, -32800, "request cancelled");
-        }
+        let document = live.edit_document(uri, path, |path| {
+            let project = ready?;
+            let file = *project.documents.paths.get(path)?;
+            project.view.analysis().shared_text(file)
+        })?;
+        Some(Self {
+            document,
+            dialect,
+            encoding,
+        })
+    }
+
+    pub fn answer(&self) -> QueryResult {
+        let source = self.document.text.as_ref();
+        let formatted = format_source(source, self.dialect).map_err(|error| {
+            tracing::debug!(?error, "document formatting rejected");
+            (-32001, "document cannot be safely formatted".to_owned())
+        })?;
         if formatted == source {
-            return self.reply(id, &json!([]));
+            return Ok(json!([]));
         }
         let range = folio_ide::range(
             source,
@@ -53,12 +65,10 @@ impl Server {
             },
             self.encoding,
         )
-        .ok_or_else(|| LspError::Protocol("invalid formatting range".into()))?;
-        tracing::debug!(uri, version, "document formatting edits computed");
-        self.reply(
-            id,
-            &json!([{"range":range_json(range),"newText":formatted}]),
-        )
+        .ok_or_else(|| (-32603, "invalid formatting range".to_owned()))?;
+        let mut edit = json!({"range":range_json(range)});
+        edit["newText"] = Value::String(formatted);
+        Ok(Value::Array(vec![edit]))
     }
 }
 

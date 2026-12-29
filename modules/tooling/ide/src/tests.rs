@@ -2,7 +2,7 @@ use super::*;
 
 pub(crate) fn project(texts: &[(&str, &str)]) -> IdeSnapshot {
     let mut project = folio_build::ProjectAnalysis::new();
-    project
+    let view = project
         .sync_sources(texts.iter().map(|(name, text)| folio_build::ProjectSource {
             package_key: "root".into(),
             canonical_path: PathBuf::from(format!("{name}.psc")),
@@ -11,8 +11,8 @@ pub(crate) fn project(texts: &[(&str, &str)]) -> IdeSnapshot {
             dialect: folio_papyrus::PapyrusDialect::Skyrim,
             text: Arc::from(*text),
         }))
-        .unwrap()
-        .into()
+        .unwrap();
+    IdeSnapshot::new(view.analysis, !view.issues.is_empty())
 }
 
 pub(crate) fn with_declarations(
@@ -29,21 +29,17 @@ pub(crate) fn with_declarations(
         folio_papyrus::PapyrusDialect::Skyrim,
     )
     .unwrap();
-    let view = IdeSnapshot::from(folio_build::ProjectAnalysisView {
-        analysis: host.view(),
-        sources: BTreeMap::default(),
-        issues: Vec::new(),
-    });
+    let view = IdeSnapshot::new(host.view(), false);
     (view, file)
 }
 
 pub(crate) fn file(view: &IdeSnapshot, name: &str) -> FileId {
-    *view
-        .sources
-        .iter()
-        .find(|(_, source)| source.script_candidate == name)
-        .unwrap()
-        .0
+    view.analysis.file_ids().find(|&file| {
+        view.analysis.located_declarations(file).is_some_and(|declarations| {
+            declarations.iter().any(|item| matches!(&item.declaration,
+                folio_papyrus::Declaration::Script { name: declared, .. } if declared.eq_ignore_ascii_case(name)))
+        })
+    }).expect("test source declares the requested script")
 }
 
 #[test]

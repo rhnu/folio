@@ -339,6 +339,7 @@ impl AnalysisHost {
                         dialect: active.input.dialect(&self.db),
                         text: active.input.text(&self.db),
                         parse: Arc::clone(parsed(&self.db, active.input)),
+                        lines: OnceLock::new(),
                         declarations: OnceLock::new(),
                         located: Arc::clone(located_declarations(&self.db, active.input)),
                     })
@@ -368,6 +369,7 @@ struct ViewFile {
     dialect: PapyrusDialect,
     text: Arc<str>,
     parse: Arc<Parse>,
+    lines: OnceLock<Arc<LineIndex>>,
     declarations: OnceLock<Arc<Vec<Declaration>>>,
     located: Arc<Vec<LocatedDeclaration>>,
 }
@@ -441,6 +443,46 @@ impl AnalysisView {
             .map(|_| ())
     }
 
+    /// Build an isolated preview over existing file identities and policies.
+    /// The preview has its own revisions and never updates the host. Reparse only
+    /// replaced files, but bind the complete program independently for edit checks.
+    /// Returns `None` on cancellation, unavailable inputs or unrepresentable sizes.
+    pub fn preview(
+        &self,
+        replacements: BTreeMap<FileId, Arc<str>>,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Self> {
+        let mut files = self.files.as_ref().clone();
+        for (file, text) in replacements {
+            if cancelled() || text.len() > u32::MAX as usize {
+                return None;
+            }
+            let input = files.get_mut(&file)?;
+            let dialect = input.dialect;
+            let revision = Revision(input.revision.0.checked_add(1)?);
+            let parse = Arc::new(folio_papyrus::parse(&text, dialect));
+            let located = Arc::new(folio_papyrus::declarations(&parse));
+            *input = Arc::new(ViewFile {
+                revision,
+                dialect,
+                text,
+                parse,
+                located,
+                lines: OnceLock::new(),
+                declarations: OnceLock::new(),
+            });
+        }
+        Some(Self {
+            generation: self.generation.checked_add(1)?,
+            files: Arc::new(files),
+            external_declarations: Arc::clone(&self.external_declarations),
+            user_flags: Arc::clone(&self.user_flags),
+            fill_missing_arguments: self.fill_missing_arguments,
+            semantic: Arc::new(cache::SingleFlight::default()),
+            previous: None,
+        })
+    }
+
     pub fn generation(&self) -> u64 { self.generation }
 
     pub fn file_ids(&self) -> impl Iterator<Item = FileId> + '_ { self.files.keys().copied() }
@@ -457,8 +499,17 @@ impl AnalysisView {
         self.files.get(&file).map(|item| item.text.as_ref())
     }
 
-    pub fn line_index(&self, file: FileId) -> Option<LineIndex> {
-        self.text(file).map(LineIndex::new)
+    /// Retain the exact text owned by this revision across query boundaries.
+    pub fn shared_text(&self, file: FileId) -> Option<Arc<str>> {
+        self.files.get(&file).map(|input| Arc::clone(&input.text))
+    }
+
+    /// Reuse the physical line starts for all diagnostics and editor positions.
+    pub fn line_index(&self, file: FileId) -> Option<Arc<LineIndex>> {
+        let input = self.files.get(&file)?;
+        Some(Arc::clone(input.lines.get_or_init(|| {
+            Arc::new(LineIndex::from_arc(Arc::clone(&input.text)))
+        })))
     }
 
     pub fn parse(&self, file: FileId) -> Option<Arc<Parse>> {
@@ -483,6 +534,9 @@ impl AnalysisView {
     pub fn located_declarations(&self, file: FileId) -> Option<Arc<Vec<LocatedDeclaration>>> {
         self.files.get(&file).map(|item| Arc::clone(&item.located))
     }
+
+    /// Check the complete diagnostic set without copying it into an adapter.
+    pub fn has_errors(&self) -> bool { self.semantic().has_errors() }
 
     /// Reports syntax and semantic problems for one editable source file.
     pub fn diagnostics(&self, file: FileId) -> Option<Vec<Diagnostic>> {

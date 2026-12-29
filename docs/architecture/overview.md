@@ -41,7 +41,7 @@ The project layer converts disk contents, dependency selection, declaration APIs
 
 File identity and half-open byte ranges connect CST, HIR, MIR, and diagnostics. Generated nodes retain their original source locations. LSP position encoding conversion occurs at the protocol boundary. Analysis can retain useful local facts after errors, while artifact generation rejects unresolved errors and invalid target operations.
 
-CLI and LSP share resolution, semantic rules, diagnostics, and fix data. Semantic source content, declaration APIs, and relevant configuration contribute to query or build identity. Caches are disposable derived state.
+CLI and LSP share resolution, semantic rules, diagnostics, and fix data. Editor queries consume the analysis view directly. The [IDE snapshot](../../modules/tooling/ide/src/snapshot.rs) adds reusable query indices and the source selection error state required by rename. The [LSP project](../../modules/apps/lsp/src/server/project.rs) owns file paths, URI mappings and the selected providers. Semantic source content, declaration APIs, and relevant configuration contribute to query or build identity. Caches are disposable derived state.
 
 ## Target and runtime boundaries
 

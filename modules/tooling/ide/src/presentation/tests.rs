@@ -46,11 +46,7 @@ fn external() -> IdeSnapshot {
     };
     let mut host = AnalysisHost::new();
     host.set_external_declarations(vec![bundle]);
-    IdeSnapshot::from(folio_build::ProjectAnalysisView {
-        analysis: host.view(),
-        sources: std::collections::BTreeMap::default(),
-        issues: Vec::new(),
-    })
+    IdeSnapshot::new(host.view(), false)
 }
 
 #[test]
@@ -104,11 +100,7 @@ fn external_manual_property_hover_includes_known_accessor_shapes() {
     });
     let mut host = AnalysisHost::new();
     host.set_external_declarations(vec![bundle]);
-    view = IdeSnapshot::from(folio_build::ProjectAnalysisView {
-        analysis: host.view(),
-        sources: view.sources.clone(),
-        issues: Vec::new(),
-    });
+    view = IdeSnapshot::new(host.view(), false);
     let hover = hover_symbol(
         &view,
         &Symbol::Member {
@@ -137,6 +129,13 @@ fn virtual_declarations_retain_exact_name_ranges_for_unknown_callable() {
     assert!(document.text.contains("; Int Callable Work"));
     assert!(document.text.contains("Default for amount is unknown"));
     assert!(!document.text.contains("EndFunction"));
+    let source = crate::ExternalSource::generated("; 来源 🦊\n".into(), document);
+    let at = source.text().find("Work").unwrap() + 1;
+    let dialect = folio_papyrus::PapyrusDialect::Skyrim;
+    let (hover, range) = source.hover(&view, at, dialect).unwrap();
+    assert_eq!(&source.text()[range.start..range.end], "Work");
+    assert_eq!(hover.documentation.as_deref(), Some("Performs work."));
+    assert_eq!(hover.symbol, source.symbol_at(&view, at, dialect));
 }
 
 #[test]
@@ -174,11 +173,7 @@ fn external_hover_folds_ascii_only_and_distinguishes_member_namespaces() {
     });
     let mut host = AnalysisHost::new();
     host.set_external_declarations(vec![bundle]);
-    let view = IdeSnapshot::from(folio_build::ProjectAnalysisView {
-        analysis: host.view(),
-        sources: view.sources.clone(),
-        issues: Vec::new(),
-    });
+    let view = IdeSnapshot::new(host.view(), false);
     for (namespace, name, expected) in [
         (
             folio_hir::MemberNamespace::Callable,

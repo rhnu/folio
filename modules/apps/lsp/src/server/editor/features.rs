@@ -93,7 +93,7 @@ impl QueryContext {
         };
         let started = Instant::now();
         let candidates = Arc::new(
-            folio_ide::completion(view, file, byte, &|| view.is_cancelled()).map_err(
+            folio_ide::completion(view.analysis(), file, byte, &|| view.is_cancelled()).map_err(
                 |cancelled| {
                     tracing::debug!(?cancelled, "completion query cancelled");
                     (-32800, "completion cancelled".into())
@@ -164,7 +164,7 @@ impl QueryContext {
             return Err((-32602, "reversed inlay hint range".into()));
         }
         Ok(json!(
-            folio_ide::inlay_hints(view, file, TextRange { start, end })
+            folio_ide::inlay_hints(view.analysis(), file, TextRange { start, end })
                 .iter()
                 .filter_map(|hint| {
                     let position = positions.position(hint.byte, self.encoding)?;
@@ -207,7 +207,7 @@ impl QueryContext {
         }
         let mut documents = Vec::with_capacity(grouped.len());
         for (file, edits) in grouped {
-            let path = &view.sources[&file].canonical_path;
+            let path = &self.project.documents.files[&file];
             let uri = self.opened.uri(path).ok_or_else(|| {
                 (
                     -32801,
@@ -262,7 +262,7 @@ impl QueryContext {
             return json!([]);
         }
         let view = &self.project.view;
-        let Some(script) = view.analysis.hir(file) else {
+        let Some(script) = view.analysis().hir(file) else {
             return json!([]);
         };
         // Member facts already carry their name spans and dispatch kind.
@@ -338,7 +338,7 @@ impl QueryContext {
                     .at(&query)
                     .ok_or((-32602, "invalid parent lens".into()))?;
                 let parent = view
-                    .analysis
+                    .analysis()
                     .hir(file)
                     .and_then(|script| script.parent.clone())
                     .ok_or((-32801, "parent declaration changed".into()))?;
