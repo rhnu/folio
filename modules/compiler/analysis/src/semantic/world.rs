@@ -79,7 +79,17 @@ fn member_from_external(
                 (
                     parameter.name.clone(),
                     Type::from_spelling(&parameter.ty, dialect),
-                    parameter.default.clone(),
+                    match &parameter.default {
+                        folio_format_declarations::ParameterDefault::Required => {
+                            ParameterDefault::Required
+                        },
+                        folio_format_declarations::ParameterDefault::Unknown => {
+                            ParameterDefault::Unknown
+                        },
+                        folio_format_declarations::ParameterDefault::Literal(text) => {
+                            ParameterDefault::Literal(text.as_str().into())
+                        },
+                    },
                 )
             })
             .collect(),
@@ -127,10 +137,7 @@ pub(super) fn member_from_source(
                     (
                         parameter.name.clone(),
                         Type::from_spelling(&parameter.ty, dialect),
-                        parameter
-                            .default
-                            .clone()
-                            .map_or(ParameterDefault::Required, ParameterDefault::Literal),
+                        ParameterDefault::from_literal(parameter.default.as_deref()),
                     )
                 })
                 .collect(),
@@ -164,10 +171,7 @@ pub(super) fn member_from_source(
                     (
                         parameter.name.clone(),
                         Type::from_spelling(&parameter.ty, dialect),
-                        parameter
-                            .default
-                            .clone()
-                            .map_or(ParameterDefault::Required, ParameterDefault::Literal),
+                        ParameterDefault::from_literal(parameter.default.as_deref()),
                     )
                 })
                 .collect(),
@@ -377,14 +381,14 @@ pub(super) fn validate_external_defaults(script: &ScriptInfo, diagnostics: &mut 
         .chain(script.states.values().flat_map(|members| members.values()))
     {
         for (name, ty, default) in &member.parameters {
-            if let ParameterDefault::Literal(text) = default {
-                let actual = literal_type(text);
-                if !constant_matches_type(text, ty, script.dialect) {
-                    diagnostics.push(Diagnostic::new(
+            if let ParameterDefault::Literal(text) = default
+                && !constant_matches_type(text, ty, script.dialect)
+            {
+                let actual = literal_type(text.spelling());
+                diagnostics.push(Diagnostic::new(
                         "semantic.parameter-default-type", Severity::Error,
                         format!("external {}.{} default for {name} is not a valid {ty:?} literal (found {actual:?})", script.name, member.name),
                     ));
-                }
             }
         }
     }
@@ -505,7 +509,7 @@ fn literal_type(text: &str) -> Type {
     }
 }
 
-fn constant_matches_type(text: &str, ty: &Type, dialect: PapyrusDialect) -> bool {
+fn constant_matches_type(text: &folio_hir::Constant, ty: &Type, dialect: PapyrusDialect) -> bool {
     fn spelling(ty: &Type) -> String {
         match ty {
             Type::Void => "void".into(),
@@ -519,8 +523,7 @@ fn constant_matches_type(text: &str, ty: &Type, dialect: PapyrusDialect) -> bool
             Type::Error => String::new(),
         }
     }
-    matches!(ty, Type::Error)
-        || folio_papyrus::constant_literal_matches_type(text, &spelling(ty), dialect)
+    matches!(ty, Type::Error) || text.matches_type(&spelling(ty), dialect)
 }
 
 pub(super) fn known_type(world: &World, ty: &Type) -> bool {

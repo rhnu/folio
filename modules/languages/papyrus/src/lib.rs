@@ -14,8 +14,8 @@ pub use folio_profiles::{MemberNamespace, PapyrusDialect};
 use folio_source::TextRange;
 pub use lexer::{LexToken, lex};
 pub use literals::{
-    constant_literal_matches_type, constant_literal_text, decode_integer_literal,
-    decode_string_literal, normalize_constant_literal_text,
+    Constant, ConstantValue, constant_literal_matches_type, constant_literal_text,
+    decode_integer_literal, decode_string_literal, normalize_constant_literal_text,
 };
 pub use parser::parse;
 use rowan::{GreenNode, Language};

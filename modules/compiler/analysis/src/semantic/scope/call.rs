@@ -8,7 +8,7 @@ use super::{
 
 pub(super) struct CheckedCall {
     pub target: CallTarget,
-    pub defaults: Vec<Option<(Type, String)>>,
+    pub defaults: Vec<Option<(Type, folio_hir::Constant)>>,
 }
 
 impl Scope<'_> {
@@ -118,11 +118,7 @@ impl Scope<'_> {
             .parameters
             .into_iter()
             .map(|(name, ty, default)| {
-                (
-                    name,
-                    ty,
-                    default.map_or(ParameterDefault::Required, ParameterDefault::Literal),
-                )
+                (name, ty, ParameterDefault::from_literal(default.as_deref()))
             })
             .collect::<Vec<_>>();
         self.bind_arguments(signature.name, dispatch, &parameters, args, location)
@@ -194,7 +190,7 @@ impl Scope<'_> {
         parameters: &[(String, Type, ParameterDefault)],
         used: &BTreeSet<usize>,
         location: SourceSpan,
-    ) -> Vec<Option<(Type, String)>> {
+    ) -> Vec<Option<(Type, folio_hir::Constant)>> {
         parameters
             .iter()
             .enumerate()

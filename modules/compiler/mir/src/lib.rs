@@ -55,7 +55,7 @@ pub enum Value {
     Bool(bool),
     Int(i32),
     Float(f32),
-    String(String),
+    String(std::sync::Arc<str>),
     Slot(SlotId),
 }
 

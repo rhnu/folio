@@ -1,7 +1,8 @@
 //! Owned, source mapped semantic input and typed facts shared by analysis clients.
 
 pub use folio_papyrus::{
-    MemberNamespace, decode_integer_literal, decode_string_literal, normalize_constant_literal_text,
+    Constant, ConstantValue, MemberNamespace, decode_integer_literal, decode_string_literal,
+    normalize_constant_literal_text,
 };
 use folio_source::SourceSpan;
 
@@ -184,14 +185,18 @@ impl MemberKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParameterDefault {
     Required,
-    Literal(String),
+    Literal(Constant),
     Unknown,
 }
 
 impl ParameterDefault {
+    pub fn from_literal(text: Option<&str>) -> Self {
+        text.map_or(Self::Required, |value| Self::Literal(value.into()))
+    }
+
     pub fn literal(&self) -> Option<&str> {
         match self {
-            Self::Literal(value) => Some(value),
+            Self::Literal(value) => Some(value.spelling()),
             Self::Required | Self::Unknown => None,
         }
     }

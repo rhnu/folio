@@ -92,10 +92,7 @@ pub(crate) fn intrinsic_call_member(
             .map(|(name, ty, default)| folio_hir::ParameterFact {
                 name,
                 ty,
-                default: default.map_or(
-                    folio_hir::ParameterDefault::Required,
-                    folio_hir::ParameterDefault::Literal,
-                ),
+                default: folio_hir::ParameterDefault::from_literal(default.as_deref()),
                 span,
             })
             .collect(),

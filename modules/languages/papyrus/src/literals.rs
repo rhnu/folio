@@ -1,5 +1,7 @@
 //! Literal decoding shared by lowering and editor value previews.
 
+use std::sync::Arc;
+
 use crate::{PapyrusDialect, SyntaxKind, SyntaxNode, lexer::literal_tokens};
 
 /// Extract a declaration literal while preserving spaces inside string tokens.
@@ -38,34 +40,84 @@ fn normalized_literal(text: &str) -> Option<(SyntaxKind, String)> {
     }
 }
 
-/// Declaration constants require their declared type, with Int-to-Float widening
-/// and None reference initialization. Runtime expression conversions are separate.
-pub fn constant_literal_matches_type(text: &str, ty: &str, dialect: PapyrusDialect) -> bool {
-    let Some((kind, spelling)) = normalized_literal(text) else {
-        return false;
-    };
-    let ty = ty.trim();
-    match kind {
-        SyntaxKind::Number if spelling.contains('.') => {
-            ty.eq_ignore_ascii_case("float") && spelling.parse::<f32>().is_ok_and(f32::is_finite)
-        },
-        SyntaxKind::Number => {
-            (ty.eq_ignore_ascii_case("int") || ty.eq_ignore_ascii_case("float"))
-                && integer_value(&spelling).is_some()
-        },
-        SyntaxKind::String => {
-            ty.eq_ignore_ascii_case("string") && string_value(&spelling).is_some()
-        },
-        SyntaxKind::Ident
-            if spelling.eq_ignore_ascii_case("true") || spelling.eq_ignore_ascii_case("false") =>
-        {
-            ty.eq_ignore_ascii_case("bool")
-        },
-        SyntaxKind::Ident if spelling.eq_ignore_ascii_case("none") => dialect
-            .type_shape(ty)
-            .is_some_and(|(element, array)| array || !dialect.is_primitive(element)),
-        _ => false,
+/// Declaration spelling and its decoded value are shared by every use, including
+/// calls that omit a default. Malformed literals retain their spelling for diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Constant(Arc<ConstantData>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct ConstantData {
+    spelling: String,
+    value: Option<ConstantValue>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConstantValue {
+    None,
+    Bool(bool),
+    Int(i32),
+    /// Single-precision representation preserves signed zero and supports equality.
+    FloatBits(u32),
+    String(Arc<str>),
+}
+
+impl From<String> for Constant {
+    fn from(spelling: String) -> Self {
+        let value = ConstantValue::decode(&spelling);
+        Self(Arc::new(ConstantData { spelling, value }))
     }
+}
+
+impl From<&str> for Constant {
+    fn from(text: &str) -> Self { text.to_owned().into() }
+}
+
+impl Constant {
+    pub fn spelling(&self) -> &str { &self.0.spelling }
+
+    pub fn value(&self) -> Option<&ConstantValue> { self.0.value.as_ref() }
+
+    pub fn matches_type(&self, ty: &str, dialect: PapyrusDialect) -> bool {
+        self.value()
+            .is_some_and(|value| value.matches_type(ty, dialect))
+    }
+}
+
+impl ConstantValue {
+    fn matches_type(&self, ty: &str, dialect: PapyrusDialect) -> bool {
+        let ty = ty.trim();
+        match self {
+            Self::FloatBits(_) => ty.eq_ignore_ascii_case("float"),
+            Self::Int(_) => ty.eq_ignore_ascii_case("int") || ty.eq_ignore_ascii_case("float"),
+            Self::String(_) => ty.eq_ignore_ascii_case("string"),
+            Self::Bool(_) => ty.eq_ignore_ascii_case("bool"),
+            Self::None => dialect
+                .type_shape(ty)
+                .is_some_and(|(element, array)| array || !dialect.is_primitive(element)),
+        }
+    }
+
+    /// Decode an expression literal without retaining its spelling.
+    pub fn decode(text: &str) -> Option<Self> {
+        let (kind, spelling) = normalized_literal(text)?;
+        match kind {
+            SyntaxKind::Number if spelling.contains('.') => spelling
+                .parse::<f32>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .map(|n| Self::FloatBits(n.to_bits())),
+            SyntaxKind::Number => integer_value(&spelling).map(Self::Int),
+            SyntaxKind::String => string_value(&spelling).map(|s| Self::String(s.into())),
+            SyntaxKind::Ident if spelling.eq_ignore_ascii_case("none") => Some(Self::None),
+            SyntaxKind::Ident => Some(Self::Bool(spelling.eq_ignore_ascii_case("true"))),
+            _ => None,
+        }
+    }
+}
+
+/// Declaration constants allow Int-to-Float widening and None reference initialization.
+pub fn constant_literal_matches_type(text: &str, ty: &str, dialect: PapyrusDialect) -> bool {
+    ConstantValue::decode(text).is_some_and(|value| value.matches_type(ty, dialect))
 }
 
 /// Decode decimal signed values and unsigned 32-bit hexadecimal bit patterns.

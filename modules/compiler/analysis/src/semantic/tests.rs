@@ -292,7 +292,8 @@ fn external_default_literals_are_validated_before_any_call() {
     {
         if let folio_format_declarations::MemberData::Function { parameters, .. } = &mut member.data
         {
-            parameters[0].default = ParameterDefault::Literal(literal.into());
+            parameters[0].default =
+                folio_format_declarations::ParameterDefault::Literal(literal.into());
         }
     }
     let mut host = crate::AnalysisHost::new();

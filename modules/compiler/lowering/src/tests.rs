@@ -51,6 +51,19 @@ fn unary_plus_preserves_field_evaluation_before_a_later_argument() {
 }
 
 #[test]
+fn lowering_preserves_the_default_string_allocation() {
+    let input = folio_hir::Constant::from(r#""a\tb""#);
+    let Some(folio_hir::ConstantValue::String(decoded)) = input.value() else {
+        panic!("expected a decoded string")
+    };
+    let Some(Value::String(value)) = constant(&input, &Type::String) else {
+        panic!("expected a string operand")
+    };
+    assert_eq!(value.as_ref(), "a\tb");
+    assert!(std::sync::Arc::ptr_eq(decoded, &value));
+}
+
+#[test]
 fn external_literal_trivia_is_normalized_before_target_values() {
     assert_eq!(
         literal("- ;/ note /; 0x10", &Type::Int),

@@ -54,24 +54,22 @@ fn target_type(ty: &Type) -> Option<MirType> {
 fn papyrus_float(value: i32) -> f32 { value as f32 }
 
 fn literal(text: &str, ty: &Type) -> Option<Value> {
-    let normalized = folio_hir::normalize_constant_literal_text(text)?;
-    let text = normalized.as_str();
-    match ty {
-        Type::Bool if text.eq_ignore_ascii_case("true") => Some(Value::Bool(true)),
-        Type::Bool if text.eq_ignore_ascii_case("false") => Some(Value::Bool(false)),
-        Type::Int => folio_hir::decode_integer_literal(text).map(Value::Int),
-        Type::Float => text
-            .parse::<f32>()
-            .ok()
-            .or_else(|| folio_hir::decode_integer_literal(text).map(papyrus_float))
-            .filter(|n| n.is_finite())
-            .map(Value::Float),
-        Type::String if text.starts_with('"') && text.ends_with('"') && text.len() >= 2 => {
-            folio_hir::decode_string_literal(text).map(Value::String)
-        },
-        Type::None | Type::Array(_) | Type::Script(_) if text.eq_ignore_ascii_case("none") => {
-            Some(Value::None)
-        },
+    constant_value(&folio_hir::ConstantValue::decode(text)?, ty)
+}
+
+fn constant(literal: &folio_hir::Constant, ty: &Type) -> Option<Value> {
+    constant_value(literal.value()?, ty)
+}
+
+fn constant_value(value: &folio_hir::ConstantValue, ty: &Type) -> Option<Value> {
+    use folio_hir::ConstantValue;
+    match (value, ty) {
+        (ConstantValue::Bool(v), Type::Bool) => Some(Value::Bool(*v)),
+        (ConstantValue::Int(v), Type::Int) => Some(Value::Int(*v)),
+        (ConstantValue::Int(v), Type::Float) => Some(Value::Float(papyrus_float(*v))),
+        (ConstantValue::FloatBits(bits), Type::Float) => Some(Value::Float(f32::from_bits(*bits))),
+        (ConstantValue::String(v), Type::String) => Some(Value::String(std::sync::Arc::clone(v))),
+        (ConstantValue::None, Type::None | Type::Array(_) | Type::Script(_)) => Some(Value::None),
         _ => None,
     }
 }
@@ -81,7 +79,7 @@ fn default_value(ty: &Type) -> Value {
         Type::Int => Value::Int(0),
         Type::Float => Value::Float(0.0),
         Type::Bool => Value::Bool(false),
-        Type::String => Value::String(String::new()),
+        Type::String => Value::String("".into()),
         _ => Value::None,
     }
 }

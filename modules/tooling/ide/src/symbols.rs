@@ -111,7 +111,7 @@ impl<'a> MemberIndex<'a> {
 
 fn parameter_label(parameter: &ParameterFact) -> String {
     let default = match &parameter.default {
-        ParameterDefault::Literal(value) => format!(" = {value}"),
+        ParameterDefault::Literal(value) => format!(" = {}", value.spelling()),
         ParameterDefault::Required => String::new(),
         ParameterDefault::Unknown => " = ?".into(),
     };

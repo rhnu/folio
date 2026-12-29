@@ -2,9 +2,7 @@
 use folio_hir::{Argument, CallTarget, Dispatch, Place};
 use folio_mir::SlotId;
 
-use super::{
-    ExprId, ExpressionFact, ExpressionKind, Feature, FunctionLowerer, Op, Type, Value, literal,
-};
+use super::{ExprId, ExpressionFact, ExpressionKind, Feature, FunctionLowerer, Op, Type, Value};
 
 impl FunctionLowerer<'_> {
     /// Only a field read can be invalidated by a later argument. A getter or call
@@ -44,7 +42,7 @@ impl FunctionLowerer<'_> {
         expr: &ExpressionFact,
         target: &CallTarget,
         arguments: &[Argument],
-        defaults: &[Option<(Type, String)>],
+        defaults: &[Option<(Type, folio_hir::Constant)>],
         last_effect: Option<usize>,
     ) -> Option<Vec<Value>> {
         if defaults.len() != target.parameters.len() {
@@ -87,7 +85,7 @@ impl FunctionLowerer<'_> {
                 if let Some(value) = value {
                     return Some(value);
                 }
-                let Some((ty, text)) = defaults[slot].as_ref() else {
+                let Some((ty, value)) = defaults[slot].as_ref() else {
                     self.issue(
                         "lowering.call-default",
                         "required argument is missing",
@@ -96,7 +94,7 @@ impl FunctionLowerer<'_> {
                     return None;
                 };
                 if ty.same_type(&target.parameters[slot])
-                    && let Some(default) = literal(text, ty)
+                    && let Some(default) = crate::constant(value, ty)
                 {
                     return Some(default);
                 }
@@ -115,7 +113,7 @@ impl FunctionLowerer<'_> {
         expr: &ExpressionFact,
         target: &CallTarget,
         arguments: &[Argument],
-        defaults: &[Option<(Type, String)>],
+        defaults: &[Option<(Type, folio_hir::Constant)>],
     ) -> Option<Value> {
         let last_effect = arguments.iter().rposition(|arg| self.may_call(arg.value));
         let receiver = match &target.dispatch {

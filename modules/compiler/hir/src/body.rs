@@ -239,7 +239,7 @@ pub enum ExpressionKind {
         callee: ExprId,
         target: Option<CallTarget>,
         arguments: Vec<Argument>,
-        parameter_defaults: Vec<Option<(Type, String)>>,
+        parameter_defaults: Vec<Option<(Type, crate::Constant)>>,
     },
     Parenthesized(ExprId),
 }

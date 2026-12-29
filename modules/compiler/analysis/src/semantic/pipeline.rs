@@ -592,17 +592,7 @@ fn parameter_facts(member: &MemberInfo, at: SourceSpan) -> Vec<ParameterFact> {
         .map(|(name, ty, default)| ParameterFact {
             name: name.clone(),
             ty: ty.clone(),
-            default: match default {
-                folio_format_declarations::ParameterDefault::Required => {
-                    folio_hir::ParameterDefault::Required
-                },
-                folio_format_declarations::ParameterDefault::Unknown => {
-                    folio_hir::ParameterDefault::Unknown
-                },
-                folio_format_declarations::ParameterDefault::Literal(value) => {
-                    folio_hir::ParameterDefault::Literal(value.clone())
-                },
-            },
+            default: default.clone(),
             span: at,
         })
         .collect()

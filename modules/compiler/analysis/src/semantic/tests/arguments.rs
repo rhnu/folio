@@ -1,5 +1,39 @@
 use super::*;
 
+#[test]
+fn omitted_arguments_reuse_the_declarations_decoded_string() {
+    let (diagnostics, scripts) = analyze_sources(&[
+        "ScriptName Example\nFunction Note(String value = \"a\\nb\") Native\nFunction Run()\n Note()\n Note()\nEndFunction\n",
+    ]);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let script = &scripts[0];
+    let ParameterDefault::Literal(default) = &script.members[0].parameters[0].default else {
+        panic!("missing default")
+    };
+    assert_eq!(default.spelling(), r#""a\nb""#);
+    let Some(folio_hir::ConstantValue::String(decoded)) = default.value() else {
+        panic!("expected string")
+    };
+    assert_eq!(decoded.as_ref(), "a\nb");
+    let mut calls = 0;
+    for (_, expr) in script.expressions() {
+        if let ExpressionKind::Call {
+            parameter_defaults, ..
+        } = &expr.kind
+        {
+            let Some((Type::String, argument)) = &parameter_defaults[0] else {
+                panic!("missing applied default")
+            };
+            let Some(folio_hir::ConstantValue::String(actual)) = argument.value() else {
+                panic!("expected string")
+            };
+            assert!(Arc::ptr_eq(decoded, actual));
+            calls += 1;
+        }
+    }
+    assert_eq!(calls, 2);
+}
+
 /// Exercise the same call contract through source and decoded dependency declarations.
 fn host_with_calls(calls: &str, external: bool) -> crate::AnalysisHost {
     let mut host = crate::AnalysisHost::new();

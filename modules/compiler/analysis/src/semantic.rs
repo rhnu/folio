@@ -6,11 +6,11 @@ use std::{
 };
 
 use folio_diagnostics::{Diagnostic, RelatedLocation, Severity};
-use folio_format_declarations::{MemberKind, ParameterDefault, Script as ExternalScript};
+use folio_format_declarations::{MemberKind, Script as ExternalScript};
 use folio_hir::{
     Binding, Body, BodyNodes, DeclarationFact, ExpressionFact, ExpressionKind, MemberFact,
-    MemberKind as HirMemberKind, NameRef, ParameterFact, Script, StateFact, Statement, Symbol,
-    Type,
+    MemberKind as HirMemberKind, NameRef, ParameterDefault, ParameterFact, Script, StateFact,
+    Statement, Symbol, Type,
 };
 use folio_papyrus::{
     Declaration, PapyrusDialect, SyntaxKind, SyntaxNode, SyntaxToken, is_expression, type_text,
