@@ -43,8 +43,36 @@ impl Server {
                 Severity::Warning => 2,
                 Severity::Info => 3,
             };
-            grouped.entry(path).or_insert_with(Vec::<Value>::new)
-                .push(json!({"range": range_json(range), "severity":severity,"code":diagnostic.code,"source":"folio","message":diagnostic.message}));
+            let mut item = json!({"range": range_json(range), "severity":severity,
+                "code":diagnostic.code,"source":"folio","message":diagnostic.message});
+            // A duplicate impl or an override mismatch can point at another
+            // physical file in the same project. Use that file's line index.
+            if self.client.related_information && !diagnostic.related.is_empty() {
+                let related = diagnostic
+                    .related
+                    .iter()
+                    .filter_map(|location| {
+                        let at = location.span;
+                        let path = project.documents.files.get(&at.file)?;
+                        let uri = self.documents.opened.uri(path)?;
+                        let range = project
+                            .view
+                            .positions(at.file)?
+                            .range(at.range, self.encoding)?;
+                        Some(json!({
+                            "location": {"uri": uri, "range": range_json(range)},
+                            "message": location.message,
+                        }))
+                    })
+                    .collect::<Vec<_>>();
+                if !related.is_empty() {
+                    item["relatedInformation"] = Value::Array(related);
+                }
+            }
+            grouped
+                .entry(path)
+                .or_insert_with(Vec::<Value>::new)
+                .push(item);
         }
         self.diagnostics = grouped
             .into_iter()

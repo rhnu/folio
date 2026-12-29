@@ -19,6 +19,7 @@ pub(super) struct Refresh {
 pub(super) struct Client {
     pub status: bool,
     pub dynamic_watches: bool,
+    pub related_information: bool,
     pub presentation: Presentation,
     pub refresh: Refresh,
 }
@@ -31,6 +32,10 @@ impl Client {
         let watches = &workspace["didChangeWatchedFiles"];
         Self {
             status: options["status"].as_bool() == Some(true),
+            related_information:
+                params["capabilities"]["textDocument"]["publishDiagnostics"]["relatedInformation"]
+                    .as_bool()
+                    == Some(true),
             dynamic_watches: watches["dynamicRegistration"].as_bool() == Some(true)
                 && watches["relativePatternSupport"].as_bool() == Some(true),
             presentation: Presentation {

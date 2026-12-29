@@ -32,7 +32,7 @@ The server watches resolved manifests, source directories and dependencies, incl
 
 Projects can share unchanged SDK declarations. For later sessions Folio stores reusable editor data under `~/.folio/cache/lsp`, or `FOLIO_HOME/cache/lsp` when configured. Folio checks the inputs before reuse and rebuilds missing or unreadable entries. This cache is disposable and separate from the declaration repository and build outputs.
 
-Definition and declaration navigation in root sources and PSC directory dependencies leads to the selected real `.psc` source. Unsaved edits to existing PSC dependency declarations update their API and navigation positions without analyzing dependency bodies. Declaration files, repository entries, and PEX dependencies open a read-only API view with selected provider information. Historical generation paths are descriptive and never treated as files on the local machine. Each project has its own read-only documents, even when two Mods select different declarations for the same script.
+Definition and declaration navigation opens the physical `.psc` or `.folio` file that contains a project declaration. PSC directory dependencies open the selected `.psc` source. Unsaved edits to existing PSC dependency declarations update their API and navigation positions without analyzing dependency bodies. Declaration files, repository entries, and PEX dependencies open a read-only API view with selected provider information. Historical generation paths are descriptive and never treated as files on the local machine. Each project has its own read-only documents, even when two Mods select different declarations for the same script.
 
 ## Experimental Folio files
 
@@ -58,6 +58,10 @@ impl Charges {
 ```
 
 Folio identifiers are case-sensitive. Braces delimit blocks, and ordinary statements end with a semicolon. Use **Toggle Line Comment** for `//` and **Toggle Block Comment** for `/* … */`. Papyrus files retain their existing syntax and comment commands. The experimental language can change incompatibly across releases.
+
+The outline shows each `script`, `impl` and `module` in its own file. Use **Go to Definition** on an `impl` name to open the main script, or on a call to open the member's declaration. Completion respects imports in the current declaration and the permissions of each member and accessor. Papyrus callers see only the exported interface.
+
+Enabled Folio files support diagnostics, declaration hover, references, signature help, semantic highlighting, parameter hints, CodeLens and verified rename. Renaming a member preserves its import aliases. To rename the member, start from its declaration or an unaliased use. Document formatting and Papyrus language help are available for `.psc` files.
 
 ## Editor information and navigation
 

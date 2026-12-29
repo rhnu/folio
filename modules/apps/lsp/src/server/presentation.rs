@@ -1,7 +1,7 @@
 //! Hover rendering and URI actions at the protocol boundary.
 use std::fmt::Write as _;
 
-use folio_hir::Symbol;
+use folio_hir::{SourceLanguage, Symbol};
 use folio_papyrus::PapyrusDialect;
 
 use super::{Value, settings};
@@ -46,11 +46,14 @@ pub(super) fn command_link(title: &str, command: &str, arguments: &Value) -> Str
 }
 
 /// A variable-length fence keeps literal defaults inside the highlighted code.
-fn code(value: &str, dialect: PapyrusDialect) -> String {
-    let value = readable_declaration(value, dialect);
+fn code(value: &str, language: SourceLanguage) -> String {
+    let (mode, value) = match language {
+        SourceLanguage::Papyrus(dialect) => ("papyrus", readable_declaration(value, dialect)),
+        SourceLanguage::Folio => ("folio", value.to_owned()),
+    };
     let longest = value.split(|ch| ch != '~').map(str::len).max().unwrap_or(0);
     let fence = "~".repeat(longest.max(2) + 1);
-    format!("{fence}papyrus\n{value}\n{fence}")
+    format!("{fence}{mode}\n{value}\n{fence}")
 }
 
 /// Break long parameter lists at CST-equivalent token boundaries, never inside literals.
@@ -118,7 +121,7 @@ pub(super) fn hover_text(
     settings: &settings::EditorSettings,
     markdown: bool,
     links: &[String],
-    dialect: PapyrusDialect,
+    language: SourceLanguage,
 ) -> String {
     let mut context = item.owner_script.clone().unwrap_or_else(|| {
         match item.language.as_ref().map(|help| help.dialect) {
@@ -141,7 +144,7 @@ pub(super) fn hover_text(
         header.push(if markdown { prose(&context) } else { context });
     }
     header.push(if markdown {
-        code(&item.declaration, dialect)
+        code(&item.declaration, language)
     } else {
         item.declaration.clone()
     });
@@ -163,7 +166,7 @@ pub(super) fn hover_text(
             if let Some(example) = help.example {
                 text.push_str("\n\n");
                 text.push_str(&if markdown {
-                    code(example, help.dialect)
+                    code(example, SourceLanguage::Papyrus(help.dialect))
                 } else {
                     example.into()
                 });

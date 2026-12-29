@@ -1,7 +1,7 @@
 //! Project rename is accepted only after rechecking the complete edited semantic input.
 use std::collections::BTreeMap;
 
-use folio_hir::{MemberKind, MemberNamespace, Symbol};
+use folio_hir::{MemberKind, MemberNamespace, SourceLanguage, Symbol};
 use folio_source::{FileId, SourceSpan};
 
 use crate::{
@@ -28,7 +28,7 @@ impl std::fmt::Display for RenameError {
             },
             Self::IncompleteAnalysis => "Fix project analysis errors before renaming",
             Self::InvalidName => {
-                "The new name must be a Papyrus identifier and cannot be a keyword"
+                "The new name must be a valid identifier in the declaring language"
             },
             Self::Collision => "The new name conflicts with a visible declaration",
             Self::UnverifiableEdit => "The edited project does not preserve semantic bindings",
@@ -66,8 +66,16 @@ pub fn prepare_rename(
     let definition = target.definition.ok_or(RenameError::UnsupportedSymbol)?;
     let script = view
         .analysis
-        .hir(definition.file)
+        .script_at(definition.file, definition.range.start)
         .ok_or(RenameError::UnsupportedSymbol)?;
+    let spelling =
+        crate::folio::spelling(&view.analysis, definition).ok_or(RenameError::UnverifiableEdit)?;
+    if view.analysis.language(file) == Some(SourceLanguage::Folio)
+        && crate::folio::spelling(&view.analysis, target.span) != Some(spelling)
+    {
+        // An explicit import alias needs a different edit from its target.
+        return Err(RenameError::UnsupportedSymbol);
+    }
     match &target.symbol {
         Symbol::Local { .. } => {},
         Symbol::Parameter { owner, .. } => {
@@ -113,7 +121,7 @@ pub fn prepare_rename(
     }
     tracing::debug!(?file,byte,symbol=?target.symbol,"rename target validated");
     Ok(RenameTarget {
-        placeholder: name(&target.symbol).into(),
+        placeholder: spelling.to_owned(),
         symbol: target.symbol,
         span: target.span,
         definition,
@@ -142,11 +150,15 @@ pub fn rename(
     new_name: &str,
 ) -> Result<Vec<RenameEdit>, RenameError> {
     let target = prepare_rename(view, file, byte)?;
-    let dialect = view
+    let language = view
         .analysis
-        .dialect(file)
+        .language(target.definition.file)
         .ok_or(RenameError::IncompleteAnalysis)?;
-    if !dialect.is_identifier(new_name) {
+    let valid = match language {
+        SourceLanguage::Papyrus(dialect) => dialect.is_identifier(new_name),
+        SourceLanguage::Folio => folio_dialect::is_identifier(new_name),
+    };
+    if !valid {
         return Err(RenameError::InvalidName);
     }
     let occurrence = SymbolOccurrence {
@@ -154,6 +166,23 @@ pub fn rename(
         span: target.span,
         definition: Some(target.definition),
     };
+    let mut spans = navigation::references_to(view, &occurrence, true);
+    // A use of "import A.Work as Run" retains the local spelling "Run".
+    spans.retain(|at| {
+        view.analysis.language(at.file) != Some(SourceLanguage::Folio)
+            || crate::folio::spelling(&view.analysis, *at) == Some(target.placeholder.as_str())
+    });
+    if spans.is_empty() {
+        return Err(RenameError::UnverifiableEdit);
+    }
+    let (edited, offsets) = edited_project(view, &spans, new_name)?;
+    // Source names with distinct case can map to distinct runtime identities.
+    // Read the new identity from the declaration after binding the edited inputs.
+    let mapped = offsets.span(target.definition);
+    let revised = crate::symbol_at(&edited, mapped.file, mapped.range.start)
+        .filter(|item| item.span == mapped && item.definition == Some(mapped))
+        .ok_or(RenameError::UnverifiableEdit)?;
+    let runtime_name = name(&revised.symbol);
     // Local collisions depend on lexical scope. The edited-project analysis and
     // occurrence checks below reject overlapping declarations and captured uses.
     if let Symbol::Member {
@@ -162,44 +191,37 @@ pub fn rename(
         ..
     } = &target.symbol
     {
-        let abi = match dialect {
+        let abi = match language.dialect() {
             folio_papyrus::PapyrusDialect::Skyrim => folio_profiles::TargetAbi::SkyrimSe,
         };
-        if (*namespace == MemberNamespace::Callable && abi.is_state_method(new_name))
-            || external_conflict(view, owner, *namespace, new_name)?
+        if (*namespace == MemberNamespace::Callable && abi.is_state_method(runtime_name))
+            || external_conflict(view, owner, *namespace, runtime_name)?
         {
             return Err(RenameError::Collision);
         }
         for file in view.analysis.file_ids() {
-            let script = view
-                .analysis
-                .hir(file)
-                .ok_or(RenameError::IncompleteAnalysis)?;
-            let Some(script_name) = &script.name else {
-                continue;
-            };
-            if (script_name.text.eq_ignore_ascii_case(owner)
-                || navigation::derives(view, &script_name.text, owner)
-                || navigation::derives(view, owner, &script_name.text))
-                && script
-                    .members
-                    .iter()
-                    .chain(script.inherited_members())
-                    .any(|item| {
-                        !same(&item.symbol, &target.symbol)
-                            && member_matches(&item.symbol, *namespace, new_name)
-                    })
-            {
-                return Err(RenameError::Collision);
+            for script in view.analysis.owners_in_file(file) {
+                let Some(script_name) = script.name.as_ref().filter(|n| n.span.file == file) else {
+                    continue;
+                };
+                if (script_name.text.eq_ignore_ascii_case(owner)
+                    || navigation::derives(view, &script_name.text, owner)
+                    || navigation::derives(view, owner, &script_name.text))
+                    && script
+                        .members
+                        .iter()
+                        .chain(script.inherited_members())
+                        .any(|item| {
+                            !same(&item.symbol, &target.symbol)
+                                && member_matches(&item.symbol, *namespace, runtime_name)
+                        })
+                {
+                    return Err(RenameError::Collision);
+                }
             }
         }
     }
-    let spans = navigation::references_to(view, &occurrence, true);
-    if spans.is_empty() {
-        return Err(RenameError::UnverifiableEdit);
-    }
-    let (edited, offsets) = edited_project(view, &spans, new_name)?;
-    verify_bindings(view, &edited, &target, new_name, &offsets)?;
+    verify_bindings(view, &edited, &target, runtime_name, &offsets)?;
     tracing::info!(edits=spans.len(),symbol=?target.symbol,"verified project rename");
     Ok(spans
         .into_iter()
@@ -249,9 +271,22 @@ fn verify_bindings(
                     *identity,
                 );
             }
+            // Renaming x in (x, X) can also free X's original runtime name.
+            // For a source parameter the owning callable and exact mapped
+            // declaration below identify the binding independently of encoding.
+            let same_binding = match (&actual.symbol, &expected) {
+                (Symbol::Parameter { owner: left, .. }, Symbol::Parameter { owner: right, .. })
+                    if original.definition.is_some_and(|at| {
+                        view.analysis.language(at.file) == Some(SourceLanguage::Folio)
+                    }) =>
+                {
+                    same(left, right)
+                },
+                _ => same(&actual.symbol, &expected),
+            };
             if actual.span != offsets.span(original.span)
                 || actual.definition != original.definition.map(|span| offsets.span(span))
-                || !same(&actual.symbol, &expected)
+                || !same_binding
             {
                 return Err(RenameError::UnverifiableEdit);
             }

@@ -1,5 +1,5 @@
 //! Rich hover, definition locations, and project-wide navigation.
-use folio_hir::MemberNamespace;
+use folio_hir::{MemberNamespace, SourceLanguage};
 
 use super::{QueryContext, QueryResult, Symbol, Value, json, presentation, range_json, requests};
 
@@ -35,15 +35,17 @@ impl QueryContext {
                 .and_then(|at| self.source_location(at))
                 .or_else(|| self.declaration_location(&symbol))
                 .unwrap_or(Value::Null),
-            "textDocument/references" => Value::Array(
-                self.locations(&folio_ide::references_of(
-                    view,
-                    &symbol,
-                    params["context"]["includeDeclaration"]
-                        .as_bool()
-                        .unwrap_or(false),
-                )),
-            ),
+            "textDocument/references" => {
+                let include = params["context"]["includeDeclaration"]
+                    .as_bool()
+                    .unwrap_or(false);
+                let spans = if let Some((file, byte)) = self.at(params) {
+                    folio_ide::references(view, file, byte, include)
+                } else {
+                    folio_ide::references_of(view, &symbol, include)
+                };
+                Value::Array(self.locations(&spans))
+            },
             "textDocument/implementation" => Value::Array(self.implementation_locations(&symbol)),
             _ => Value::Null,
         };
@@ -119,10 +121,7 @@ impl QueryContext {
             let (item, range) = source.hover(view, byte, dialect)?;
             (item, folio_ide::range(source.text(), range, self.encoding)?)
         };
-        let origin = item
-            .owner_script
-            .as_ref()
-            .and_then(|owner| requests::symbol_origin(self.project.resolved.metadata(), owner));
+        let (origin, language) = self.hover_context(&item);
         let links = if self.settings.hover.details {
             item.symbol
                 .as_ref()
@@ -132,9 +131,46 @@ impl QueryContext {
         };
         Some(json!({
             "contents":{"kind":if self.markdown { "markdown" } else { "plaintext" },
-                "value":presentation::hover_text(&item,origin.as_deref(),&self.settings,self.markdown,&links,dialect)},
+                "value":presentation::hover_text(&item,origin.as_deref(),&self.settings,self.markdown,&links,language)},
             "range":range_json(range)
         }))
+    }
+
+    /// The provider belongs to the main script, but a displayed declaration can
+    /// come from another physical impl or from a module with no runtime provider.
+    pub(super) fn hover_context(
+        &self,
+        item: &folio_ide::Hover,
+    ) -> (Option<String>, SourceLanguage) {
+        let view = &self.project.view;
+        let resolved = &self.project.resolved;
+        if let Some(at) = item
+            .symbol
+            .as_ref()
+            .and_then(|symbol| folio_ide::definition_of(view, symbol))
+            && view.analysis().language(at.file) == Some(SourceLanguage::Folio)
+        {
+            let origin = self.project.documents.files.get(&at.file).map(|path| {
+                let loaded = resolved.loaded();
+                let manifest = &loaded.root.manifest;
+                let name = std::path::Path::new(&loaded.root_key)
+                    .parent()
+                    .and_then(|base| path.strip_prefix(base).ok())
+                    .unwrap_or(path);
+                format!(
+                    "{} {} (project) · {}",
+                    manifest.name,
+                    manifest.version,
+                    name.display()
+                )
+            });
+            return (origin, SourceLanguage::Folio);
+        }
+        let origin = item
+            .owner_script
+            .as_ref()
+            .and_then(|owner| requests::symbol_origin(resolved.metadata(), owner));
+        (origin, SourceLanguage::Papyrus(resolved.context().dialect))
     }
 
     fn hover_links(&self, params: &Value, symbol: &Symbol) -> Vec<String> {
@@ -158,13 +194,34 @@ impl QueryContext {
                 ));
             }
         }
+        let view = &self.project.view;
+        let module = self
+            .commands
+            .then(|| folio_ide::definition_of(view, symbol))
+            .flatten()
+            .filter(|at| view.analysis().language(at.file) == Some(SourceLanguage::Folio))
+            .and_then(|at| view.analysis().script_at(at.file, at.range.start))
+            .and_then(|owner| {
+                let name = owner.name.as_ref()?;
+                let runtime = view
+                    .analysis()
+                    .script(&name.text)
+                    .is_some_and(|root| std::sync::Arc::ptr_eq(&owner, &root));
+                (!runtime).then_some(name.span)
+            });
         if self.commands
-            && let Some(owner) = folio_ide::symbol_script(symbol)
             && !matches!(symbol, Symbol::Script(_))
-            && let Some(location) = self.declaration_location(&Symbol::Script(owner.into()))
+            && let Some(location) = module.and_then(|at| self.source_location(at)).or_else(|| {
+                let owner = folio_ide::symbol_script(symbol)?;
+                self.declaration_location(&Symbol::Script(owner.into()))
+            })
         {
             links.push(presentation::command_link(
-                "Owning script",
+                if module.is_some() {
+                    "Owning module"
+                } else {
+                    "Owning script"
+                },
                 "folio.openLocation",
                 &json!([location["uri"], location["range"]]),
             ));
@@ -183,15 +240,17 @@ impl QueryContext {
                 "folio.showReferences",
                 &args,
             ));
-            if matches!(
-                symbol,
-                Symbol::Script(_)
-                    | Symbol::Member {
-                        namespace: MemberNamespace::Callable,
-                        ..
-                    }
-                    | Symbol::StateMember { .. }
-            ) {
+            if module.is_none()
+                && matches!(
+                    symbol,
+                    Symbol::Script(_)
+                        | Symbol::Member {
+                            namespace: MemberNamespace::Callable,
+                            ..
+                        }
+                        | Symbol::StateMember { .. }
+                )
+            {
                 links.push(presentation::command_link(
                     "Find implementations",
                     "folio.showImplementations",

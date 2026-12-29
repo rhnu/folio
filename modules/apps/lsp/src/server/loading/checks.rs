@@ -65,7 +65,13 @@ impl ProjectChecks {
             if obsolete() {
                 return None;
             }
-            if let Some(script) = view.analysis.hir(file) {
+            // These rules and fixes expect Papyrus declarations. Folio diagnostics
+            // are already included by the shared source and target checks.
+            if matches!(
+                view.analysis.language(file),
+                Some(folio_hir::SourceLanguage::Papyrus(_))
+            ) && let Some(script) = view.analysis.hir(file)
+            {
                 diagnostics.extend(lint.issues(file, script, &config).iter().cloned());
             }
         }

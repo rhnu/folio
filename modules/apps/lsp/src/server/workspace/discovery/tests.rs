@@ -1,9 +1,6 @@
 use super::*;
 
-fn layout(source: &str) -> Layout {
-    let manifest = folio_project_resolve::manifest::parse(
-        "folio.toml",
-        r#"
+const MANIFEST: &str = r#"
 [package]
 name="Demo"
 version="1.0.0"
@@ -16,14 +13,47 @@ extensions=["psc"]
 target="skyrim-se"
 profile="dev"
 emit=["pex"]
-"#,
-    )
-    .unwrap();
+"#;
+
+fn layout(source: &str) -> Layout {
+    let manifest = folio_project_resolve::manifest::parse("folio.toml", MANIFEST).unwrap();
     Layout {
         manifest,
         source: PathBuf::from(source),
         dependencies: vec![],
     }
+}
+
+#[test]
+fn folio_is_a_root_language_only_when_enabled_for_this_manifest() {
+    let manifest = Path::new("A/folio.toml");
+    let source = Path::new("A/src/Demo.FOLIO");
+    let mut discovery = Discovery::default();
+    let mut config = layout("A/src");
+    config.dependencies.push(PathBuf::from("lib"));
+    discovery
+        .manifests
+        .insert(manifest.into(), Some(config.clone()));
+    assert_eq!(discovery.source(manifest, source), None);
+    config.manifest = folio_project_resolve::manifest::parse(
+        "folio.toml",
+        &format!("{MANIFEST}\n[experimental]\nfolio=true\n"),
+    )
+    .unwrap();
+    discovery.manifests.insert(manifest.into(), Some(config));
+    assert_eq!(
+        discovery.source(manifest, source),
+        Some(SourceLanguage::Folio)
+    );
+    assert!(matches!(
+        discovery.source(manifest, Path::new("A/src/Demo.psc")),
+        Some(SourceLanguage::Papyrus(_))
+    ));
+    assert!(
+        discovery
+            .input(manifest, Path::new("lib/X.folio"), None)
+            .is_none()
+    );
 }
 
 #[test]

@@ -62,9 +62,16 @@ impl IdeSnapshot {
             .file_ids()
             .map(|file| {
                 let cache = previous.and_then(|old| {
-                    let before = old.analysis.parse(file)?;
-                    let after = analysis.parse(file)?;
-                    Arc::ptr_eq(&before, &after).then(|| Arc::clone(&old.cache.syntax[&file]))
+                    let shared = match analysis.language(file)? {
+                        folio_hir::SourceLanguage::Papyrus(_) => {
+                            Arc::ptr_eq(&old.analysis.parse(file)?, &analysis.parse(file)?)
+                        },
+                        folio_hir::SourceLanguage::Folio => Arc::ptr_eq(
+                            &old.analysis.folio_parse(file)?,
+                            &analysis.folio_parse(file)?,
+                        ),
+                    };
+                    shared.then(|| Arc::clone(&old.cache.syntax[&file]))
                 });
                 (file, cache.unwrap_or_default())
             })
@@ -108,6 +115,14 @@ impl IdeSnapshot {
     fn same_definitions(&self, next: &AnalysisView) -> bool {
         self.analysis.file_ids().eq(next.file_ids())
             && next.file_ids().all(|file| {
+                if let Some(parse) = next.folio_parse(file) {
+                    // A module or an impl can change bindings without producing
+                    // a separate runtime script. Require the same physical parse.
+                    return self
+                        .analysis
+                        .folio_parse(file)
+                        .is_some_and(|old| Arc::ptr_eq(&old, &parse));
+                }
                 self.analysis
                     .cached_hir(file)
                     .zip(next.cached_hir(file))
@@ -166,8 +181,12 @@ impl IdeSnapshot {
         if let Some(outline) = cell.get() {
             return Some(outline);
         }
-        let parse = self.analysis.parse(file)?;
-        Some(cell.get_or_init(|| Arc::new(Outline::new(crate::symbols::outline(&parse.syntax())))))
+        let symbols = if let Some(parse) = self.analysis.folio_parse(file) {
+            crate::folio::outline(&parse)
+        } else {
+            crate::symbols::outline(&self.analysis.parse(file)?.syntax())
+        };
+        Some(cell.get_or_init(|| Arc::new(Outline::new(symbols))))
     }
 
     pub(crate) fn api_document(&self, name: &str) -> Option<Arc<DeclarationDocument>> {
@@ -228,6 +247,20 @@ impl IdeSnapshot {
             for file in self.analysis.file_ids() {
                 if self.is_cancelled() {
                     return None;
+                }
+                if self.analysis.language(file) == Some(folio_hir::SourceLanguage::Folio) {
+                    for item in self
+                        .analysis
+                        .folio_occurrences(file)
+                        .iter()
+                        .filter(|item| item.declaration)
+                    {
+                        index
+                            .entry(SymbolKey::new(&item.symbol))
+                            .or_default()
+                            .push(item.span);
+                    }
+                    continue;
                 }
                 let Some(script) = self.analysis.hir(file) else {
                     continue;

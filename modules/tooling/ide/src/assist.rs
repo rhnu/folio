@@ -48,6 +48,9 @@ pub fn completion(
     if byte > text.len() || !text.is_char_boundary(byte) {
         return Ok(Vec::new());
     }
+    if let Some(parse) = view.folio_parse(file) {
+        return folio_completion(view, file, byte, text, &parse, cancelled);
+    }
     let Some(parse) = view.parse(file) else {
         return Ok(Vec::new());
     };
@@ -78,7 +81,8 @@ pub fn completion(
         let mut selected = None;
         for (_, fact) in script.expressions() {
             cancellation.check()?;
-            if fact.span.range.end <= dot
+            if fact.span.file == file
+                && fact.span.range.end <= dot
                 && text[fact.span.range.end..dot].trim().is_empty()
                 && selected.is_none_or(|previous: &folio_hir::ExpressionFact| {
                     previous.span.range.end <= fact.span.range.end
@@ -118,6 +122,73 @@ pub fn completion(
     Ok(result)
 }
 
+/// Use the checker's lexical scopes, including imports local to this particular impl.
+fn folio_completion(
+    view: &AnalysisView,
+    file: FileId,
+    byte: usize,
+    text: &str,
+    parse: &folio_dialect::Parse,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<CompletionItem>, folio_analysis::AnalysisCancelled> {
+    use folio_dialect::SyntaxKind as K;
+    let Some(offset) = byte.try_into().ok() else {
+        return Ok(Vec::new());
+    };
+    if let Some(token) = parse.syntax().token_at_offset(offset).right_biased()
+        && matches!(
+            token.kind(),
+            K::String | K::UnclosedString | K::Comment | K::UnclosedComment
+        )
+    {
+        return Ok(Vec::new());
+    }
+    view.try_warm_semantics(cancelled)?;
+    let replacement = identifier_range(text, byte);
+    let prefix = &text[replacement.start..byte];
+    let mut cancellation = Cancellation::new(cancelled);
+    let before = text[..replacement.start].trim_end();
+    let receiver_end = before
+        .strip_suffix("?.")
+        .or_else(|| before.strip_suffix('.'))
+        .map(|source| source.trim_end().len());
+    let script = view.script_at(file, byte);
+    let receiver = receiver_end.and_then(|end| {
+        script
+            .as_ref()?
+            .expressions()
+            .filter(|(_, fact)| fact.span.file == file && fact.span.range.end == end)
+            .min_by_key(|(_, fact)| fact.span.range.start)
+            .map(|(_, fact)| fact)
+    });
+    let candidates = view.completion_candidates(file, byte, receiver, prefix, cancelled)?;
+    let mut result = present_candidates(
+        candidates,
+        receiver.map(|fact| &fact.ty),
+        replacement,
+        &mut cancellation,
+    )?;
+    if receiver_end.is_none() {
+        for &word in folio_dialect::KEYWORDS {
+            if word.starts_with(prefix) && !result.iter().any(|item| item.label == word) {
+                result.push(CompletionItem {
+                    label: word.into(),
+                    detail: "Folio keyword".into(),
+                    insert_text: word.into(),
+                    kind: 14,
+                    replacement,
+                    symbol: None,
+                    documentation: None,
+                    receiver: None,
+                });
+            }
+        }
+        result.sort_by(|a, b| a.label.cmp(&b.label));
+    }
+    checkpoint(cancelled)?;
+    Ok(result)
+}
+
 /// Replace the whole ASCII identifier around a valid UTF-8 cursor position.
 fn identifier_range(text: &str, byte: usize) -> TextRange {
     let mut start = byte;
@@ -147,7 +218,14 @@ fn present_candidates(
         .into_iter()
         .map(|candidate| {
             cancellation.check()?;
-            let label = name(&candidate.symbol).to_owned();
+            let detail = match (&candidate.spelling, &candidate.ty) {
+                (Some(_), Type::None) => "none".into(),
+                (Some(_), Type::Void) => "No return value".into(),
+                _ => crate::display_type(&candidate.ty),
+            };
+            let label = candidate
+                .spelling
+                .unwrap_or_else(|| name(&candidate.symbol).to_owned());
             let kind = match &candidate.symbol {
                 Symbol::Script(_) | Symbol::ParentReceiver { .. } => 7,
                 Symbol::Parameter { .. }
@@ -180,7 +258,7 @@ fn present_candidates(
                 label: label.clone(),
                 insert_text: label,
                 kind,
-                detail: crate::display_type(&candidate.ty),
+                detail,
                 documentation: None,
                 receiver: matches!(candidate.symbol, Symbol::Intrinsic { .. })
                     .then(|| receiver.cloned())
@@ -303,43 +381,51 @@ pub struct InlayHint {
 
 /// Maps source-order arguments back to declaration order and omits explicit or obvious labels.
 pub fn inlay_hints(view: &AnalysisView, file: FileId, range: TextRange) -> Vec<InlayHint> {
-    let Some(script) = view.hir(file) else {
-        return Vec::new();
-    };
     let Some(text) = view.text(file) else {
         return Vec::new();
     };
-    let index = symbols::MemberIndex::new(&script);
+    let case_sensitive = view.language(file) == Some(folio_hir::SourceLanguage::Folio);
     let mut result = Vec::new();
-    for (body, expression) in script.expressions() {
-        let Some((member, arguments)) = index.call(body, expression) else {
-            continue;
-        };
-        for argument in arguments {
-            let at = body[argument.value].span.range;
-            if argument.label.is_some() || !(range.start..=range.end).contains(&at.start) {
+    for script in view.owners_in_file(file) {
+        let index = symbols::MemberIndex::new(&script);
+        for (body, expression) in script.expressions() {
+            if expression.span.file != file || script.module_helpers.contains(&body.member) {
                 continue;
             }
-            let Some(parameter) = argument
-                .parameter
-                .and_then(|slot| member.parameters.get(slot))
-            else {
+            let Some((member, arguments)) = index.call(view, body, expression) else {
                 continue;
             };
-            if text[at.start..at.end]
-                .trim()
-                .eq_ignore_ascii_case(&parameter.name)
-            {
-                continue;
+            for argument in arguments {
+                let span = body[argument.value].span;
+                if span.file != file {
+                    continue;
+                }
+                let at = span.range;
+                if argument.label.is_some() || !(range.start..=range.end).contains(&at.start) {
+                    continue;
+                }
+                let Some(parameter) = argument
+                    .parameter
+                    .and_then(|slot| member.parameters.get(slot))
+                else {
+                    continue;
+                };
+                let label = symbols::parameter_name(view, &member, parameter);
+                let Some(source) = text.get(at.start..at.end).map(str::trim) else {
+                    continue;
+                };
+                if source == label || (!case_sensitive && source.eq_ignore_ascii_case(label)) {
+                    continue;
+                }
+                result.push(InlayHint {
+                    byte: at.start,
+                    label: format!("{label}:"),
+                    parameter: Some(Symbol::Parameter {
+                        owner: Box::new(member.symbol.clone()),
+                        name: parameter.name.clone(),
+                    }),
+                });
             }
-            result.push(InlayHint {
-                byte: at.start,
-                label: format!("{}:", parameter.name),
-                parameter: Some(Symbol::Parameter {
-                    owner: Box::new(member.symbol.clone()),
-                    name: parameter.name.clone(),
-                }),
-            });
         }
     }
     result.sort_by_key(|item| item.byte);

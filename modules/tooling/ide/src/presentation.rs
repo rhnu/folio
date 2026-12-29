@@ -166,7 +166,10 @@ fn source_hover(
         return None;
     }
     let file = at.file;
-    let script = view.analysis.hir(file)?;
+    if let Some(parse) = view.analysis.folio_parse(file) {
+        return crate::folio::source_hover(view, &parse, at, symbol);
+    }
+    let script = view.analysis.script_at(file, at.range.start)?;
     let found = script
         .declarations
         .iter()

@@ -243,12 +243,9 @@ impl QueryContext {
             && let Some(hover) = folio_ide::completion_hover(&self.project.view, &item)
         {
             result["detail"] = json!(hover.declaration);
-            let origin = hover
-                .owner_script
-                .as_deref()
-                .and_then(|owner| requests::symbol_origin(self.project.resolved.metadata(), owner));
+            let (origin, language) = self.hover_context(&hover);
             result["documentation"] = json!({"kind":if self.markdown{"markdown"}else{"plaintext"},
-                "value":presentation::hover_text(&hover,origin.as_deref(),&self.settings,self.markdown,&[],self.project.resolved.context().dialect)});
+                "value":presentation::hover_text(&hover,origin.as_deref(),&self.settings,self.markdown,&[],language)});
         } else if self.settings.hover.documentation
             && let Some(documentation) = &item.documentation
         {
@@ -262,57 +259,66 @@ impl QueryContext {
             return json!([]);
         }
         let view = &self.project.view;
-        let Some(script) = view.analysis().hir(file) else {
-            return json!([]);
-        };
-        // Member facts already carry their name spans and dispatch kind.
-        // Resolving each span back into a symbol would index every expression.
-        let root = script.name.iter().map(|name| (name.span, true, true));
-        let members = script
-            .members
-            .iter()
-            .filter(|member| {
-                matches!(
-                    member.symbol,
-                    Symbol::Member { .. } | Symbol::StateMember { .. }
-                )
-            })
-            .map(|member| {
-                (
-                    member.span,
-                    false,
-                    matches!(
-                        member.kind,
-                        folio_hir::MemberKind::Function { global: false, .. }
-                    ),
-                )
-            });
         let mut lenses = Vec::new();
-        for (span, is_script, hierarchy_target) in root.chain(members) {
-            if view.is_cancelled() {
-                return json!([]);
-            }
-            let Some(range) = positions.range(span.range, self.encoding) else {
-                continue;
-            };
-            for (enabled, kind) in [
-                (self.settings.lenses.kinds.references, "references"),
-                (
-                    self.settings.lenses.kinds.implementations && hierarchy_target,
-                    "implementations",
-                ),
-                (self.settings.lenses.kinds.source && is_script, "source"),
-                (
-                    self.settings.lenses.kinds.implementations
-                        && is_script
-                        && script.parent.is_some(),
-                    "parent",
-                ),
-            ] {
-                if enabled {
-                    lenses.push(json!({"range":range_json(range),"data":{"uri":uri,
+        for script in view.analysis().owners_in_file(file) {
+            // Member facts already carry their name spans and dispatch kind.
+            // Resolving each span back into a symbol would index every expression.
+            let runtime = script.name.as_ref().is_some_and(|name| {
+                view.analysis()
+                    .script(&name.text)
+                    .is_some_and(|root| Arc::ptr_eq(&root, &script))
+            });
+            let root = script.name.iter().map(|name| (name.span, runtime, runtime));
+            let members = script
+                .members
+                .iter()
+                .enumerate()
+                .filter(|(index, member)| {
+                    !script.module_helpers.contains(&folio_hir::MemberId(*index))
+                        && matches!(
+                            member.symbol,
+                            Symbol::Member { .. } | Symbol::StateMember { .. }
+                        )
+                })
+                .map(|(_, member)| {
+                    (
+                        member.span,
+                        false,
+                        runtime
+                            && matches!(
+                                member.kind,
+                                folio_hir::MemberKind::Function { global: false, .. }
+                            ),
+                    )
+                });
+            for (span, is_script, hierarchy_target) in
+                root.chain(members).filter(|(span, ..)| span.file == file)
+            {
+                if view.is_cancelled() {
+                    return json!([]);
+                }
+                let Some(range) = positions.range(span.range, self.encoding) else {
+                    continue;
+                };
+                for (enabled, kind) in [
+                    (self.settings.lenses.kinds.references, "references"),
+                    (
+                        self.settings.lenses.kinds.implementations && hierarchy_target,
+                        "implementations",
+                    ),
+                    (self.settings.lenses.kinds.source && is_script, "source"),
+                    (
+                        self.settings.lenses.kinds.implementations
+                            && is_script
+                            && script.parent.is_some(),
+                        "parent",
+                    ),
+                ] {
+                    if enabled {
+                        lenses.push(json!({"range":range_json(range),"data":{"uri":uri,
                         "position":{"line":range.start.line,"character":range.start.character},
                         "project":self.project_id,"generation":self.generation,"kind":kind}}));
+                    }
                 }
             }
         }
@@ -334,12 +340,12 @@ impl QueryContext {
         let mut lens = params.clone();
         let command = match data["kind"].as_str() {
             Some("parent") => {
-                let (file, _) = self
+                let (file, byte) = self
                     .at(&query)
                     .ok_or((-32602, "invalid parent lens".into()))?;
                 let parent = view
                     .analysis()
-                    .hir(file)
+                    .script_at(file, byte)
                     .and_then(|script| script.parent.clone())
                     .ok_or((-32801, "parent declaration changed".into()))?;
                 let location = self

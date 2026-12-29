@@ -33,10 +33,27 @@ pub(crate) fn collect_occurrences(
     view: &IdeSnapshot,
     file: FileId,
 ) -> Option<Vec<SymbolOccurrence>> {
+    let mut result = Vec::new();
+    if view.analysis.language(file) == Some(folio_hir::SourceLanguage::Folio) {
+        // Physical occurrences include declaration names and aliases. Walking
+        // lowered bodies here would duplicate inlined helpers in every caller.
+        for item in view.analysis.folio_occurrences(file) {
+            if view.is_cancelled() {
+                return None;
+            }
+            result.push(SymbolOccurrence {
+                symbol: item.symbol.clone(),
+                span: item.span,
+                definition: item.definition,
+            });
+        }
+        result.sort_by_key(|item| (item.span.range.start, item.span.range.end));
+        result.dedup_by(|a, b| a.span == b.span && same(&a.symbol, &b.symbol));
+        return Some(result);
+    }
     let Some(script) = view.analysis.hir(file) else {
         return Some(Vec::new());
     };
-    let mut result = Vec::new();
     if let Some(name) = &script.name {
         result.push(SymbolOccurrence {
             symbol: Symbol::Script(name.text.clone()),
@@ -73,7 +90,7 @@ pub(crate) fn collect_occurrences(
             continue;
         }
         let index = members.get_or_insert_with(|| crate::symbols::MemberIndex::new(&script));
-        let Some((member, arguments)) = index.call(body, fact) else {
+        let Some((member, arguments)) = index.call(&view.analysis, body, fact) else {
             continue;
         };
         for argument in arguments {

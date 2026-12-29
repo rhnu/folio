@@ -27,6 +27,28 @@ fn capture(live: &SessionDocuments, path: PathBuf, encoding: PositionEncoding) -
 }
 
 #[test]
+fn formatting_a_folio_buffer_never_rewrites_it_with_papyrus_syntax() {
+    let uri = "file:///src/Example.folio";
+    let mut live = SessionDocuments::default();
+    let path = live
+        .open(uri, 1, Arc::from("script Example;"), |_| {
+            Some("src/Example.folio".into())
+        })
+        .unwrap();
+    assert!(
+        Formatting::capture(
+            &live,
+            uri,
+            path,
+            Some(PapyrusDialect::Skyrim),
+            PositionEncoding::Utf16,
+            None
+        )
+        .is_none()
+    );
+}
+
+#[test]
 fn live_formatting_uses_the_negotiated_range_even_before_project_readiness() {
     let (live, path) = live_source(SOURCE);
     assert!(

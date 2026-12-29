@@ -19,7 +19,10 @@ fn outline_search_preserves_containers_and_excludes_body_locals() {
     let text = "ScriptName Sample\nInt Function GetValue(Int amount = 1) Global Native\nState On\n Event OnInit()\n  Int localValue = 0\n EndEvent\nEndState\nInt Property Value\n Int Function Get()\n  Return 2\n EndFunction\nEndProperty\n";
     let view = project(&[("Sample", text)]);
     let file = file(&view, "Sample");
-    let outline = crate::syntax_outline(text, folio_papyrus::PapyrusDialect::Skyrim);
+    let outline = crate::syntax_outline(
+        text,
+        folio_profiles::SourceLanguage::Papyrus(folio_papyrus::PapyrusDialect::Skyrim),
+    );
     let members = &outline[0].children;
     assert_eq!(members[0].kind, 12);
     assert!(members[0].detail.contains("GetValue(Int amount = 1)"));

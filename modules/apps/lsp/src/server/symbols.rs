@@ -2,11 +2,12 @@
 use std::sync::{OnceLock, atomic::AtomicBool};
 
 use folio_ide::{DocumentSymbol, IdeSnapshot, Outline, PositionIndex, Range};
+use folio_profiles::SourceLanguage;
 use folio_project_resolve::io::{RootSources, load_root_sources};
 
 use super::{
-    Arc, BTreeMap, BTreeSet, FileId, FolioHome, Mutex, Ordering, Output, PapyrusDialect, Path,
-    PathBuf, PositionEncoding, Server, Value, json, requests, scheduling, send,
+    Arc, BTreeMap, BTreeSet, FileId, FolioHome, Mutex, Ordering, Output, Path, PathBuf,
+    PositionEncoding, Server, Value, json, requests, scheduling, send,
 };
 use crate::protocol::range_json;
 
@@ -29,7 +30,8 @@ impl Cache {
         for (slot, source) in candidates {
             if let Some(entry) = slot.lock().expect("file outline").as_mut()
                 && entry.text == source.text
-                && entry.dialect == project.context().dialect
+                && entry.language
+                    == SourceLanguage::for_path(&source.canonical_path, project.context().dialect)
             {
                 entry.persist(home);
             }
@@ -56,7 +58,7 @@ pub(super) struct Transport {
 
 struct Entry {
     text: Arc<str>,
-    dialect: PapyrusDialect,
+    language: SourceLanguage,
     outline: Arc<Outline>,
     ranges: OnceLock<BTreeMap<usize, Range>>,
     persisted: bool,
@@ -67,7 +69,7 @@ impl Entry {
         if !self.persisted
             && let Ok(bytes) = serde_json::to_vec(&self.outline.symbols)
         {
-            home.write_editor_cache(&key(&self.text, self.dialect), &bytes);
+            home.write_editor_cache(&key(&self.text, self.language), &bytes);
             self.persisted = true;
         }
     }
@@ -76,16 +78,23 @@ impl Entry {
 struct Source {
     path: PathBuf,
     text: Arc<str>,
-    dialect: PapyrusDialect,
+    language: SourceLanguage,
     disk: bool,
     ready: Option<(IdeSnapshot, FileId)>,
 }
 
 impl Source {
-    fn ready(project: &Server, path: &Path, text: &str) -> Option<(IdeSnapshot, FileId)> {
+    fn ready(
+        project: &Server,
+        path: &Path,
+        text: &str,
+        language: SourceLanguage,
+    ) -> Option<(IdeSnapshot, FileId)> {
         let project = project.project.as_ref()?;
         let file = *project.documents.paths.get(path)?;
-        (project.view.analysis().text(file)? == text).then(|| (project.view.clone(), file))
+        let analysis = project.view.analysis();
+        (analysis.language(file)? == language && analysis.text(file)? == text)
+            .then(|| (project.view.clone(), file))
     }
 
     fn positions(&self) -> PositionIndex<'_> {
@@ -97,7 +106,7 @@ impl Source {
 
     fn load(&self, home: &FolioHome, read_cache: bool) -> Entry {
         let cached = read_cache
-            .then(|| home.read_editor_cache(&key(&self.text, self.dialect)))
+            .then(|| home.read_editor_cache(&key(&self.text, self.language)))
             .flatten()
             .and_then(|bytes| decode(&bytes, &self.text));
         let persisted = cached.is_some();
@@ -111,13 +120,13 @@ impl Source {
             .unwrap_or_else(|| {
                 Arc::new(Outline::new(folio_ide::syntax_outline(
                     &self.text,
-                    self.dialect,
+                    self.language,
                 )))
             });
         tracing::debug!(?self.path,persisted,"prepared editor outline");
         Entry {
             text: Arc::clone(&self.text),
-            dialect: self.dialect,
+            language: self.language,
             outline,
             ranges: OnceLock::new(),
             persisted,
@@ -135,7 +144,7 @@ impl Source {
         );
         let mut slot = slot.lock().expect("file outline");
         if slot.as_ref().is_none_or(|entry| {
-            entry.dialect != self.dialect
+            entry.language != self.language
                 || (!Arc::ptr_eq(&entry.text, &self.text) && entry.text != self.text)
         }) {
             // Probe disk on first access or for known disk text, never on every edit.
@@ -152,11 +161,14 @@ impl Source {
     }
 }
 
-fn key(text: &str, dialect: PapyrusDialect) -> String {
+fn key(text: &str, language: SourceLanguage) -> String {
     let mut hash = blake3::Hasher::new();
     hash.update(b"folio-outline-v1");
     hash.update(env!("CARGO_PKG_VERSION").as_bytes());
-    hash.update(dialect.as_str().as_bytes());
+    hash.update(match language {
+        SourceLanguage::Papyrus(dialect) => dialect.as_str().as_bytes(),
+        SourceLanguage::Folio => b"folio",
+    });
     hash.update(text.as_bytes());
     hash.finalize().to_hex().to_string()
 }
@@ -306,11 +318,11 @@ impl Index {
         id: &Value,
         path: &Path,
         text: Arc<str>,
-        dialect: PapyrusDialect,
+        language: SourceLanguage,
         server: &Server,
         transport: Transport,
     ) {
-        let ready = Source::ready(server, path, &text);
+        let ready = Source::ready(server, path, &text, language);
         let disk = server
             .project
             .as_ref()
@@ -318,7 +330,7 @@ impl Index {
         let source = Source {
             path: path.to_owned(),
             text,
-            dialect,
+            language,
             disk,
             ready,
         };
@@ -481,7 +493,7 @@ impl ProjectSources {
                     Some(Source {
                         path: path.clone(),
                         text: analysis.shared_text(file)?,
-                        dialect: analysis.dialect(file)?,
+                        language: analysis.language(file)?,
                         disk: !self.buffers.contains_key(path),
                         ready: Some((project.view.clone(), file)),
                     })
@@ -503,16 +515,16 @@ impl ProjectSources {
                     path: src.canonical_path.clone(),
                     disk: Arc::ptr_eq(&text, &src.text) || text == src.text,
                     text,
-                    dialect: root.dialect,
+                    language: SourceLanguage::for_path(&src.canonical_path, root.dialect),
                     ready: None,
                 }
             })
             .collect::<Vec<_>>();
         // Include new, unsaved root sources even while the project is still analyzing.
         sources.extend(buffers.into_iter().map(|(path, text)| Source {
+            language: SourceLanguage::for_path(&path, root.dialect),
             path,
             text,
-            dialect: root.dialect,
             disk: false,
             ready: None,
         }));

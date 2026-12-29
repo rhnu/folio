@@ -327,11 +327,11 @@ impl Workspace {
         if method == "textDocument/documentSymbol"
             && let Some(path) = path.as_ref()
             && let Some(manifest) = project.manifest_path.as_ref()
-            && let Some(dialect) = self.discovery.source(manifest, path)
+            && let Some(language) = self.discovery.source(manifest, path)
             && let Some((_, text)) = self.documents.lock()?.files.buffer(path)
         {
             self.index
-                .document(id, path, text, dialect, project, self.transport());
+                .document(id, path, text, language, project, self.transport());
             return Ok(());
         }
         self.projects

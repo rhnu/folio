@@ -6,7 +6,7 @@ use folio_hir::{
     Argument, Body, Dispatch, ExpressionFact, ExpressionKind, MemberFact, MemberKind,
     ParameterDefault, ParameterFact, Script, Symbol, SymbolKey, Type,
 };
-use folio_papyrus::{FunctionAst, PapyrusDialect, SyntaxKind, SyntaxNode, declaration_header};
+use folio_papyrus::{FunctionAst, SyntaxKind, SyntaxNode, declaration_header};
 use folio_source::{FileId, SourceSpan, TextRange};
 
 use crate::{IdeSnapshot, display_type, navigation::name as symbol_name};
@@ -77,6 +77,7 @@ impl<'a> MemberIndex<'a> {
     /// Only checked calls have a target and a usable parameter map.
     pub(crate) fn call<'b>(
         &self,
+        view: &'a folio_analysis::AnalysisView,
         body: &Body,
         expression: &'b ExpressionFact,
     ) -> Option<(Cow<'a, MemberFact>, &'b [Argument])> {
@@ -102,10 +103,35 @@ impl<'a> MemberIndex<'a> {
             Cow::Owned(crate::presentation::intrinsic_call_member(
                 callee, receiver,
             )?)
+        } else if let Some(at) = binding.definition
+            && let Some(member) = view.definition_id(at).and_then(|id| view.member(id))
+            && (crate::navigation::same(&member.symbol, &binding.symbol)
+                || (view.language(at.file) == Some(folio_profiles::SourceLanguage::Folio)
+                    && matches!(member.kind, MemberKind::Function { .. })))
+        {
+            Cow::Borrowed(member)
         } else {
             Cow::Borrowed(self.get(&binding.symbol)?)
         };
         Some((member, arguments))
+    }
+}
+
+/// Parameter facts from API declarations may use a caller's span. Only look
+/// through to the spelling for a member with an actual Folio source definition.
+pub(crate) fn parameter_name<'a>(
+    view: &'a folio_analysis::AnalysisView,
+    member: &MemberFact,
+    parameter: &'a ParameterFact,
+) -> &'a str {
+    if view.language(member.span.file) == Some(folio_profiles::SourceLanguage::Folio)
+        && view.definition_id(member.span).is_some()
+        && let Some(name) = crate::folio::spelling(view, parameter.span)
+        && folio_dialect::is_identifier(name)
+    {
+        name
+    } else {
+        &parameter.name
     }
 }
 
@@ -244,7 +270,7 @@ pub(crate) fn script_reference_token(
     ))
 }
 
-/// Navigates only to selected PSC source spans; external declaration carriers have no `FileId`.
+/// Navigates only to physical source spans; external declaration carriers have no `FileId`.
 pub fn source_declaration(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<SourceSpan> {
     crate::symbol_at(view, file, byte)?.definition
 }
@@ -298,6 +324,9 @@ fn classify(index: &MemberIndex<'_>, symbol: &Symbol) -> (SemanticTokenKind, boo
 
 /// Classifies identifiers using typed bindings, plus parser roles for type names.
 pub fn semantic_tokens(view: &IdeSnapshot, file: FileId) -> Vec<SemanticToken> {
+    if let Some(parse) = view.analysis.folio_parse(file) {
+        return crate::folio::semantic_tokens(view, file, &parse);
+    }
     let Some(script) = view.analysis.hir(file) else {
         return Vec::new();
     };
@@ -444,8 +473,13 @@ fn node_symbol(node: &SyntaxNode) -> Option<DocumentSymbol> {
 }
 
 /// Returns an outline for an open buffer while the project is still loading.
-pub fn syntax_outline(text: &str, dialect: PapyrusDialect) -> Vec<DocumentSymbol> {
-    outline(&folio_papyrus::parse(text, dialect).syntax())
+pub fn syntax_outline(text: &str, language: folio_profiles::SourceLanguage) -> Vec<DocumentSymbol> {
+    match language {
+        folio_profiles::SourceLanguage::Papyrus(dialect) => {
+            outline(&folio_papyrus::parse(text, dialect).syntax())
+        },
+        folio_profiles::SourceLanguage::Folio => crate::folio::outline(&folio_dialect::parse(text)),
+    }
 }
 
 /// A ready project uses the same syntax-only outline, backed by its existing parse.
@@ -480,16 +514,17 @@ pub struct SignatureInfo {
 
 /// Uses the innermost typed call and its declaration-order argument map.
 pub fn signature_help(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<SignatureInfo> {
-    let script = view.analysis.hir(file)?;
+    let script = view.analysis.script_at(file, byte)?;
     let (body, call) = script
         .expressions()
         .filter(|(_, fact)| {
-            fact.span.range.start <= byte
+            fact.span.file == file
+                && fact.span.range.start <= byte
                 && byte <= fact.span.range.end
                 && matches!(fact.kind, ExpressionKind::Call { .. })
         })
         .min_by_key(|(_, fact)| fact.span.range.end - fact.span.range.start)?;
-    let (member, arguments) = MemberIndex::new(&script).call(body, call)?;
+    let (member, arguments) = MemberIndex::new(&script).call(&view.analysis, body, call)?;
     let active_parameter = if let Some(current) = arguments
         .iter()
         .find(|arg| body[arg.value].span.range.end >= byte)
@@ -522,7 +557,14 @@ pub fn signature_help(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<S
         documentation,
         symbol: Some(member.symbol.clone()),
         label,
-        parameters: member.parameters.iter().map(parameter_label).collect(),
+        parameters: member
+            .parameters
+            .iter()
+            .map(|parameter| {
+                crate::folio::parameter_label(&view.analysis, &member, parameter)
+                    .unwrap_or_else(|| parameter_label(parameter))
+            })
+            .collect(),
         active_parameter,
     })
 }

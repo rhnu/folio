@@ -33,7 +33,10 @@ fn virtual_uris_are_names_not_paths() {
 
 #[test]
 fn code_fences_cannot_be_terminated_by_string_defaults() {
-    let rendered = code("Function Run(String s = \"~~~p\")", PapyrusDialect::Skyrim);
+    let rendered = code(
+        "Function Run(String s = \"~~~p\")",
+        SourceLanguage::Papyrus(PapyrusDialect::Skyrim),
+    );
     assert!(rendered.starts_with("~~~~papyrus\n"));
     assert!(rendered.ends_with("\n~~~~"));
 }

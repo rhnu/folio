@@ -7,12 +7,11 @@ use std::{
 
 use folio_format_declarations::MemberData;
 use folio_hir::{MemberKind, MemberNamespace, Symbol, SymbolKey};
-use folio_source::FileId;
 
 use super::IdeSnapshot;
 
 pub(crate) struct HierarchyIndex {
-    sources: HashMap<String, FileId>,
+    sources: BTreeSet<String>,
     parents: HashMap<String, String>,
     children: HashMap<String, Vec<Symbol>>,
     implementations: Mutex<HashMap<SymbolKey, Arc<Vec<Symbol>>>>,
@@ -21,18 +20,23 @@ pub(crate) struct HierarchyIndex {
 impl HierarchyIndex {
     pub(crate) fn build(view: &IdeSnapshot) -> Option<Self> {
         let mut scripts = HashMap::<String, (String, Option<String>)>::new();
-        let mut sources = HashMap::new();
+        let mut sources = BTreeSet::new();
         for file in view.analysis.file_ids() {
             if view.is_cancelled() {
                 return None;
             }
-            let Some(script) = view.analysis.hir(file) else {
-                continue;
-            };
-            if let Some(name) = &script.name {
-                sources
-                    .entry(name.text.to_ascii_lowercase())
-                    .or_insert(file);
+            for script in view.analysis.owners_in_file(file) {
+                let Some(name) = script.name.as_ref().filter(|name| name.span.file == file) else {
+                    continue;
+                };
+                if !view
+                    .analysis
+                    .script(&name.text)
+                    .is_some_and(|root| Arc::ptr_eq(&root, &script))
+                {
+                    continue;
+                }
+                sources.insert(name.text.to_ascii_lowercase());
                 scripts.entry(name.text.to_ascii_lowercase()).or_insert((
                     name.text.clone(),
                     script.parent.as_ref().map(|item| item.text.clone()),
@@ -141,7 +145,7 @@ impl HierarchyIndex {
             if view.is_cancelled() {
                 return None;
             }
-            if self.sources.contains_key(&key) {
+            if self.sources.contains(&key) {
                 continue;
             }
             let script = view.analysis.external_script(&key)?;
@@ -187,10 +191,7 @@ impl HierarchyIndex {
             if view.is_cancelled() {
                 return None;
             }
-            if let Some(file) = self.sources.get(child) {
-                let Some(script) = view.analysis.hir(*file) else {
-                    continue;
-                };
+            if let Some(script) = view.analysis.script(child) {
                 candidates.extend(
                     script
                         .members
@@ -298,7 +299,9 @@ impl HierarchyIndex {
 fn callable_kind(view: &IdeSnapshot, symbol: &Symbol) -> Option<(bool, bool)> {
     // Definition lookup narrows a source member query to its owning file.
     for definition in view.definitions(symbol)? {
-        let script = view.analysis.hir(definition.file)?;
+        let script = view
+            .analysis
+            .script_at(definition.file, definition.range.start)?;
         if let Some(member) = script
             .members
             .iter()

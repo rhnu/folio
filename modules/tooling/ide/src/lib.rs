@@ -11,6 +11,7 @@ use folio_source::{FileId, LineIndex, SourceSpan, TextRange};
 
 mod assist;
 mod external;
+mod folio;
 mod language_help;
 mod navigation;
 mod snapshot;
@@ -342,6 +343,9 @@ pub struct Hover {
 pub fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover> {
     if !view.analysis.text(file)?.is_char_boundary(byte) {
         return None;
+    }
+    if view.analysis.language(file) == Some(folio_hir::SourceLanguage::Folio) {
+        return folio::hover(view, file, byte);
     }
     let parse = view.analysis.parse(file)?;
     let syntax = parse.syntax();

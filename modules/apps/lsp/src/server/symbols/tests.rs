@@ -1,17 +1,41 @@
+use folio_papyrus::PapyrusDialect;
+
 use super::*;
 
 #[test]
 fn cached_names_must_still_select_valid_text() {
     let text = "ScriptName Example\nFunction Run() Native\n";
-    let items = folio_ide::syntax_outline(text, PapyrusDialect::Skyrim);
+    let items = folio_ide::syntax_outline(text, SourceLanguage::Papyrus(PapyrusDialect::Skyrim));
     assert_eq!(items[0].name, "Example");
     let bytes = serde_json::to_vec(&items).unwrap();
     assert_eq!(decode(&bytes, text), Some(items));
     assert!(decode(&bytes, "ScriptName Different").is_none());
     assert!(decode(&bytes[..bytes.len() / 2], text).is_none());
     assert_ne!(
-        key(text, PapyrusDialect::Skyrim),
-        key(&text.replace("Run", "Write"), PapyrusDialect::Skyrim)
+        key(text, SourceLanguage::Papyrus(PapyrusDialect::Skyrim)),
+        key(
+            &text.replace("Run", "Write"),
+            SourceLanguage::Papyrus(PapyrusDialect::Skyrim)
+        )
+    );
+}
+
+#[test]
+fn same_source_text_in_other_languages_cannot_reuse_a_cached_outline() {
+    let text = "script A {} impl A { fn f() {} } module Helpers {}";
+    let language = SourceLanguage::Folio;
+    let items = folio_ide::syntax_outline(text, language);
+    assert_eq!(
+        items.iter().map(|i| &*i.name).collect::<Vec<_>>(),
+        ["A", "A", "Helpers"]
+    );
+    assert_ne!(
+        key(text, language),
+        key(text, SourceLanguage::Papyrus(PapyrusDialect::Skyrim))
+    );
+    assert_eq!(
+        decode(&serde_json::to_vec(&items).unwrap(), text),
+        Some(items)
     );
 }
 

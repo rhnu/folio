@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use folio_papyrus::PapyrusDialect;
+use folio_profiles::SourceLanguage;
 use folio_project_model::{DependencyKind, Manifest};
 use folio_project_resolve::io::{MANIFEST_FILE, editor_manifest};
 use serde_json::Value;
@@ -175,11 +175,11 @@ impl Discovery {
             .then_some(manifest)
     }
 
-    pub fn source(&self, manifest: &Path, path: &Path) -> Option<PapyrusDialect> {
+    pub fn source(&self, manifest: &Path, path: &Path) -> Option<SourceLanguage> {
         let layout = self.manifests.get(manifest)?.as_ref()?;
         layout
             .contains(path)
-            .then_some(layout.manifest.compilation.dialect)
+            .then(|| SourceLanguage::for_path(path, layout.manifest.compilation.dialect))
     }
 
     /// Every containing root needs the buffer, including unsaved files absent from
@@ -203,6 +203,12 @@ impl Discovery {
     }
 
     fn dependency(&self, manifest: &Path, path: &Path) -> bool {
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("psc"))
+        {
+            return false;
+        }
         self.manifests
             .get(manifest)
             .and_then(Option::as_ref)

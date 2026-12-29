@@ -30,6 +30,8 @@ impl Formatting {
         ready: Option<&EditorProject>,
     ) -> Option<Self> {
         let dialect = dialect?;
+        // Formatting can run before project analysis. A Folio file must never
+        // enter the Papyrus formatter, even when both languages share a root.
         if !path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("psc"))

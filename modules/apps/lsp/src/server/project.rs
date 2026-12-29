@@ -249,6 +249,22 @@ impl Server {
 
     pub(super) fn inputs_changed(&mut self, paths: &BTreeSet<PathBuf>) -> Result<(), LspError> {
         for path in paths {
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("folio"))
+                && self.project.as_ref().is_some_and(|project| {
+                    !project
+                        .resolved
+                        .loaded()
+                        .root
+                        .manifest
+                        .extensions
+                        .iter()
+                        .any(|ext| ext.eq_ignore_ascii_case("folio"))
+                })
+            {
+                continue;
+            }
             if self
                 .watchers_plan
                 .as_ref()
@@ -399,7 +415,9 @@ fn relevant_path(path: &Path, plan: &folio_project_resolve::io::WatchPlan) -> bo
         return true;
     }
     let source = path.extension().is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("psc") || extension.eq_ignore_ascii_case("pex")
+        extension.eq_ignore_ascii_case("psc")
+            || extension.eq_ignore_ascii_case("folio")
+            || extension.eq_ignore_ascii_case("pex")
     });
     plan.directories.iter().any(|directory| {
         directory.starts_with(path)

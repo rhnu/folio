@@ -34,6 +34,10 @@ fn capabilities_negotiate_independently_and_watches_require_both_flags() {
         client.presentation.markdown && client.refresh.semantic_tokens && client.refresh.code_lens
     );
     assert!(!client.refresh.inlay_hint && !client.dynamic_watches);
+    assert!(!client.related_information);
+    params["capabilities"]["textDocument"]["publishDiagnostics"]["relatedInformation"] =
+        json!(true);
+    assert!(Client::read(&params).related_information);
     params["capabilities"]["workspace"]["didChangeWatchedFiles"]["relativePatternSupport"] =
         json!(true);
     assert!(Client::read(&params).dynamic_watches);

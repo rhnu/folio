@@ -1,0 +1,269 @@
+use std::collections::BTreeMap;
+
+use folio_analysis::{AnalysisHost, InputEdit, SourceLanguage};
+use folio_source::{FileId, Revision};
+
+use crate::{
+    IdeSnapshot, completion, definition, document_symbols, hover, prepare_rename, references,
+    rename, semantic_tokens, signature_help, syntax_outline,
+};
+
+fn sources(roots: &[&str]) -> IdeSnapshot {
+    project(roots.iter().map(|source| (*source, SourceLanguage::Folio)))
+}
+
+fn project<'a>(sources: impl IntoIterator<Item = (&'a str, SourceLanguage)>) -> IdeSnapshot {
+    let mut host = AnalysisHost::new();
+    host.apply_batch(
+        sources
+            .into_iter()
+            .enumerate()
+            .map(|(i, (text, language))| InputEdit::Upsert {
+                file: FileId(u32::try_from(i).unwrap()),
+                revision: Revision(1),
+                text: text.into(),
+                language,
+            }),
+    )
+    .unwrap();
+    IdeSnapshot::new(host.view(), false)
+}
+
+#[test]
+fn physical_outline_tracks_impl_module_state_and_accessor_scopes() {
+    let source = "script A { property Total: Int { private set; } }\nimpl A { state Busy { event OnInit() {} } }\nmodule Math { pub fn Next(x: Int): Int => x + 1; }";
+    let outline = syntax_outline(source, SourceLanguage::Folio);
+    assert_eq!(outline.len(), 3);
+    assert_eq!(outline[0].children[0].children[0].name, "set");
+    assert_eq!(outline[1].children[0].children[0].name, "OnInit");
+    assert_eq!(outline[2].children[0].name, "Next");
+    let view = sources(&[source]);
+    assert_eq!(document_symbols(&view, FileId(0)), outline);
+}
+
+#[test]
+fn different_owners_in_an_impl_file_navigate_to_their_own_primary_declaration() {
+    let main = "script A { var count: Int = 2; } script B { var count: Int = 3; }";
+    let parts = "impl A { fn Read(): Int => count; } impl B { fn Read(): Int => count; }";
+    let view = sources(&[main, parts]);
+    let file = FileId(1);
+    let at = parts.rfind("count").unwrap();
+    let def = definition(&view, file, at).unwrap();
+    assert_eq!(def.file, FileId(0));
+    assert_eq!(def.range.start, main.rfind("count").unwrap());
+    let spans = references(&view, file, at, true);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0], def);
+    assert_eq!(spans[1].range.start, at);
+    assert_eq!(
+        hover(&view, file, at).unwrap().owner_script.as_deref(),
+        Some("B")
+    );
+    assert_eq!(
+        prepare_rename(&view, file, at).unwrap().placeholder,
+        "count"
+    );
+    let edits = rename(&view, file, at, "remaining").unwrap();
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0].span, def);
+    assert_eq!(edits[1].span.range.start, at);
+    let tokens = semantic_tokens(&view, file);
+    assert!(tokens.iter().any(|t| t.range.start == at));
+    assert!(
+        tokens
+            .iter()
+            .all(|t| parts.get(t.range.start..t.range.end).is_some())
+    );
+}
+
+#[test]
+fn a_changed_definition_location_invalidates_uses_in_other_parts() {
+    let primary = "script Counter { property Value: Int = 0; }";
+    let part = "impl Counter; fn Read(): Int => Value;";
+    let view = sources(&[primary, part]);
+    let at = part.find("Value").unwrap();
+    let before = crate::source_declaration(&view, FileId(1), at).unwrap();
+    let replacement = format!("// moved\n{primary}");
+    let next = view
+        .preview(BTreeMap::from([(FileId(0), replacement.clone().into())]))
+        .unwrap();
+    let after = crate::source_declaration(&next, FileId(1), at).unwrap();
+    assert_eq!(before.range.start, primary.find("Value").unwrap());
+    assert_eq!(after.range.start, replacement.find("Value").unwrap());
+}
+
+#[test]
+fn aliases_navigate_to_the_module_and_keep_their_local_spelling() {
+    let module = "module Math; pub fn Twice(value: Int): Int => value * 2;";
+    let source = "script A { import Math.Twice as Double; fn Read(): Int => Double(4); }";
+    let view = sources(&[module, source]);
+    let at = source.rfind("Double").unwrap();
+    let def = crate::source_declaration(&view, FileId(1), at).unwrap();
+    assert_eq!(def.file, FileId(0));
+    assert_eq!(def.range.start, module.find("Twice").unwrap());
+    let label = hover(&view, FileId(1), at).unwrap().declaration;
+    assert!(label.contains("Twice(value: Int)"));
+    let signature = signature_help(&view, FileId(1), source.find('4').unwrap()).unwrap();
+    assert_eq!(signature.parameters, ["value: Int"]);
+    assert!(signature.label.contains("Twice("));
+    let candidates = completion(view.analysis(), FileId(1), at + 2, &|| false).unwrap();
+    assert!(candidates.iter().any(|c| c.label == "Double"));
+}
+
+#[test]
+fn completion_filters_private_members_and_respects_case() {
+    let primary = "script Meter { fn Secret(): Int => 1; pub fn Show(): Int => 2; }";
+    let caller = "script User; fn Read(target: Meter): Int => target.Show();";
+    let view = sources(&[primary, caller]);
+    let at = caller.find("Show").unwrap();
+    let names = completion(view.analysis(), FileId(1), at, &|| false).unwrap();
+    assert!(names.iter().any(|c| c.label == "Show"));
+    assert!(names.iter().all(|c| c.label != "Secret"));
+    let other = caller.replace("Show", "show");
+    let edited = view
+        .preview(BTreeMap::from([(FileId(1), other.into())]))
+        .unwrap();
+    let wrong_case = completion(edited.analysis(), FileId(1), at + 2, &|| false).unwrap();
+    assert!(wrong_case.iter().all(|c| c.label != "Show"));
+}
+
+#[test]
+fn papyrus_can_only_complete_the_exported_surface_and_navigates_to_the_impl() {
+    let root = "script Meter { pub global fn Secret(): Int => 9; }";
+    let part = "impl Meter; export global fn Echo(value: Int): Int => value;";
+    let user = "ScriptName Client\nInt Function Read()\n Return Meter.Echo(7)\nEndFunction\n";
+    let view = project([
+        (root, SourceLanguage::Folio),
+        (part, SourceLanguage::Folio),
+        (
+            user,
+            SourceLanguage::Papyrus(folio_papyrus::PapyrusDialect::Skyrim),
+        ),
+    ]);
+    let file = FileId(2);
+    let at = user.find("Echo").unwrap();
+    let names = completion(view.analysis(), file, at, &|| false).unwrap();
+    assert!(names.iter().any(|c| c.label == "Echo"));
+    assert!(names.iter().all(|c| c.label != "Secret"));
+    let location = crate::source_declaration(&view, file, at).unwrap();
+    assert_eq!(location.file, FileId(1));
+    assert_eq!(location.range.start, part.find("Echo").unwrap());
+    let declaration = hover(&view, file, at).unwrap().declaration;
+    assert!(declaration.contains("fn Echo(value: Int)"));
+    let edits = rename(&view, file, at, "Repeat").unwrap();
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0].span, location);
+    assert_eq!(edits[1].span.range.start, at);
+}
+
+#[test]
+fn rename_keeps_distinct_case_and_preserves_an_import_alias() {
+    let root = "module Tools { pub fn Add(x: Int): Int => x + 1; pub fn add(x: Int): Int => x; }";
+    let user = "script Meter; import Tools.Add as Next; fn Read(): Int => Next(Tools.add(2));";
+    let view = sources(&[root, user]);
+    let edits = rename(&view, FileId(0), root.find("Add").unwrap(), "Increment").unwrap();
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0].span.range.start, root.find("Add").unwrap());
+    assert_eq!(edits[1].span.range.start, user.find("Add").unwrap());
+    assert_eq!(edits[1].span.file, FileId(1));
+}
+
+#[test]
+fn array_operations_keep_their_receiver_type_for_hover() {
+    let source = "script User; fn Search(arr: Int[]): Int => arr.Find(arr.Length);";
+    let view = sources(&[source]);
+    let find = hover(&view, FileId(0), source.find("Find").unwrap()).unwrap();
+    let length = hover(&view, FileId(0), source.find("Length").unwrap()).unwrap();
+    assert!(find.declaration.contains("Int akElement"));
+    assert!(length.declaration.contains("Length"));
+}
+
+#[test]
+fn module_calls_into_the_sdk_show_the_original_external_parameters() {
+    let source = "module Tools; pub fn Read(): Int => Api.Echo(7);";
+    let mut host = AnalysisHost::new();
+    let bundle = folio_format_declarations::decode(br#"{
+        "format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"test"},
+        "scripts":[{"name":"Api","members":[
+            {"name":"Echo","kind":"function","global":true,"return_type":"Int","parameters":[{"name":"value","ty":"Int"}]}
+        ]}]
+    }"#).unwrap();
+    host.set_external_declarations(vec![bundle]);
+    let file = FileId(0);
+    host.apply_batch([InputEdit::Upsert {
+        file,
+        revision: Revision(1),
+        text: source.into(),
+        language: SourceLanguage::Folio,
+    }])
+    .unwrap();
+    let view = IdeSnapshot::new(host.view(), false);
+    let signature = signature_help(&view, file, source.find('7').unwrap()).unwrap();
+    assert!(signature.label.contains("Echo"));
+    assert_eq!(signature.parameters, ["Int value"]);
+    let hints = crate::inlay_hints(
+        view.analysis(),
+        file,
+        folio_source::TextRange {
+            start: 0,
+            end: source.len(),
+        },
+    );
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0].label, "value:");
+}
+
+#[test]
+fn folio_labels_refer_to_parameters_of_papyrus_source_declarations() {
+    let api = "ScriptName Api\nInt Function Echo(Int value) Global\n Return value\nEndFunction\n";
+    let user = "script User; fn Read(): Int => Api.Echo(value = 3);";
+    let view = project([
+        (
+            api,
+            SourceLanguage::Papyrus(folio_papyrus::PapyrusDialect::Skyrim),
+        ),
+        (user, SourceLanguage::Folio),
+    ]);
+    let file = FileId(1);
+    let at = user.find("value").unwrap();
+    let definition = crate::source_declaration(&view, file, at).unwrap();
+    assert_eq!(definition.file, FileId(0));
+    assert_eq!(definition.range.start, api.find("value").unwrap());
+    assert_eq!(references(&view, file, at, true).len(), 3);
+    let edits = rename(&view, file, at, "count").unwrap();
+    assert_eq!(edits.len(), 3);
+    assert_eq!(edits[2].span.range.start, at);
+}
+
+#[test]
+fn nullable_types_and_none_are_displayed_in_folio_spelling() {
+    let source = "script User; fn Choose(target: User? = none): User? => target;";
+    let view = sources(&[source]);
+    let at = source.rfind("target").unwrap();
+    let declaration = hover(&view, FileId(0), at).unwrap();
+    assert_eq!(declaration.declaration, "target: User? = none");
+    let names = completion(view.analysis(), FileId(0), at + 1, &|| false).unwrap();
+    assert!(
+        names
+            .iter()
+            .any(|n| n.label == "target" && n.detail == "User?")
+    );
+}
+
+#[test]
+fn parameters_distinguished_by_case_keep_their_source_labels_and_bindings() {
+    let source = "script User; fn Combine(x: Int, X: Int): Int => x + X; fn Read(): Int => Combine(X = 3, x = 2);";
+    let view = sources(&[source]);
+    let file = FileId(0);
+    let upper = source.rfind("X =").unwrap();
+    let lower = source.rfind("x =").unwrap();
+    let at = crate::source_declaration(&view, file, upper).unwrap();
+    assert_eq!(at.range.start, source.find("X:").unwrap());
+    assert_eq!(references(&view, file, upper, true).len(), 3);
+    let signature = signature_help(&view, file, upper).unwrap();
+    assert_eq!(signature.parameters, ["x: Int", "X: Int"]);
+    assert_eq!(signature.active_parameter, 1);
+    let edits = rename(&view, file, lower, "first").unwrap();
+    assert_eq!(edits.len(), 3);
+    assert_eq!(edits[2].span.range.start, lower);
+}
