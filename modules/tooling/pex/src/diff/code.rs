@@ -50,6 +50,7 @@ fn path(side: &Side<'_>, id: PexMemberId) -> String {
         PexMemberKind::State { state, function } => {
             let body = &object.states[state];
             let scope = side.name(body.name);
+            let scope = if scope.is_empty() { "<default>" } else { scope };
             let name = side.name(body.functions[function].name);
             format!("state[{state}].{scope}.{name}[{function}]")
         },

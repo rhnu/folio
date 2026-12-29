@@ -22,25 +22,23 @@ mod symbols;
 
 const SKYRIM: PapyrusDialect = PapyrusDialect::Skyrim;
 
-/// An optional, reusable index of whole-script declarations, in provider order.
+/// Whole-script evidence. Competing declarations cannot supply defaults or kinds.
 #[derive(Debug, Default)]
 pub struct Declarations<'a> {
-    scripts: HashMap<String, symbols::ScriptIndex<'a>>,
+    scripts: HashMap<String, Option<symbols::ScriptIndex<'a>>>,
 }
 
 impl<'a> FromIterator<&'a Script> for Declarations<'a> {
     fn from_iter<I: IntoIterator<Item = &'a Script>>(scripts: I) -> Self {
-        Self {
-            scripts: scripts
-                .into_iter()
-                .map(|script| {
-                    (
-                        script.name.to_ascii_lowercase(),
-                        symbols::ScriptIndex::new(script),
-                    )
-                })
-                .collect(),
+        let mut result = Self::default();
+        for script in scripts {
+            result
+                .scripts
+                .entry(script.name.to_ascii_lowercase())
+                .and_modify(|entry| *entry = None)
+                .or_insert_with(|| Some(symbols::ScriptIndex::new(script)));
         }
+        result
     }
 }
 
@@ -130,6 +128,11 @@ impl<'a> MemberDecompiler<'a> {
 
     fn output(&self) -> Output {
         let mut output = Output::new(self.annotate);
+        for name in &self.context.ambiguous_declarations {
+            output.warning(format!(
+                "multiple declarations of {name:?}, ignoring conflicting evidence for source recovery"
+            ));
+        }
         if self.context.file.layout.has_legacy_text() {
             output.warning(
                 "The PEX contains non-UTF-8 text. Check the decoded strings before recompiling."

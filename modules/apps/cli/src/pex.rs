@@ -202,15 +202,20 @@ pub(super) fn run(
             annotate,
             output,
         } => {
-            let catalog = context.load(&mut reports, manifest)?;
-            recover::run(
-                &mut reports,
-                &inputs.scan(),
-                &selection,
-                &catalog,
-                annotate,
-                output.as_deref(),
-            )?;
+            let inventory = inputs.scan();
+            reports.listing(&inventory, output.as_deref());
+            if let Some(catalog) = context.load(&mut reports, manifest)? {
+                recover::run(
+                    &mut reports,
+                    &inventory,
+                    &selection,
+                    &catalog,
+                    annotate,
+                    output.as_deref(),
+                )?;
+            } else {
+                reports.discover(&inventory)?;
+            }
         },
         Action::Disasm {
             inputs,

@@ -40,7 +40,7 @@ Use `--entry scripts/Quest.pex` to select an archive member, including a hash lo
 - `deps` reports parents, types and external calls. `check` adds structural and control-flow diagnostics. A reference with no catalog is unverified. A missing declaration, multiple candidates and a mismatched signature are separate outcomes.
 - [`diff`](../../modules/tooling/pex/src/diff.rs) compares explicit files even after a rename. For collections it pairs filenames ignoring ASCII case and reports duplicate candidates. Narrow an archive with `--left-entry`, `--left-index`, `--right-entry` or `--right-index`. The report separates byte identity, layout, metadata, declarations, storage and code. `--source` adds recovered text for changed bodies when possible. Differences alone are a successful result.
 
-`deps`, `check`, `decompile` and `diff` accept repeated `--resolve` arguments for PSC files, declaration bundles, PEX files, PEX directories and BSAs. `--project` or an explicit `--manifest-path` adds the [selected project declarations](../../modules/apps/cli/src/pex/catalog.rs). Competing declarations are never selected by input order.
+`deps`, `check`, `decompile` and `diff` accept repeated `--resolve` arguments for PSC files, declaration bundles, PEX files, PEX directories and BSAs. `--project` or an explicit `--manifest-path` adds the [selected project declarations](../../modules/apps/cli/src/pex/catalog.rs). When declarations compete, source recovery warns and ignores the ambiguous provider. A catalog that fails to load cannot establish a missing dependency or a unique declaration. Queries and comparisons still report the available bytecode. Source export stops before writing files if a requested catalog fails.
 
 ### Editing and recovery
 

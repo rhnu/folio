@@ -142,11 +142,13 @@ pub(super) fn dependencies(
 ) -> Result<(), CliError> {
     let catalog = context.load(reports, manifest)?;
     let candidates = catalog
-        .scripts
         .iter()
+        .flat_map(|catalog| &catalog.scripts)
         .map(|(source, script)| Candidate { source, script })
         .collect::<Vec<_>>();
-    let index = DependencyIndex::new(context.supplied(manifest).then_some(candidates.as_slice()));
+    let index = DependencyIndex::new(
+        (catalog.is_some() && context.supplied(manifest)).then_some(candidates.as_slice()),
+    );
     run(
         reports,
         scope,

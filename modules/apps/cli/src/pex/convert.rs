@@ -22,6 +22,7 @@ pub(super) fn run(
     conversion: Conversion,
     target: Option<&Path>,
 ) -> Result<(), CliError> {
+    reports.listing(inventory, target);
     reports.discover(inventory)?;
     let extension = match conversion {
         Conversion::Disassemble(Syntax::Folio) => "fpas",
@@ -36,10 +37,6 @@ pub(super) fn run(
         {
             row.failed(error);
         }
-        row.plain = target.is_none()
-            && inventory.inputs.len() == 1
-            && inventory.issues.is_empty()
-            && row.errors.is_empty();
         reports.push(&row)?;
     }
     Ok(())

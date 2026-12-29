@@ -140,6 +140,36 @@ fn declaration_hints_restore_a_matching_override_without_guessing_from_names() {
 }
 
 #[test]
+fn conflicting_parent_providers_do_not_infer_a_default_or_event_by_input_order() {
+    let mut file = empty_script();
+    file.objects[0].parent_class_name = intern(&mut file, "Base");
+    let mut method = function(&mut file, "Change", "None");
+    parameter(&mut file, &mut method, "value", "Int");
+    file.objects[0].states[0].functions.push(method);
+    let event: Script = serde_json::from_str(r#"{"name":"Base","members":[
+        {"kind":"event","name":"Change","parameters":[{"name":"value","ty":"Int","default":{"kind":"literal","value":"8"}}]}
+    ]}"#).unwrap();
+    let other: Script = serde_json::from_str(r#"{"name":"BASE","members":[]}"#).unwrap();
+    for scripts in [[&event, &other], [&other, &event]] {
+        let declarations = scripts.into_iter().collect();
+        let result = source(
+            &file,
+            DecompileOptions {
+                declarations: Some(&declarations),
+                ..Default::default()
+            },
+        );
+        assert!(result.source.contains("Function Change(Int value)"));
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|s| s.contains("multiple") && s.contains("Base"))
+        );
+    }
+}
+
+#[test]
 fn generated_state_methods_require_the_exact_behavior() {
     let mut file = empty_script();
     let mut getter = function(&mut file, "GetState", "String");

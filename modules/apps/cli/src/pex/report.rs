@@ -65,8 +65,6 @@ pub(super) struct Record {
     pub(super) text: String,
     #[serde(skip)]
     pub(super) io: bool,
-    #[serde(skip)]
-    pub(super) plain: bool,
 }
 
 impl Record {
@@ -107,11 +105,22 @@ impl Record {
             let object = file.resolve_string(debug.object_name);
             let state = file.resolve_string(debug.state_name);
             let function = file.resolve_string(debug.function_name);
+            let state_label = match state {
+                Some("") => "<default>",
+                Some(name) => name,
+                None => "?",
+            };
+            let lines = debug.instruction_line_map.len();
+            let reason = count.map_or_else(
+                || "no unique matching body".to_owned(),
+                |instructions| format!("{lines} line entries for {instructions} instructions"),
+            );
             let message = format!(
-                "{}.{}.{}: {issue:?}",
+                "{}.{}.{} ({:?}): {reason}",
                 object.unwrap_or("?"),
-                state.unwrap_or("?"),
-                function.unwrap_or("?")
+                state_label,
+                function.unwrap_or("?"),
+                debug.function_type
             );
             self.warnings.push(json!({"code":code, "message":message, "object":object,"state":state,"function":function,
                 "kind":format!("{:?}",debug.function_type),"line_count":debug.instruction_line_map.len(),"instruction_count":count}));
@@ -126,10 +135,19 @@ pub(super) struct Reports<'a, W> {
     failed: usize,
     warned: usize,
     io: bool,
+    listing: bool,
 }
 
 impl<'a, W: Write> Reports<'a, W> {
     pub(super) fn json(&self) -> bool { matches!(self.format, OutputFormat::Json) }
+
+    pub(super) fn failures(&self) -> usize { self.failed }
+
+    /// Keep redirects of a single listing usable even if discovery or
+    /// declaration loading emits a separate diagnostic before the listing.
+    pub(super) fn listing(&mut self, inventory: &Inventory, target: Option<&std::path::Path>) {
+        self.listing = target.is_none() && inventory.inputs.len() <= 1;
+    }
 
     pub(super) fn new(out: &'a mut W, format: OutputFormat) -> Self {
         Self {
@@ -139,6 +157,7 @@ impl<'a, W: Write> Reports<'a, W> {
             failed: 0,
             warned: 0,
             io: false,
+            listing: false,
         }
     }
 
@@ -196,7 +215,7 @@ impl<'a, W: Write> Reports<'a, W> {
     }
 
     fn print(&mut self, row: &Record) -> std::io::Result<()> {
-        if !row.plain {
+        if !self.listing {
             if let Some(path) = &row.output {
                 writeln!(self.out, "{} -> {}", row.source, path.display())?;
             } else {
@@ -212,14 +231,25 @@ impl<'a, W: Write> Reports<'a, W> {
         for warning in &row.warnings {
             let detail = warning["message"].as_str().unwrap_or_default();
             let code = warning["code"].as_str().unwrap_or_default();
-            if row.plain {
-                eprintln!("{}: warning[{code}]: {detail}", row.source);
+            let source = warning["source"].as_str();
+            let offset = warning["offset"]
+                .as_u64()
+                .map_or_default(|value| format!(" @0x{value:X}"));
+            if self.listing {
+                eprintln!(
+                    "{}: warning[{code}]{offset}: {detail}",
+                    source.unwrap_or(&row.source)
+                );
             } else {
-                writeln!(self.out, "  warning[{code}]: {detail}")?;
+                write!(self.out, "  ")?;
+                if let Some(name) = source {
+                    write!(self.out, "{name}: ")?;
+                }
+                writeln!(self.out, "warning[{code}]{offset}: {detail}")?;
             }
         }
         for error in &row.errors {
-            if row.plain {
+            if self.listing {
                 eprintln!("{}: error: {error}", row.source);
             } else {
                 writeln!(self.out, "  error: {error}")?;
@@ -242,7 +272,7 @@ impl<'a, W: Write> Reports<'a, W> {
                     json!({"items":self.total,"failed":self.failed,"warnings":self.warned});
                 writeln!(self.out, "],\"summary\":{summary}}}").map_err(CliError::Output)?;
             },
-            OutputFormat::Text if self.total > 1 => writeln!(
+            OutputFormat::Text if !self.listing && self.total > 1 => writeln!(
                 self.out,
                 "{} items, {} failed, {} warnings",
                 self.total, self.failed, self.warned

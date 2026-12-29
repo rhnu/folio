@@ -73,6 +73,7 @@ pub(super) struct Context<'a> {
     fields: HashMap<String, Option<Field<'a>>>,
     properties: HashSet<String>,
     pub declaration: Option<&'a ScriptIndex<'a>>,
+    pub ambiguous_declarations: Vec<&'a str>,
     parents: Vec<&'a ScriptIndex<'a>>,
     flags: HashMap<u8, Option<&'a str>>,
 }
@@ -93,7 +94,14 @@ impl<'a> Context<'a> {
     ) -> Result<Self, String> {
         let name = string(file, object.name)?;
         let parent = string(file, object.parent_class_name)?;
-        let lookup = |name: &str| declarations?.scripts.get(&name.to_ascii_lowercase());
+        let mut ambiguous_declarations = Vec::new();
+        let mut lookup = |name: &'a str| {
+            let entry = declarations?.scripts.get(&name.to_ascii_lowercase())?;
+            if entry.is_none() {
+                ambiguous_declarations.push(name);
+            }
+            entry.as_ref()
+        };
         let declaration = lookup(name);
         let mut parents = Vec::new();
         let mut seen = HashSet::from([name.to_ascii_lowercase()]);
@@ -103,7 +111,7 @@ impl<'a> Context<'a> {
                 break;
             }
             parents.push(script);
-            next = script.script.parent.as_deref().and_then(lookup);
+            next = script.script.parent.as_deref().and_then(&mut lookup);
         }
         let mut aliases = HashMap::new();
         let mut properties = HashSet::new();
@@ -150,6 +158,7 @@ impl<'a> Context<'a> {
             fields,
             properties,
             declaration,
+            ambiguous_declarations,
             parents,
             flags,
         })

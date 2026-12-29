@@ -1,6 +1,5 @@
 //! Explicit sources of declaration evidence. Never infer a winning mod order.
 use std::{
-    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -35,14 +34,7 @@ pub(super) struct Catalog {
 
 impl Catalog {
     pub(super) fn declarations(&self) -> Declarations<'_> {
-        let mut scripts = BTreeMap::new();
-        for (_, script) in &self.scripts {
-            scripts
-                .entry(script.name.to_ascii_lowercase())
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(script));
-        }
-        scripts.into_values().flatten().collect()
+        self.scripts.iter().map(|(_, script)| script).collect()
     }
 
     fn source(&mut self, path: &Path, text: &str, dialect: PapyrusDialect) -> Result<(), Failure> {
@@ -120,7 +112,8 @@ impl Context {
         &self,
         reports: &mut Reports<'_, impl Write>,
         manifest: Option<&Path>,
-    ) -> Result<Catalog, CliError> {
+    ) -> Result<Option<Catalog>, CliError> {
+        let failures = reports.failures();
         let mut catalog = Catalog::default();
         if (self.project || manifest.is_some())
             && let Err(e) = catalog.project(manifest)
@@ -162,6 +155,8 @@ impl Context {
                 }
             }
         }
-        Ok(catalog)
+        // A broken provider might be the missing half of an ambiguous pair.
+        // Never resolve from only the subset that happened to load.
+        Ok((reports.failures() == failures).then_some(catalog))
     }
 }

@@ -98,7 +98,7 @@ pub(super) fn run(
     if left.inputs.is_empty() || right.inputs.is_empty() {
         return Ok(());
     }
-    let catalog = options.context.load(reports, manifest)?;
+    let catalog = options.context.load(reports, manifest)?.unwrap_or_default();
     let declarations = catalog.declarations();
     for pair in pairs(&left.inputs, &right.inputs) {
         let mut row = match (pair.left.as_slice(), pair.right.as_slice()) {

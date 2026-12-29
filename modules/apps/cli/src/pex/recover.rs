@@ -37,10 +37,6 @@ pub(super) fn run(
         }) {
             row.failed(error);
         }
-        row.plain = target.is_none()
-            && inventory.inputs.len() == 1
-            && inventory.issues.is_empty()
-            && !row.text.is_empty();
         reports.push(&row)?;
     }
     Ok(())

@@ -54,6 +54,28 @@ fn report_preserves_partial_results_and_returns_failure() {
 }
 
 #[test]
+fn text_warnings_locate_the_input_and_field_when_comparing_versions() {
+    let mut buffer = Vec::new();
+    let mut reports = Reports::new(&mut buffer, OutputFormat::Text);
+    let row = Record {
+        source: "left.pex -> right.pex".into(),
+        warnings: vec![serde_json::json!({
+            "source": "right.pex", "code": "legacy_text", "offset": 42, "message": "legacy string"
+        })],
+        ..Record::default()
+    };
+    reports.push(&row).unwrap();
+    assert_eq!(reports.finish().unwrap(), std::process::ExitCode::SUCCESS);
+    let text = String::from_utf8(buffer).unwrap();
+    let warning = text
+        .lines()
+        .find(|line| line.contains("legacy string"))
+        .unwrap();
+    assert!(warning.contains("right.pex"));
+    assert!(warning.contains("0x2A"));
+}
+
+#[test]
 fn an_unqualified_update_cannot_silently_select_the_wrong_state() {
     let mut file = PexFile::default();
     let empty = file.intern("").unwrap();
