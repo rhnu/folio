@@ -29,7 +29,7 @@ pub fn check_target(
 pub(crate) fn analyze(
     snapshot: &ProjectSnapshot,
     cancelled: &dyn Fn() -> bool,
-    mut lowered: impl FnMut(&str, FileId, folio_mir::Script),
+    mut lowered: impl FnMut(&str, FileId, folio_mir::ValidatedScript),
 ) -> Result<(ProjectPlan, Vec<Diagnostic>), BuildError> {
     run(snapshot, cancelled, &mut lowered, None)
 }
@@ -66,7 +66,7 @@ impl TargetCheckCache {
 fn run(
     snapshot: &ProjectSnapshot,
     cancelled: &dyn Fn() -> bool,
-    lowered: &mut impl FnMut(&str, FileId, folio_mir::Script),
+    lowered: &mut impl FnMut(&str, FileId, folio_mir::ValidatedScript),
     mut cache: Option<&mut TargetCheckCache>,
 ) -> Result<(ProjectPlan, Vec<Diagnostic>), BuildError> {
     let project = snapshot.project();

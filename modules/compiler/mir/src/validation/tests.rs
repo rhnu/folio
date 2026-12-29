@@ -10,7 +10,7 @@ mod operations;
 fn issues(body: Function) -> Vec<ValidationError> {
     let mut input = script();
     input.functions.push(body);
-    validate(&input).err().unwrap_or_default()
+    ValidatedScript::try_from(input).err().unwrap_or_default()
 }
 
 #[test]

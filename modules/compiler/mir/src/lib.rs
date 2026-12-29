@@ -333,4 +333,4 @@ pub fn state_methods(abi: TargetAbi, source: SourceSpan) -> [Function; 2] {
 
 mod skyrim;
 mod validation;
-pub use validation::{Capacity, ValidationError, ValidationErrorKind, validate};
+pub use validation::{Capacity, ValidatedScript, ValidationError, ValidationErrorKind, validate};

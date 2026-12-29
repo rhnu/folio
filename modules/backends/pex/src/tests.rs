@@ -67,6 +67,22 @@ fn skyrim_se_emits_the_skyrim_layout_at_version_3_2() {
 }
 
 #[test]
+fn validated_emission_still_checks_the_header_encoding_limit() {
+    let checked = ValidatedScript::try_from(script()).unwrap();
+    let mut options = EmissionOptions {
+        source_file_name: "a".repeat(usize::from(u16::MAX)),
+        ..EmissionOptions::default()
+    };
+    let bytes = emit_validated(&checked, &options).unwrap();
+    let file = PexFile::read_from_slice(&bytes).unwrap();
+    assert_eq!(file.header().source_file_name(), options.source_file_name);
+
+    options.source_file_name.push('b');
+    let errors = emit_validated(&checked, &options).unwrap_err();
+    assert!(errors.iter().any(|error| error.code == "pex.encode"));
+}
+
+#[test]
 fn signed_mask_values_survive_pex_encoding() {
     for value in [i32::MIN, -1] {
         let mut input = script();

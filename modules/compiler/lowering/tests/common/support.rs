@@ -2,7 +2,9 @@
 use std::collections::HashMap;
 
 use folio_hir::{MemberFact, MemberKind, MemberNamespace, ParameterDefault, ParameterFact, Type};
-use folio_mir::{BinaryOp, BlockId, Op, Script, SlotId, Terminator, UnaryOp, Value};
+use folio_mir::{
+    BinaryOp, BlockId, Op, Script, SlotId, Terminator, UnaryOp, ValidatedScript, Value,
+};
 use folio_profiles::TargetProfile;
 
 use super::{
@@ -29,7 +31,7 @@ pub(super) fn combine() -> MemberFact {
     member
 }
 
-pub(super) fn lower(source: &folio_hir::Script) -> Script {
+pub(super) fn lower(source: &folio_hir::Script) -> ValidatedScript {
     super::lower_script(source, TargetProfile::skyrim_se(), &[])
         .expect("synthetic test input is valid")
 }

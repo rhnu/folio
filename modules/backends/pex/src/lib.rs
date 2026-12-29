@@ -11,7 +11,9 @@ use folio_format_pex::{
     PexInstruction, PexLocal, PexObject, PexOpcode, PexParameter, PexProperty, PexState,
     PexStringId, PexTarget, PexUserFlag, PexValue, PexVariable,
 };
-use folio_mir::{BinaryOp, Function, FunctionOrigin, Op, Script, SlotId, UnaryOp, Value};
+use folio_mir::{
+    BinaryOp, Function, FunctionOrigin, Op, Script, SlotId, UnaryOp, ValidatedScript, Value,
+};
 use folio_profiles::TargetAbi;
 use folio_source::{FileId, LineIndex, SourceSpan};
 
@@ -35,19 +37,34 @@ pub const fn format_for(abi: TargetAbi) -> PexTarget {
     }
 }
 
-/// Encode one script after target legalization and MIR validation.
+/// Validate and encode a standalone, potentially edited MIR script.
 ///
 /// # Errors
 /// Returns diagnostics for invalid MIR or PEX layout limits.
 pub fn emit(script: &Script, options: &EmissionOptions) -> Result<Vec<u8>, Vec<Diagnostic>> {
-    let span = tracing::debug_span!("emit_pex", script = %script.name, target = script.target.id());
-    let _entered = span.enter();
     if let Err(errors) = folio_mir::validate(script) {
         return Err(errors
             .into_iter()
             .map(|entry| error(entry.source, "pex.mir", entry.kind.to_string()))
             .collect());
     }
+    encode(script, options)
+}
+
+/// Encode the immutable result of lowering without repeating MIR validation.
+///
+/// # Errors
+/// Returns diagnostics for PEX layout, encoding or debug mapping failures.
+pub fn emit_validated(
+    script: &ValidatedScript,
+    options: &EmissionOptions,
+) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    encode(script, options)
+}
+
+fn encode(script: &Script, options: &EmissionOptions) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    let span = tracing::debug_span!("emit_pex", script = %script.name, target = script.target.id());
+    let _entered = span.enter();
     let mut emitter = Emitter::new(script, options);
     let object = match emitter.object() {
         Ok(object) => object,

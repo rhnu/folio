@@ -247,6 +247,26 @@ struct Layout<'a> {
     properties: BTreeMap<String, &'a Property>,
 }
 
+/// An owned script that passed the complete MIR verifier. Only shared access
+/// is exposed so that the same proof remains valid through target emission.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValidatedScript(Script);
+
+impl TryFrom<Script> for ValidatedScript {
+    type Error = Vec<ValidationError>;
+
+    fn try_from(script: Script) -> Result<Self, Self::Error> {
+        validate(&script)?;
+        Ok(Self(script))
+    }
+}
+
+impl std::ops::Deref for ValidatedScript {
+    type Target = Script;
+
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
+
 /// Validate all functions, including property accessors and unreachable blocks.
 /// Definite assignment is not required because Papyrus storage has typed defaults.
 ///

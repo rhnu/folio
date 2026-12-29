@@ -73,7 +73,7 @@ impl From<OutputError> for BuildError {
 /// Only artifact generation retains MIR and target decisions after validation.
 struct TargetPlan {
     project: ProjectPlan,
-    scripts: BTreeMap<String, (FileId, folio_mir::Script)>,
+    scripts: BTreeMap<String, (FileId, folio_mir::ValidatedScript)>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -465,7 +465,8 @@ impl BuildContext<'_> {
                 debug_info: self.debug_info,
                 source_text: BTreeMap::from([(*file, std::sync::Arc::clone(&input.text))]),
             };
-            let bytes = folio_backend_pex::emit(mir, &options).map_err(BuildError::Diagnostics)?;
+            let bytes = folio_backend_pex::emit_validated(mir, &options)
+                .map_err(BuildError::Diagnostics)?;
             let artifact = ArtifactRecord {
                 kind: "pex".into(),
                 path: script.artifact_path.clone(),

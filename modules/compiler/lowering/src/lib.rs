@@ -6,7 +6,7 @@ use folio_diagnostics::{Diagnostic, Severity};
 use folio_hir::{ExpressionFact, ExpressionKind, MemberFact, MemberKind, Statement, Symbol, Type};
 use folio_mir::{
     BinaryOp, Decision, ExternalSlot, Function, Local, Op, Property, Script, SlotId,
-    Type as MirType, UnaryOp, Value, Variable,
+    Type as MirType, UnaryOp, ValidatedScript, Value, Variable,
 };
 use folio_profiles::{Feature, FlagScope, TargetAbi, TargetProfile, Unsupported, UserFlag};
 use folio_source::SourceSpan;
@@ -108,7 +108,7 @@ pub fn lower_script(
     source: &folio_hir::Script,
     target: TargetProfile,
     user_flags: &[UserFlag],
-) -> Result<Script, Vec<Diagnostic>> {
+) -> Result<ValidatedScript, Vec<Diagnostic>> {
     match try_lower_script(source, target, user_flags, &|| false) {
         Ok(script) => Ok(script),
         Err(LoweringError::Rejected(issues)) => Err(issues),
@@ -129,7 +129,7 @@ pub fn try_lower_script(
     target: TargetProfile,
     user_flags: &[UserFlag],
     cancelled: &dyn Fn() -> bool,
-) -> Result<Script, LoweringError> {
+) -> Result<ValidatedScript, LoweringError> {
     if cancelled() {
         return Err(LoweringError::Cancelled);
     }
@@ -176,13 +176,16 @@ pub fn try_lower_script(
     if cancelled() {
         return Err(LoweringError::Cancelled);
     }
-    if let Err(issues) = folio_mir::validate(&script) {
+    let validated = ValidatedScript::try_from(script);
+    if let Err(issues) = &validated {
         errors.extend(issues.iter().map(mir_diagnostic));
     }
     if cancelled() {
         return Err(LoweringError::Cancelled);
     }
-    if errors.is_empty() {
+    if let Ok(script) = validated
+        && errors.is_empty()
+    {
         tracing::debug!(
             functions = script.functions.len(),
             variables = script.variables.len(),

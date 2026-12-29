@@ -70,7 +70,9 @@ The [language reference](../papyrus.md) and [dialect reference](../papyrus/diale
 The [shared project check](../../modules/project/build/src/check.rs) runs the same cancellable
 [lowering](../../modules/compiler/lowering/src/lib.rs) for CLI checks, builds and editor diagnostics.
 Each valid script goes through [MIR validation](../../modules/compiler/mir/src/validation.rs) after argument
-filling, backing field creation and temporary allocation. [Skyrim VM capacities](../papyrus/runtime.md#runtime-capacities)
+filling, backing field creation and temporary allocation. A successful result is a read-only `ValidatedScript`.
+The build retains it through PEX emission. A standalone, editable `Script` must pass validation at the backend boundary.
+[Skyrim VM capacities](../papyrus/runtime.md#runtime-capacities)
 apply to the resulting tables, including accessor frames and the two [generated state methods](../../modules/compiler/mir/src/skyrim.rs).
 The [roadmap](../planning/roadmap.md#papyrus-conformance) tracks open questions about inherited limits.
 

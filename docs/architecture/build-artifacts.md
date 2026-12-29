@@ -18,8 +18,6 @@ Salsa reuses queries within a process; the disk cache reuses artifacts across pr
 
 Disk fingerprints cover compiler identity, root source text, normalized APIs of selected declarations, dependency entry order and provider selection, target rules, user flags, and settings that affect output. Parameter defaults and unknown API facts are part of the declaration API digest.
 
-The [loader](../../modules/project/resolve/src/io/scan.rs) shares physical bytes and directory listings within one collection. Each occurrence keeps its own declared path, encoding, ordering and extension filter. The initial load verifies the captured inputs once. Before publication or an unchanged result, the [disk check](../../modules/project/resolve/src/io/project.rs) verifies discovery, workspace paths, repository containment, candidate existence, path resolutions, directory membership and exact bytes again. An unchanged, immutable capture retains its decoded text and provider choices. Editor buffers and caller-assembled projects require a fresh disk selection for comparison.
-
 A fully selected dependency from a verified capture supplies its original normalized API digest. If any scripts are shadowed, only the selected subset contributes. A mutable input record cannot establish that its digest still matches its declarations.
 
 The [command fingerprint](../../modules/project/build/src/fingerprint.rs) includes the target ABI and limits, PEX game ID and write version, and structured feature selections in script-key order. Each selection carries the operation, the selected representation and byte range within its script. Internal file numbers, diagnostic text and Rust debug formatting are outside this identity.
@@ -30,7 +28,7 @@ Provenance labels, historical source locations, declaration documentation, carri
 
 ## Physical snapshots and publication checks
 
-Physical input snapshots separately record raw file bytes, directory membership, link targets for logical paths, and the existence of repository candidates. Before publication, Folio rechecks those snapshots, reloads inputs using the operation's fixed Folio home, and compares the semantic fingerprint.
+The [loader](../../modules/project/resolve/src/io/scan.rs) shares physical bytes and directory listings within one collection. Each occurrence keeps its own declared path, encoding, ordering and extension filter. The initial load verifies the captured inputs once. Before publication or an unchanged result, the [disk check](../../modules/project/resolve/src/io/project.rs) verifies discovery, workspace paths, containment in the original Folio home, candidate existence, path resolutions, directory membership and exact bytes again. An unchanged, immutable capture retains its decoded text and provider choices. Editor buffers and caller-assembled projects require comparison with a fresh disk selection and its fingerprint.
 
 Rewritten, added, or deleted files, retargeted links, or a newly ambiguous repository entry prevent publication of stale results. A reusable API digest does not prove that the original files are unchanged.
 
@@ -38,7 +36,7 @@ Rewritten, added, or deleted files, retargeted links, or a newly ambiguous repos
 
 PEX timestamps are zero, user and machine names are empty, and source paths are relative to the owning package. Generation IDs do not enter PEX bytes. `build.debug-info` controls function and line mappings without changing runtime instructions.
 
-Target planning rejects more than 127 local named states because the empty state occupies the remaining slot in the target's 128-state table. The PEX backend consumes validated MIR and checks it again before encoding. This local gate does not establish inherited state-count or engine-loading behavior.
+Target planning rejects more than 127 local named states because the empty state occupies the remaining slot in the target's 128-state table. The PEX backend consumes the read-only `ValidatedScript` produced by lowering. Its standalone `emit` entry validates raw MIR first. Both paths check PEX layout and encoding limits. This local gate does not establish inherited state-count or engine-loading behavior.
 
 Property layout reflects the analyzed storage contract. Mutable Auto properties serialize their backing variables; Variable-applicable metadata, including Conditional, is placed on that storage, while Property-applicable metadata remains on the property entry. AutoReadOnly serializes a literal getter without an ordinary backing variable. Parent-owned fields retain owner identities for validation and are not serialized as child variables.
 
