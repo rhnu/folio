@@ -47,6 +47,38 @@ pub(crate) fn file(view: &IdeSnapshot, name: &str) -> FileId {
 }
 
 #[test]
+fn indexed_and_direct_protocol_positions_use_the_same_physical_lines() {
+    let text = "x\r🦊\r\n雪\n\r";
+    let index = PositionIndex::new(text);
+    for (byte, line, utf8, utf16) in [
+        (1, 0, 1, 1),
+        (2, 1, 0, 0),
+        (6, 1, 4, 2),
+        (7, 1, 5, 3),
+        (8, 2, 0, 0),
+        (11, 2, 3, 1),
+        (12, 3, 0, 0),
+        (13, 4, 0, 0),
+    ] {
+        for (encoding, character) in [
+            (PositionEncoding::Utf8, utf8),
+            (PositionEncoding::Utf16, utf16),
+        ] {
+            let expected = Position { line, character };
+            assert_eq!(index.position(byte, encoding), Some(expected));
+            assert_eq!(position(text, byte, encoding), Some(expected));
+            assert_eq!(index.offset(expected, encoding), Some(byte));
+            assert_eq!(offset(text, expected, encoding), Some(byte));
+        }
+    }
+    for (line, character) in [(0, 2), (1, 1), (1, 4), (3, 1)] {
+        let invalid = Position { line, character };
+        assert_eq!(index.offset(invalid, PositionEncoding::Utf16), None);
+        assert_eq!(offset(text, invalid, PositionEncoding::Utf16), None);
+    }
+}
+
+#[test]
 fn indexed_positions_preserve_unicode_crlf_eof_and_invalid_boundaries() {
     let text = "🦊雪\r\nA\n";
     let index = PositionIndex::new(text);

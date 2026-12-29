@@ -6,6 +6,18 @@ const OPTIONS: GenerationOptions<'static> = GenerationOptions {
 };
 
 #[test]
+fn declaration_positions_count_physical_lines_and_unicode_scalars_from_one() {
+    let input = SourceInput {
+        path: "Demo.psc",
+        text: "; header\r\n; second\rScriptName Demo\n",
+    };
+    let bundle = generate(OPTIONS, &[input]).unwrap();
+    let source = bundle.scripts[0].source.as_ref().unwrap();
+    assert_eq!((source.line, source.column), (3, 1));
+    assert_eq!(line_column("a\r🦊雪", 9), (2, 3));
+}
+
+#[test]
 fn staged_folders_preserve_source_paths_without_qualifying_names() {
     let input = SourceInput {
         path: "vendor/SDK/API.psc",

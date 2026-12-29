@@ -10,4 +10,5 @@ folio-format-declarations = { path = "../../formats/declarations" }
 folio-format-pex = { path = "../../formats/pex" }
 folio-papyrus = { path = "../../languages/papyrus" }
 folio-profiles = { path = "../../foundation/profiles" }
+folio-source = { path = "../../foundation/source" }
 tracing.workspace = true

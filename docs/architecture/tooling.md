@@ -30,7 +30,7 @@ Each candidate is parsed again and checked against the original non-whitespace t
 
 ## Lint
 
-`folio lint` and LSP share rules over typed HIR. The current rule, `papyrus.prefer-truthy-none-check`, defaults to warning. In `If`, `ElseIf`, and `While` conditions, it suggests replacing `value != None` with `value` when `value` resolves to a script reference. The reversed comparison is also recognized. Arrays, unresolved types, and other types do not trigger the suggestion.
+`folio lint` and LSP share rules over typed HIR. The current rule, `papyrus.prefer-truthy-none-check`, defaults to warning. In `If`, `ElseIf`, and `While` conditions, it suggests replacing `value != None` with `value` when `value` resolves to a script reference. The reversed comparison is also recognized. Parentheses and the logical operators `!`, `&&`, and `||` preserve this boolean context. Other comparisons and explicit casts stop the rule because their operands can require a specific type. Arrays, unresolved types, and other types do not trigger the suggestion.
 
 The rule reports diagnostics without modifying source. Configure its severity as `off`, `info`, `warning`, or `error` under `[lint.rules]`. Warnings do not fail the command; errors return status 2. Disabling lint does not disable compilation diagnostics in `check` or `build`.
 
@@ -116,7 +116,7 @@ Clients supporting dynamic relative-path watches receive registrations for resol
 
 ## Protocol positions and diagnostics
 
-Document outlines, semantic tokens, and diagnostics share a text-derived line index for protocol positions, preserving UTF-8, UTF-16, and CRLF boundaries.
+CLI diagnostics, declaration locations, editor positions, and PEX debug lines share [source line boundaries](../../modules/foundation/source/src/lib.rs). LF, CR, and CRLF each advance one line. The byte boundary between CR and LF remains on the preceding line. The editor converts byte columns to the negotiated UTF-8 or UTF-16 units and rejects positions inside a Unicode scalar value.
 
 Debug logs split project preparation into input loading, projection, semantic analysis, and diagnostic/lint collection. Editor query `elapsed_us` starts when the protocol handler receives the request and includes deferred loading and queue waits; separate fields report those waits, context preparation, query work, publication-lock waiting, and response handling. Completion also reports candidate creation and response construction separately. Protocol trace events report response bytes, serialization, output-lock waiting, and writing. Project spans and timings do not contain source bodies or complete metadata objects.
 

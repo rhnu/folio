@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use folio_diagnostics::{Diagnostic, Severity};
 use folio_hir::{
     BinaryOperator, Body, ExprId, ExpressionFact, ExpressionKind, Script, Statement, Type,
+    UnaryOperator,
 };
 
 /// Stable rule identity shared by CLI and editor diagnostics.
@@ -128,12 +129,18 @@ fn visit_condition(body: &Body, id: ExprId, config: &LintConfig, output: &mut Ve
                     .at(expression.span),
                 );
             }
-            visit_condition(body, *left, config, output);
-            visit_condition(body, *right, config, output);
+            // Only logical operands accept an implicit conversion to Bool.
+            // A surrounding comparison may require the exact comparison result.
+            if matches!(operator.kind, BinaryOperator::And | BinaryOperator::Or) {
+                visit_condition(body, *left, config, output);
+                visit_condition(body, *right, config, output);
+            }
         },
-        ExpressionKind::Unary { operand, .. }
-        | ExpressionKind::Parenthesized(operand)
-        | ExpressionKind::Cast { value: operand, .. } => {
+        ExpressionKind::Unary {
+            operator: UnaryOperator::Not,
+            operand,
+        }
+        | ExpressionKind::Parenthesized(operand) => {
             visit_condition(body, *operand, config, output);
         },
         _ => {},
@@ -144,3 +151,6 @@ fn none_literal(expression: &ExpressionFact) -> bool {
     expression.ty == Type::None
         && matches!(&expression.kind, ExpressionKind::Literal(text) if text.eq_ignore_ascii_case("none"))
 }
+
+#[cfg(test)]
+mod tests;

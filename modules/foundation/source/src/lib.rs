@@ -35,6 +35,36 @@ pub struct SourceSpan {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Revision(pub u64);
 
+/// Byte offsets of line starts, including the empty final line after a terminator.
+/// LF, CR and CRLF each advance one line. The interior of CRLF stays on the first.
+pub fn line_starts(text: &str) -> impl Iterator<Item = usize> { starts_through(text, text.len()) }
+
+fn starts_through(text: &str, end: usize) -> impl Iterator<Item = usize> {
+    let bytes = text.as_bytes();
+    std::iter::once(0).chain(
+        bytes[..end]
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, byte)| {
+                // Inspect the original text even when a position ends between CR and LF.
+                match byte {
+                    b'\n' => Some(i + 1),
+                    b'\r' if bytes.get(i + 1) != Some(&b'\n') => Some(i + 1),
+                    _ => None,
+                }
+            }),
+    )
+}
+
+/// Locate one byte boundary without allocating a full index for a single query.
+pub fn line_col(text: &str, offset: usize) -> Option<(usize, usize)> {
+    if !text.is_char_boundary(offset) {
+        return None;
+    }
+    let (line, start) = starts_through(text, offset).enumerate().last()?;
+    Some((line, offset - start))
+}
+
 /// Converts byte offsets to zero-based line and byte-column positions.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LineIndex {
@@ -48,12 +78,7 @@ impl LineIndex {
 
     /// Keep an existing immutable source buffer for byte and UTF-8 boundary checks.
     pub fn from_arc(text: Arc<str>) -> Self {
-        let mut line_starts = vec![0];
-        for (offset, byte) in text.bytes().enumerate() {
-            if byte == b'\n' {
-                line_starts.push(offset + 1);
-            }
-        }
+        let line_starts = line_starts(&text).collect();
         Self { text, line_starts }
     }
 

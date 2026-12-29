@@ -483,14 +483,12 @@ fn parameter(source: &folio_papyrus::Parameter) -> Parameter {
 }
 
 fn line_column(text: &str, byte: usize) -> (u32, u32) {
-    let prefix = &text[..byte];
-    let line = u32::try_from(prefix.bytes().filter(|byte| *byte == b'\n').count())
-        .expect("parsed source fits Rowan offsets")
-        + 1;
-    let column = u32::try_from(prefix.rsplit('\n').next().unwrap_or("").chars().count())
-        .expect("parsed source fits Rowan offsets")
-        + 1;
-    (line, column)
+    let (line, bytes) = folio_source::line_col(text, byte).expect("parsed source boundary");
+    let column = text[byte - bytes..byte].chars().count();
+    (
+        u32::try_from(line + 1).expect("parsed source fits Rowan offsets"),
+        u32::try_from(column + 1).expect("parsed source fits Rowan offsets"),
+    )
 }
 
 #[cfg(test)]

@@ -1,6 +1,34 @@
 use super::LineIndex;
 
 #[test]
+fn mixed_line_endings_preserve_byte_boundaries_and_trailing_empty_lines() {
+    let text = "雪\r🦊\r\nX\n\r";
+    let index = LineIndex::new(text);
+    assert_eq!(index.line_count(), 5);
+    for (byte, line, column) in [
+        (0, 0, 0),
+        (3, 0, 3),
+        (4, 1, 0),
+        (8, 1, 4),
+        (9, 1, 5),
+        (10, 2, 0),
+        (11, 2, 1),
+        (12, 3, 0),
+        (13, 4, 0),
+    ] {
+        assert_eq!(super::line_col(text, byte), Some((line, column)));
+        assert_eq!(index.line_col(byte), Some((line, column)));
+        assert_eq!(index.offset(line, column), Some(byte));
+    }
+    for byte in [1, 5, 14] {
+        assert_eq!(super::line_col(text, byte), None);
+        assert_eq!(index.line_col(byte), None);
+    }
+    assert_eq!(index.offset(0, 4), None);
+    assert_eq!(index.offset(1, 6), None);
+}
+
+#[test]
 fn positions_keep_crlf_and_utf8_byte_offsets() {
     let text = "a\r\n雪\n";
     let index = LineIndex::new(text);

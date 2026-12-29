@@ -68,16 +68,7 @@ impl<'a> PositionIndex<'a> {
     }
 
     pub fn position(&self, offset: usize, encoding: PositionEncoding) -> Option<Position> {
-        let (line, byte_col) = self.lines.line_col(offset)?;
-        let start = offset - byte_col;
-        let character = match encoding {
-            PositionEncoding::Utf8 => byte_col,
-            PositionEncoding::Utf16 => self.text[start..offset].encode_utf16().count(),
-        };
-        Some(Position {
-            line: u32::try_from(line).ok()?,
-            character: u32::try_from(character).ok()?,
-        })
+        encoded_position(self.text, offset, self.lines.line_col(offset)?, encoding)
     }
 
     pub fn offset(&self, position: Position, encoding: PositionEncoding) -> Option<usize> {
@@ -86,7 +77,8 @@ impl<'a> PositionIndex<'a> {
             PositionEncoding::Utf8 => self.lines.offset(line, position.character as usize),
             PositionEncoding::Utf16 => {
                 let start = self.lines.offset(line, 0)?;
-                line_offset(self.text, start, position.character, encoding)
+                let next = self.lines.offset(line + 1, 0);
+                line_offset(self.text, start, next, position.character, encoding)
             },
         }
     }
@@ -104,27 +96,20 @@ impl<'a> PositionIndex<'a> {
 
 /// Converts a protocol position to a UTF-8 byte offset without splitting a scalar value.
 pub fn offset(text: &str, position: Position, encoding: PositionEncoding) -> Option<usize> {
-    let line_start = if position.line == 0 {
-        0
-    } else {
-        text.bytes()
-            .enumerate()
-            .filter(|(_, byte)| *byte == b'\n')
-            .nth(position.line as usize - 1)
-            .map(|(index, _)| index + 1)?
-    };
-    line_offset(text, line_start, position.character, encoding)
+    let mut starts = folio_source::line_starts(text);
+    let start = starts.nth(position.line as usize)?;
+    line_offset(text, start, starts.next(), position.character, encoding)
 }
 
 fn line_offset(
     text: &str,
     line_start: usize,
+    next_start: Option<usize>,
     character: u32,
     encoding: PositionEncoding,
 ) -> Option<usize> {
-    let line_end = text[line_start..]
-        .find('\n')
-        .map_or(text.len(), |relative| line_start + relative);
+    // The last boundary before the next line can lie inside a CRLF pair.
+    let line_end = next_start.map_or(text.len(), |next| next - 1);
     let line = &text[line_start..line_end];
     match encoding {
         PositionEncoding::Utf8 => {
@@ -149,15 +134,23 @@ fn line_offset(
 
 /// Converts a UTF-8 byte boundary to an editor position.
 pub fn position(text: &str, offset: usize, encoding: PositionEncoding) -> Option<Position> {
-    if offset > text.len() || !text.is_char_boundary(offset) {
-        return None;
-    }
-    let prefix = &text[..offset];
-    let line = prefix.bytes().filter(|byte| *byte == b'\n').count();
-    let start = prefix.rfind('\n').map_or(0, |index| index + 1);
+    encoded_position(
+        text,
+        offset,
+        folio_source::line_col(text, offset)?,
+        encoding,
+    )
+}
+
+fn encoded_position(
+    text: &str,
+    offset: usize,
+    (line, byte_col): (usize, usize),
+    encoding: PositionEncoding,
+) -> Option<Position> {
     let character = match encoding {
-        PositionEncoding::Utf8 => offset - start,
-        PositionEncoding::Utf16 => prefix[start..].encode_utf16().count(),
+        PositionEncoding::Utf8 => byte_col,
+        PositionEncoding::Utf16 => text[offset - byte_col..offset].encode_utf16().count(),
     };
     Some(Position {
         line: u32::try_from(line).ok()?,
