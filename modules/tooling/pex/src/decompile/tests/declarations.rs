@@ -140,6 +140,55 @@ fn declaration_hints_restore_a_matching_override_without_guessing_from_names() {
 }
 
 #[test]
+fn default_recovery_checks_decoded_names_before_borrowing_any_argument() {
+    let mut file = empty_script();
+    let mut f = function(&mut file, "Change", "None");
+    parameter(&mut file, &mut f, "::folio_arg0_X", "Int");
+    parameter(&mut file, &mut f, "y", "Int");
+    file.objects[0].states[0].functions.push(f);
+    let mut hint: Script = serde_json::from_str(
+        r#"{"name":"Demo","members":[
+        {"kind":"event","name":"Change","parameters":[
+            {"name":"y","ty":"Int","default":{"kind":"literal","value":"10"}},
+            {"name":"x","ty":"Int","default":{"kind":"literal","value":"20"}}
+        ]}
+    ]}"#,
+    )
+    .unwrap();
+    let recover = |file: &PexFile, hint: &Script| {
+        let declarations = [hint].into_iter().collect();
+        source(
+            file,
+            DecompileOptions {
+                declarations: Some(&declarations),
+                ..Default::default()
+            },
+        )
+    };
+    let stale = recover(&file, &hint);
+    assert!(
+        stale.source.contains("Event Change(Int X, Int y)"),
+        "{}",
+        stale.source
+    );
+    assert!(stale.warnings.iter().any(|w| w.contains("defaults")));
+    let folio_format_declarations::MemberData::Event { parameters, .. } = &mut hint.members[0].data
+    else {
+        unreachable!();
+    };
+    parameters.swap(0, 1);
+    let matching = recover(&file, &hint);
+    assert!(
+        matching
+            .source
+            .contains("Event Change(Int X = 20, Int y = 10)")
+    );
+    let slot = intern(&mut file, "1");
+    file.objects[0].states[0].functions[0].parameters[1].name = slot;
+    assert!(recover(&file, &hint).source.contains("Int arg1 = 10"));
+}
+
+#[test]
 fn conflicting_parent_providers_do_not_infer_a_default_or_event_by_input_order() {
     let mut file = empty_script();
     file.objects[0].parent_class_name = intern(&mut file, "Base");

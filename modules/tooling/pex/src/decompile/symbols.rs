@@ -79,8 +79,8 @@ pub(super) struct Context<'a> {
 }
 
 pub(super) struct Signature<'a> {
-    /// A matching declaration or the exact override contract required by CK.
-    pub declaration: Option<&'a Member>,
+    /// Recover defaults only after matching both types and parameter names.
+    pub defaults: Option<&'a Member>,
     pub override_owner: Option<&'a str>,
     pub event: bool,
     pub uncertain_kind: bool,
@@ -102,7 +102,14 @@ impl<'a> Context<'a> {
             }
             entry.as_ref()
         };
-        let declaration = lookup(name);
+        let declaration = lookup(name).filter(|index| {
+            index
+                .script
+                .parent
+                .as_deref()
+                .unwrap_or_default()
+                .eq_ignore_ascii_case(parent)
+        });
         let mut parents = Vec::new();
         let mut seen = HashSet::from([name.to_ascii_lowercase()]);
         let mut next = lookup(parent);
@@ -241,7 +248,8 @@ impl<'a> Context<'a> {
         // CK requires instance overrides and named-state variants to use the
         // same defaults. No literal is ever inferred from a call instruction.
         let mut override_owner = None;
-        let mut contract = direct.filter(|member| matching(member));
+        let mut contract =
+            direct.filter(|member| member.is_native() == function.is_native && matching(member));
         if direct.is_none() && !function.is_global {
             let name = name.to_ascii_lowercase();
             for index in self
@@ -268,8 +276,23 @@ impl<'a> Context<'a> {
             can_be_event && function.parameters.is_empty() && SKYRIM.is_state_callback(name);
         let event = lifecycle
             || contract.is_some_and(|member| matches!(member.data, MemberData::Event { .. }));
+        let defaults = contract.filter(|member| {
+            member
+                .parameters()
+                .iter()
+                .zip(&function.parameters)
+                .enumerate()
+                .all(|(index, (declared, slot))| {
+                    self.file.resolve_string(slot.name).is_some_and(|raw| {
+                        SKYRIM.parameter_name_matches(
+                            TargetAbi::SkyrimSe.parameter_name(index, raw),
+                            &declared.name,
+                        )
+                    })
+                })
+        });
         Signature {
-            declaration: contract,
+            defaults,
             override_owner,
             event,
             uncertain_kind: can_be_event && contract.is_none() && !lifecycle,

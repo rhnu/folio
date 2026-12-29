@@ -100,6 +100,12 @@ impl PapyrusDialect {
             && !self.is_keyword(name)
     }
 
+    /// After ABI name decoding, only a compiler-private slot may take a
+    /// declaration's parameter name and default by position alone.
+    pub fn parameter_name_matches(self, slot: &str, declared: &str) -> bool {
+        !self.is_identifier(slot) || slot.eq_ignore_ascii_case(declared)
+    }
+
     pub fn is_primitive(self, name: &str) -> bool {
         match self {
             Self::Skyrim => ["Bool", "Float", "Int", "String"]

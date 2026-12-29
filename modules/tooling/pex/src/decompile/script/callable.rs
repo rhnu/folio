@@ -127,7 +127,7 @@ fn signature<'a>(
                 Signature {
                     event: false,
                     uncertain_kind: false,
-                    declaration: None,
+                    defaults: None,
                     override_owner: None,
                 },
             ))
@@ -176,7 +176,7 @@ fn header(
             continue;
         }
         match signature
-            .declaration
+            .defaults
             .map(|member| &member.parameters()[index].default)
         {
             Some(ParameterDefault::Literal(raw)) => {

@@ -126,16 +126,11 @@ fn restore_signatures(host: &mut ScriptInfo, declared: &ScriptInfo, dialect: Pap
         {
             member.kind = original.kind;
             member.definition = original.definition;
-            // Equal types alone cannot disambiguate a reordered pair of named
-            // parameters. Compiler-private slots, on the other hand, have only
-            // an ordinal by which to recover a source name.
             if member
                 .parameters
                 .iter()
                 .zip(&original.parameters)
-                .all(|(left, right)| {
-                    !dialect.is_identifier(&left.0) || left.0.eq_ignore_ascii_case(&right.0)
-                })
+                .all(|(left, right)| dialect.parameter_name_matches(&left.0, &right.0))
             {
                 member.parameters.clone_from(&original.parameters);
             }
