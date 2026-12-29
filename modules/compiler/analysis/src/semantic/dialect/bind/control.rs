@@ -34,6 +34,12 @@ pub(super) fn safe_operation(expr: &ast::Expr) -> Option<Safe<'_>> {
     })
 }
 
+pub(super) struct Condition {
+    pub value: ExprId,
+    pub yes: super::Flow,
+    pub no: super::Flow,
+}
+
 impl Binder<'_> {
     pub(super) fn conditional(
         &mut self,
@@ -42,13 +48,10 @@ impl Binder<'_> {
         no: Option<&ast::Expr>,
         at: SourceSpan,
     ) -> ExprId {
-        let test = self.expr(condition);
-        self.coerce(test, &Type::Bool);
-        let original = self.flow.clone();
-        self.refine(condition, true);
+        let test = self.condition(condition);
+        self.flow = test.yes;
         let then_branch = self.block(yes);
-        let yes_flow = std::mem::replace(&mut self.flow, original);
-        self.refine(condition, false);
+        let yes_flow = std::mem::replace(&mut self.flow, test.no);
         let else_branch = no.map(|expr| self.expr(expr));
         let yes_ty = self.ty(then_branch);
         let no_ty = else_branch.map_or(Type::Void, |id| self.ty(id));
@@ -66,7 +69,7 @@ impl Binder<'_> {
             at,
             ty,
             E::If {
-                condition: test,
+                condition: test.value,
                 then_branch,
                 else_if: Vec::new(),
                 else_branch,
@@ -95,38 +98,68 @@ impl Binder<'_> {
         ty
     }
 
-    /// A conjunction guarantees both operands only on success. The dual
-    /// rule applies to a disjunction on failure.
-    pub(super) fn refine(&mut self, expr: &ast::Expr, truth: bool) {
+    /// Thread two independent exits through each short-circuit operand. A
+    /// write in the right operand invalidates an earlier proof on that path.
+    pub(super) fn condition(&mut self, expr: &ast::Expr) -> Condition {
         use ast::ExprKind as X;
-        match &expr.kind {
-            X::Unary { op, operand } if op == "!" => self.refine(operand, !truth),
-            X::Binary { left, op, right } if (op == "&&" && truth) || (op == "||" && !truth) => {
-                self.refine(left, truth);
-                self.refine(right, truth);
-            },
-            X::Binary { left, op, right } if op == "==" || op == "!=" => {
-                let name = match (&left.kind, &right.kind) {
-                    (X::Name(name), X::Literal(v)) | (X::Literal(v), X::Name(name))
-                        if v == "none" =>
-                    {
-                        name
-                    },
-                    _ => return,
-                };
-                if let Some(local) = self.locals.get(&name.text)
-                    && matches!(local.declaration.ty, Type::Nullable(_))
-                {
-                    let symbol = &local.declaration.symbol;
-                    if truth == (op == "!=") {
-                        self.flow.present.insert(symbol.clone());
-                    } else {
-                        self.flow.present.remove(symbol);
-                    }
-                }
-            },
-            _ => {},
+        if let X::Unary { op, operand } = &expr.kind
+            && op == "!"
+        {
+            let inner = self.condition(operand);
+            let value = self.push(
+                self.at(expr.range),
+                Type::Bool,
+                E::Unary {
+                    operator: folio_hir::UnaryOperator::Not,
+                    operand: inner.value,
+                },
+                None,
+            );
+            return Condition {
+                value,
+                yes: inner.no,
+                no: inner.yes,
+            };
         }
+        if let X::Binary { left, op, right } = &expr.kind
+            && matches!(op.as_str(), "&&" | "||")
+        {
+            let token = self.operator_span(left.range.end, right.range.start, op);
+            let operator = if op == "&&" { Op::And } else { Op::Or };
+            return self.logical(left, operator, token, right, self.at(expr.range));
+        }
+        let value = self.expr(expr);
+        self.coerce(value, &Type::Bool);
+        let mut result = Condition {
+            value,
+            yes: self.flow.clone(),
+            no: self.flow.clone(),
+        };
+        if let X::Binary { left, op, right } = &expr.kind
+            && matches!(op.as_str(), "==" | "!=")
+        {
+            let name = match (&left.kind, &right.kind) {
+                (X::Name(name), X::Literal(literal)) | (X::Literal(literal), X::Name(name))
+                    if literal == "none" =>
+                {
+                    name
+                },
+                _ => return result,
+            };
+            if let Some(local) = self.locals.get(&name.text)
+                && matches!(local.declaration.ty, Type::Nullable(_))
+            {
+                let symbol = &local.declaration.symbol;
+                let (present, absent) = if op == "!=" {
+                    (&mut result.yes, &mut result.no)
+                } else {
+                    (&mut result.no, &mut result.yes)
+                };
+                present.present.insert(symbol.clone());
+                absent.present.remove(symbol);
+            }
+        }
+        result
     }
 
     pub(super) fn logical(
@@ -136,24 +169,37 @@ impl Binder<'_> {
         token: SourceSpan,
         right: &ast::Expr,
         at: SourceSpan,
-    ) -> ExprId {
-        let lhs = self.expr(left);
-        self.coerce(lhs, &Type::Bool);
-        let before = self.flow.clone();
-        self.refine(left, op == Op::And);
-        let rhs = self.expr(right);
-        self.coerce(rhs, &Type::Bool);
-        self.flow.intersect(&before);
-        self.push(
+    ) -> Condition {
+        let lhs = self.condition(left);
+        let and = op == Op::And;
+        let (enter, skip) = if and {
+            (lhs.yes, lhs.no)
+        } else {
+            (lhs.no, lhs.yes)
+        };
+        self.flow = enter;
+        let mut rhs = self.condition(right);
+        let joined = if and { &mut rhs.no } else { &mut rhs.yes };
+        if self.exits(rhs.value) {
+            *joined = skip;
+        } else {
+            joined.intersect(&skip);
+        }
+        let value = self.push(
             at,
             Type::Bool,
             E::Binary {
                 operator: op.at(token),
-                left: lhs,
-                right: rhs,
+                left: lhs.value,
+                right: rhs.value,
             },
             None,
-        )
+        );
+        Condition {
+            value,
+            yes: rhs.yes,
+            no: rhs.no,
+        }
     }
 
     /// A snapshot is a compiler frame local. Both the test and its success
@@ -251,6 +297,9 @@ impl Binder<'_> {
 
     pub(super) fn unwrap_or_exit(&mut self, value: ExprId, otherwise: &ast::Block) -> ExprId {
         let at = self.nodes[value].span;
+        if self.exits(value) {
+            return value;
+        }
         let snapshot = self.snapshot(value);
         let before = self.flow.clone();
         let no = self.block(otherwise);
@@ -274,10 +323,17 @@ impl Binder<'_> {
         fallback: &ast::Expr,
         at: SourceSpan,
     ) -> ExprId {
+        if self.exits(value) {
+            return value;
+        }
         let snapshot = self.snapshot(value);
         let before = self.flow.clone();
         let other = self.expr(fallback);
-        self.flow.intersect(&before);
+        if self.exits(other) {
+            self.flow = before;
+        } else {
+            self.flow.intersect(&before);
+        }
         let Some((store, test, present)) = snapshot else {
             return self.missing(at);
         };
@@ -293,6 +349,9 @@ impl Binder<'_> {
         discard: bool,
     ) -> ExprId {
         let value = self.expr(operation.receiver);
+        if self.exits(value) {
+            return value;
+        }
         let Some((store, test, present)) = self.snapshot(value) else {
             return self.missing(at);
         };
@@ -308,17 +367,23 @@ impl Binder<'_> {
             && !matches!(yes_ty, Type::Nullable(_))
         {
             let no = self.expr(other);
-            self.flow.intersect(&yes_flow);
+            if self.exits(no) {
+                self.flow = yes_flow;
+            } else if !self.exits(success) {
+                self.flow.intersect(&yes_flow);
+            }
             let ty = self.join(success, no, at);
             return self.guarded(at, store, test, success, Some(no), ty);
         }
-        self.flow.intersect(&yes_flow);
+        if !self.exits(success) {
+            self.flow.intersect(&yes_flow);
+        }
         if discard || yes_ty == Type::Void {
             return self.guarded(at, store, test, success, None, Type::Void);
         }
         if !matches!(
             yes_ty,
-            Type::Script(_) | Type::Array(_) | Type::Nullable(_) | Type::Error
+            Type::Script(_) | Type::Array(_) | Type::Nullable(_) | Type::Error | Type::Never
         ) {
             return self.error(
                 at,
@@ -327,7 +392,18 @@ impl Binder<'_> {
             );
         }
         let none = self.literal(at, "none".into());
-        let result = self.guarded(at, store, test, success, Some(none), nullable(yes_ty));
+        let result = self.guarded(
+            at,
+            store,
+            test,
+            success,
+            Some(none),
+            if yes_ty == Type::Never {
+                Type::None
+            } else {
+                nullable(yes_ty)
+            },
+        );
         // A nullable result may be absent even when the receiver was present.
         if let Some(other) = fallback {
             self.coalesce(result, other, at)

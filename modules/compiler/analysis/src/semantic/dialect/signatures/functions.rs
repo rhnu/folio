@@ -56,6 +56,9 @@ impl<'a> Collector<'a, '_> {
         let (access, inherited) =
             contracts::callable(self.world, part, member, state, &info, self.facts);
         self.dispatch_form(member, state, inherited.as_ref(), access);
+        if access == Access::Export {
+            self.export_parameters(function, &parameters);
+        }
         let symbol = runtime_symbol(
             part,
             member,
@@ -182,6 +185,27 @@ impl<'a> Collector<'a, '_> {
                 "folio.native-abi",
                 "a native function requires an exported runtime name",
             );
+        }
+    }
+
+    fn export_parameters(&mut self, function: &ast::Function, parameters: &[ParameterFact]) {
+        let mut seen = std::collections::BTreeMap::new();
+        for (parameter, runtime) in function.parameters.iter().zip(parameters) {
+            let name = &parameter.name.text;
+            if let Some(first) = seen.insert(key(name), runtime.span) {
+                self.facts.conflict(
+                    runtime.span,
+                    "folio.abi-collision",
+                    format!("exported parameter {name} must be unique ignoring case"),
+                    Some(first),
+                );
+            } else if !self.script.dialect.is_identifier(name) || runtime.name != *name {
+                self.facts.error(
+                    runtime.span,
+                    "folio.export-name",
+                    format!("{name} is not a valid Papyrus parameter name"),
+                );
+            }
         }
     }
 

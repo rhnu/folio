@@ -36,7 +36,6 @@ impl Binder<'_> {
 
     fn statement(&mut self, stmt: &ast::Stmt, statements: &mut Block) -> bool {
         let at = self.at(stmt.range);
-        let mut exits = false;
         let value = match &stmt.kind {
             ast::StmtKind::Expr(expr) => {
                 let value = if let Some(operation) = safe_operation(expr) {
@@ -44,7 +43,6 @@ impl Binder<'_> {
                 } else {
                     self.expr(expr)
                 };
-                exits = self.ty(value) == Type::Never;
                 Statement::Expression(value)
             },
             ast::StmtKind::Return(expr) => {
@@ -63,7 +61,6 @@ impl Binder<'_> {
                         format!("expected a return value of type {}", display(expected)),
                     ),
                 }
-                exits = true;
                 Statement::Return { span: at, value }
             },
             ast::StmtKind::Local {
@@ -80,23 +77,50 @@ impl Binder<'_> {
                 for local in self.locals.values().filter(|l| l.mutable) {
                     self.flow.present.remove(&local.declaration.symbol);
                 }
-                let test = self.expr(condition);
-                self.coerce(test, &Type::Bool);
-                let before = self.flow.clone();
-                self.refine(condition, true);
+                let test = self.condition(condition);
+                self.flow = test.yes;
                 let inner = self.block(body);
                 let body = vec![self.nodes.push_stmt(Statement::Expression(inner))];
-                self.flow = before;
-                self.refine(condition, false);
+                self.flow = test.no;
                 Statement::While {
                     span: at,
-                    condition: test,
+                    condition: test.value,
                     body,
                 }
             },
         };
+        let exits = match &value {
+            Statement::Return { .. } => true,
+            Statement::Assignment { target, value, .. } => {
+                self.exits(*target) || self.exits(*value)
+            },
+            Statement::Expression(id) | Statement::While { condition: id, .. } => self.exits(*id),
+            _ => false,
+        };
         statements.push(self.nodes.push_stmt(value));
         exits
+    }
+
+    fn local_constant(&mut self, expr: &ast::Expr) -> Option<constants::Folded> {
+        constants::evaluate(expr, &mut |qualifier, name| {
+            if qualifier.is_none()
+                && let Some(local) = self.locals.get(&name.text)
+            {
+                let d = &local.declaration;
+                self.facts.record(
+                    self.at(name.range),
+                    d.symbol.clone(),
+                    d.ty.clone(),
+                    Some(d.span),
+                    false,
+                );
+                return Some(constants::Folded {
+                    value: local.constant.clone()?,
+                    ty: d.ty.clone(),
+                });
+            }
+            constants::resolve(self.world, self.scope, &mut self.facts, qualifier, name)
+        })
     }
 
     fn local_statement(
@@ -119,24 +143,9 @@ impl Binder<'_> {
         let mut inferred = None;
         if let Some(expr) = &binding.initializer {
             if is_const {
-                constant = constants::evaluate(expr, &mut |qualifier, name| {
-                    if qualifier.is_none()
-                        && let Some(local) = self.locals.get(&name.text)
-                    {
-                        let d = &local.declaration;
-                        self.facts.record(
-                            self.at(name.range),
-                            d.symbol.clone(),
-                            d.ty.clone(),
-                            Some(d.span),
-                            false,
-                        );
-                        return local.constant.clone();
-                    }
-                    constants::resolve(self.world, self.scope, &mut self.facts, qualifier, name)
-                });
+                constant = self.local_constant(expr);
                 if let Some(literal) = &constant {
-                    inferred = Some(Type::of_literal(literal));
+                    inferred = Some(literal.ty.clone());
                 } else {
                     self.facts.error(
                         at,
@@ -161,6 +170,13 @@ impl Binder<'_> {
                 "this declaration requires an initializer",
             );
         }
+        if declared.is_none()
+            && let Some(id) = value
+            && self.exits(id)
+        {
+            statements.push(self.nodes.push_stmt(Statement::Expression(id)));
+            return true;
+        }
         let ty = match declared.or(inferred) {
             None | Some(Type::None | Type::Void | Type::Never) => {
                 self.facts.error(at,"folio.type-required","the initializer does not identify a value type. Add a type annotation or a value");
@@ -171,9 +187,8 @@ impl Binder<'_> {
         if let Some(id) = value {
             self.coerce(id, &ty);
         }
-        if let Some(literal) = constant.take() {
-            constant = constants::convert(self.world, literal, &ty, at, &mut self.facts);
-        }
+        let constant = constant
+            .and_then(|literal| constants::convert(self.world, literal, &ty, at, &mut self.facts));
         let symbol = Symbol::Local {
             owner: Box::new(self.member.symbol.clone()),
             name: name.text.clone(),
@@ -201,7 +216,7 @@ impl Binder<'_> {
                     .push_stmt(Statement::Variable { declaration, value }),
             );
         }
-        value.is_some_and(|id| self.ty(id) == Type::Never)
+        value.is_some_and(|id| self.exits(id))
     }
 
     fn assignment(
@@ -229,10 +244,15 @@ impl Binder<'_> {
         );
         let ty = self.ty(place);
         let value = self.expr(expr);
+        // A diverging receiver has no address. Its evaluation still happens
+        // before the index and the right hand side.
+        if self.exits(place) && !matches!(self.nodes[place].kind, E::Place(_)) {
+            return Statement::Expression(place);
+        }
         self.coerce(value, &ty);
         if let Some(operator) = compound
             && !expression::arithmetic(operator.kind, &ty)
-            && ty != Type::Error
+            && !matches!(ty, Type::Error | Type::Never)
         {
             self.facts.error(
                 operator.span,

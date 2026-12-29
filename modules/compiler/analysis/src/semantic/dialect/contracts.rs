@@ -1,5 +1,5 @@
 //! Inheritance, engine event contracts and state dispatch have separate rules.
-use super::{Access, Entry, Facts, MemberInfo, MemberKind, Part, World, ast, key};
+use super::{Access, Entry, Facts, MemberInfo, MemberKind, Part, World, ast};
 
 fn same_signature(left: &MemberInfo, right: &MemberInfo) -> bool {
     left.kind == right.kind
@@ -116,26 +116,6 @@ pub(super) fn callable(
             "folio.unknown-event",
             format!("no known event {name}; a new event entry requires export event"),
         );
-    }
-    if (event || access == Access::Export)
-        && let Some(parent) = parent
-    {
-        for ancestor in super::super::world::lineage(world, parent) {
-            if let Some(previous) = ancestor.members.callables.get(&key(name))
-                && previous.name != name
-            {
-                facts.conflict(
-                    at,
-                    "folio.abi-collision",
-                    format!(
-                        "{name} collides with inherited {} after Papyrus case folding",
-                        previous.name
-                    ),
-                    previous.definition,
-                );
-                break;
-            }
-        }
     }
     (if event { Access::Export } else { access }, None)
 }

@@ -24,6 +24,11 @@ impl Binder<'_> {
         args: &[ast::Argument],
         at: SourceSpan,
     ) -> ExprId {
+        if let Some(id) = receiver
+            && self.exits(id)
+        {
+            return id;
+        }
         let here = self.at(name.range);
         let Some(target) = self.callable(receiver, name) else {
             for arg in args {

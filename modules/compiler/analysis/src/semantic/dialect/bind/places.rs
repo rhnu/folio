@@ -96,16 +96,15 @@ impl Binder<'_> {
             },
             ast::ExprKind::Index { receiver, index } => {
                 let array = self.expr(receiver);
+                if self.exits(array) {
+                    return array;
+                }
                 let index = self.expr(index);
                 self.coerce(index, &Type::Int);
                 let ty = match self.ty(array) {
                     Type::Array(element) => {
-                        // New object arrays initially contain none in every slot.
-                        if access == Access::Read {
-                            super::nullable(*element)
-                        } else {
-                            *element
-                        }
+                        // Object slots start empty and can be cleared again.
+                        super::nullable(*element)
                     },
                     Type::Error => return self.missing(at),
                     Type::Nullable(_) => {
@@ -171,14 +170,7 @@ impl Binder<'_> {
                 "parent can only qualify a method call",
             );
         }
-        let current = self.world.entry(&self.scope.owner, &name.text, false);
-        let entry = current.or_else(|| {
-            let Import::Member(owner, member) = self.scope.imports.get(&name.text)? else {
-                return None;
-            };
-            self.world.entry(owner, member, false)
-        });
-        let Some(entry) = entry else {
+        let Some(entry) = self.world.value(self.scope, None, &name.text) else {
             return self.error(
                 at,
                 "folio.unknown-name",
@@ -282,6 +274,7 @@ impl Binder<'_> {
                 "folio.nullable-receiver",
                 "check for none or use ?. before accessing a member",
             ),
+            Type::Never => receiver,
             Type::Error => self.missing(at),
             _ => self.error(
                 here,

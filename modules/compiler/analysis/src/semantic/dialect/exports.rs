@@ -146,3 +146,88 @@ impl Analysis {
             .collect()
     }
 }
+
+/// Compare dispatch names after projecting every ancestor. This includes
+/// declarations written later in the input and properties bound from the CK.
+pub(super) fn check_abi(world: &World, facts: &mut super::Facts) {
+    for (name, unit) in &world.folio.units {
+        if unit.module {
+            continue;
+        }
+        let Some(script) = world.exact_script(name) else {
+            continue;
+        };
+        if !script.dialect.is_identifier(name) {
+            facts.error(
+                unit.span,
+                "folio.export-name",
+                format!("{name} is not a Papyrus script name"),
+            );
+        }
+        for entry in unit
+            .names
+            .members
+            .values()
+            .filter(|entry| entry.runtime() == entry.info.name)
+        {
+            let at = entry.info.definition.expect("source entry");
+            let spelling = entry.runtime();
+            if !script.dialect.is_identifier(spelling) {
+                facts.error(
+                    at,
+                    "folio.export-name",
+                    format!("{spelling} is not a valid Papyrus member name"),
+                );
+            }
+            if entry.callable()
+                && ["OnInit", "OnBeginState", "OnEndState"]
+                    .iter()
+                    .any(|callback| {
+                        callback.eq_ignore_ascii_case(spelling) && *callback != spelling
+                    })
+            {
+                facts.error(
+                    at,
+                    "folio.abi-collision",
+                    format!("{spelling} collides with an engine callback"),
+                );
+            }
+            let Some(parent) = script.parent.as_deref() else {
+                continue;
+            };
+            for base in super::super::world::lineage(world, parent) {
+                let inherited = if let Some(unit) = world.folio.units.get(&base.name) {
+                    unit.names
+                        .members
+                        .values()
+                        .find(|candidate| {
+                            candidate.info.kind.namespace() == entry.info.kind.namespace()
+                                && candidate.runtime().eq_ignore_ascii_case(spelling)
+                        })
+                        .map(|member| (&member.info, member.access == Access::Private))
+                } else {
+                    base.members
+                        .in_namespace(entry.info.kind.namespace())
+                        .get(&key(spelling))
+                        .map(|info| (info, false))
+                };
+                if let Some((previous, hidden)) = inherited {
+                    if previous.name != spelling
+                        || (entry.info.kind == MemberKind::Property && hidden)
+                    {
+                        facts.conflict(
+                            at,
+                            "folio.abi-collision",
+                            format!(
+                                "{spelling} conflicts with inherited {}.{} on Skyrim",
+                                base.name, previous.name
+                            ),
+                            previous.definition,
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}

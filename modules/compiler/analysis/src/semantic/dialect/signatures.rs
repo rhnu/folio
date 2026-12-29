@@ -86,8 +86,9 @@ impl Program<'_> {
         for &part in &self.parts {
             check_imports(world, part, &mut facts);
         }
-        world.folio.facts = facts;
         exports::project(world);
+        exports::check_abi(world, &mut facts);
+        world.folio.facts = facts;
         Ok(())
     }
 }
@@ -534,6 +535,18 @@ fn prepare_part(world: &mut World, part: Part<'_>, facts: &mut Facts) {
                 "folio.parent-case",
                 "parent script names are case-sensitive",
             );
+        }
+    }
+    let names = &mut world
+        .folio
+        .units
+        .get_mut(name)
+        .expect("collected header")
+        .names;
+    for member in &part.fragment.members {
+        if !matches!(member.kind, ast::MemberKind::State(_)) {
+            let access = Access::explicit(&member.modifiers).unwrap_or(Access::Private);
+            names.declared.insert(member.name.text.clone(), access);
         }
     }
     world.folio.scopes[part.scope].imports = imports(world, part, facts);

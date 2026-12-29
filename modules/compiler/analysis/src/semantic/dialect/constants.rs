@@ -7,14 +7,31 @@ use super::{
     assignable, ast, check_type, display, internal, span,
 };
 
+/// A reference to a typed constant keeps its declared type even when the
+/// stored literal is none. Other operations derive their own result type.
+pub(super) struct Folded {
+    pub value: Constant,
+    pub ty: Type,
+}
+
+impl Folded {
+    fn literal(value: Constant) -> Option<Self> {
+        value.value()?;
+        Some(Self {
+            ty: Type::of_literal(&value),
+            value,
+        })
+    }
+}
+
 pub(super) fn evaluate(
     expr: &ast::Expr,
-    resolve: &mut impl FnMut(Option<&ast::Name>, &ast::Name) -> Option<Constant>,
-) -> Option<Constant> {
+    resolve: &mut impl FnMut(Option<&ast::Name>, &ast::Name) -> Option<Folded>,
+) -> Option<Folded> {
     use ast::ExprKind as E;
     let result = match &expr.kind {
         E::Literal(raw) => Constant::from(raw.as_str()),
-        E::Name(name) => resolve(None, name)?,
+        E::Name(name) => return resolve(None, name),
         E::Member {
             receiver,
             name,
@@ -23,18 +40,16 @@ pub(super) fn evaluate(
             let E::Name(owner) = &receiver.kind else {
                 return None;
             };
-            resolve(Some(owner), name)?
+            return resolve(Some(owner), name);
         },
         E::Unary { op, operand } => {
             if op == "-"
                 && let E::Literal(raw) = &operand.kind
             {
                 let value = Constant::from(format!("-{raw}"));
-                if value.value().is_some() {
-                    return Some(value);
-                }
+                return Folded::literal(value);
             }
-            let inner = evaluate(operand, resolve)?;
+            let inner = evaluate(operand, resolve)?.value;
             match (op.as_str(), inner.value()?) {
                 ("!", Value::Bool(v)) => Constant::from((!v).to_string()),
                 ("-", Value::Int(v)) => Constant::from(v.checked_neg()?.to_string()),
@@ -46,12 +61,11 @@ pub(super) fn evaluate(
         E::Binary { left, op, right } => {
             let left = evaluate(left, resolve)?;
             let right = evaluate(right, resolve)?;
-            binary(left.value()?, op, right.value()?)?
+            binary(left.value.value()?, op, right.value.value()?)?
         },
         _ => return None,
     };
-    result.value()?;
-    Some(result)
+    Folded::literal(result)
 }
 
 fn float(value: f32) -> Option<Constant> {
@@ -81,6 +95,14 @@ fn binary(left: &Value, op: &str, right: &Value) -> Option<Constant> {
             "==" => boolean(a == b),
             "!=" => boolean(a != b),
             _ => None,
+        },
+        (Value::Int(a), Value::FloatBits(_)) => {
+            let value = float(a.to_string().parse().ok()?)?;
+            binary(value.value()?, op, right)
+        },
+        (Value::FloatBits(_), Value::Int(b)) => {
+            let value = float(b.to_string().parse().ok()?)?;
+            binary(left, op, value.value()?)
         },
         (Value::FloatBits(a), Value::FloatBits(b)) => {
             let (a, b) = (f32::from_bits(*a), f32::from_bits(*b));
@@ -113,9 +135,9 @@ pub(super) fn resolve(
     facts: &mut Facts,
     qualifier: Option<&ast::Name>,
     name: &ast::Name,
-) -> Option<Constant> {
+) -> Option<Folded> {
     let file = scope.span.file;
-    let (owner, member) = if let Some(qualifier) = qualifier {
+    let owner_name = if let Some(qualifier) = qualifier {
         let owner = match scope.imports.get(&qualifier.text) {
             Some(Import::Owner(owner)) => owner,
             _ => &qualifier.text,
@@ -128,21 +150,22 @@ pub(super) fn resolve(
             binding.definition,
             false,
         );
-        (owner, &name.text)
-    } else if let Some(Import::Member(owner, member)) = scope.imports.get(&name.text) {
-        (owner, member)
+        Some(owner.as_str())
     } else {
-        (&scope.owner, &name.text)
+        None
     };
-    let entry = world.folio.units.get(owner)?.names.members.get(member)?;
+    let entry = world.value(scope, owner_name, &name.text)?;
     if !entry.visible(&scope.owner) {
         return None;
     }
-    facts.reference(span(file, name.range), entry);
-    entry.constant.clone()
+    facts.reference(span(file, name.range), &entry);
+    Some(Folded {
+        value: entry.constant?,
+        ty: entry.info.ty,
+    })
 }
 
-fn folded(world: &World, scope: &Scope, facts: &mut Facts, expr: &ast::Expr) -> Option<Constant> {
+fn folded(world: &World, scope: &Scope, facts: &mut Facts, expr: &ast::Expr) -> Option<Folded> {
     evaluate(expr, &mut |qualifier, name| {
         resolve(world, scope, facts, qualifier, name)
     })
@@ -150,12 +173,12 @@ fn folded(world: &World, scope: &Scope, facts: &mut Facts, expr: &ast::Expr) -> 
 
 pub(super) fn convert(
     world: &World,
-    value: Constant,
+    folded: Folded,
     ty: &Type,
     at: SourceSpan,
     facts: &mut Facts,
 ) -> Option<Constant> {
-    let found = Type::of_literal(&value);
+    let Folded { value, ty: found } = folded;
     if !assignable(world, &found, ty) {
         facts.error(
             at,
@@ -258,7 +281,7 @@ impl Program<'_> {
                 };
                 facts.merge(refs);
                 let at = part.at(name);
-                let ty = declared.unwrap_or_else(|| Type::of_literal(&value));
+                let ty = declared.unwrap_or_else(|| value.ty.clone());
                 if ty == Type::None {
                     facts.error(
                         at,

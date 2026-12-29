@@ -130,6 +130,9 @@ enum Import {
 
 #[derive(Default, PartialEq, Eq)]
 struct Names {
+    // Reserve source names before folding initializers. A later declaration
+    // must shadow an import even if its value has not been evaluated yet.
+    declared: BTreeMap<String, Access>,
     members: BTreeMap<String, Entry>,
     states: BTreeMap<(String, String), Entry>,
 }
@@ -564,6 +567,43 @@ impl World {
                 definition: info.definition,
             })
         }
+    }
+
+    fn value(&self, scope: &Scope, qualifier: Option<&str>, name: &str) -> Option<Entry> {
+        let owner = qualifier.unwrap_or(&scope.owner);
+        if let Some(unit) = self.folio.units.get(owner)
+            && unit.module
+        {
+            if unit.names.declared.contains_key(name) {
+                return unit.names.members.get(name).cloned();
+            }
+        } else {
+            for ancestor in super::world::lineage(self, owner) {
+                if let Some(unit) = self.folio.units.get(&ancestor.name) {
+                    if unit
+                        .names
+                        .declared
+                        .get(name)
+                        .is_some_and(|access| access.visible(&ancestor.name, owner))
+                    {
+                        return unit.names.members.get(name).cloned();
+                    }
+                } else if let Some(info) = ancestor
+                    .members
+                    .properties
+                    .get(&key(name))
+                    .filter(|m| m.name == name)
+                {
+                    return Some(Entry::papyrus(ancestor, info));
+                }
+            }
+        }
+        if qualifier.is_none()
+            && let Some(Import::Member(owner, member)) = scope.imports.get(name)
+        {
+            return self.value(scope, Some(owner), member);
+        }
+        None
     }
 
     fn entry(&self, owner: &str, name: &str, callable: bool) -> Option<Entry> {

@@ -80,6 +80,9 @@ impl Binder<'_> {
             X::Cast { value, ty } => {
                 let value = self.expr(value);
                 let actual = self.ty(value);
+                if self.exits(value) {
+                    return value;
+                }
                 let requested = check_type(self.world, self.scope, self.file, ty, &mut self.facts);
                 if !super::super::super::castable(self.world, base(&actual), base(&requested))
                     && requested != Type::Error
@@ -129,9 +132,12 @@ impl Binder<'_> {
             && matches!(operand.kind, ast::ExprKind::Literal(_))
             && let Some(folded) = constants::evaluate(expr, &mut |_, _| None)
         {
-            return self.literal(at, folded);
+            return self.literal(at, folded.value);
         }
         let id = self.expr(operand);
+        if self.exits(id) {
+            return id;
+        }
         let ty = self.ty(id);
         let operator = match op {
             "!" => {
@@ -173,10 +179,25 @@ impl Binder<'_> {
         };
         let location = self.operator_span(left.range.end, right.range.start, token);
         if matches!(op, Op::And | Op::Or) {
-            return self.logical(left, op, location, right, at);
+            let test = self.logical(left, op, location, right, at);
+            self.flow = test.yes;
+            self.flow.intersect(&test.no);
+            return test.value;
         }
         let left = self.expr(left);
         let right = self.expr(right);
+        if self.exits(left) || self.exits(right) {
+            return self.push(
+                at,
+                Type::Never,
+                E::Binary {
+                    operator: op.at(location),
+                    left,
+                    right,
+                },
+                None,
+            );
+        }
         let a = self.ty(left);
         let b = self.ty(right);
         let equality = matches!(op, Op::Equal | Op::NotEqual);

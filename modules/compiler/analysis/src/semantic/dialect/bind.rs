@@ -330,7 +330,35 @@ impl<'a> Binder<'a> {
 
     fn ty(&self, id: ExprId) -> Type { self.nodes[id].result_type().clone() }
 
+    fn exits(&self, value: ExprId) -> bool { self.nodes[value].ty == Type::Never }
+
+    // Only operands that must run can eliminate the caller's continuation.
+    // Keep the operation and its operands intact for source order and tooling.
+    fn requires_exit(&self, kind: &E) -> bool {
+        match kind {
+            E::Binary {
+                operator,
+                left,
+                right,
+            } => {
+                self.exits(*left)
+                    || (!matches!(operator.kind, Op::And | Op::Or) && self.exits(*right))
+            },
+            E::Call { arguments, .. } => arguments.iter().any(|arg| self.exits(arg.value)),
+            E::Place(Place::Element { index, .. }) => self.exits(*index),
+            E::If { condition, .. } => self.exits(*condition),
+            E::NewArray { length, .. } => self.exits(*length),
+            E::Unary { operand, .. } => self.exits(*operand),
+            _ => false,
+        }
+    }
+
     fn push(&mut self, span: SourceSpan, ty: Type, kind: E, binding: Option<Binding>) -> ExprId {
+        let ty = if self.requires_exit(&kind) {
+            Type::Never
+        } else {
+            ty
+        };
         self.nodes.push_expr(ExpressionFact {
             span,
             ty,
@@ -349,7 +377,10 @@ impl<'a> Binder<'a> {
 
     fn coerce(&mut self, id: ExprId, to: &Type) {
         let from = self.ty(id);
-        if from == *to || matches!(from, Type::Error | Type::Never) || *to == Type::Error {
+        if from == *to
+            || matches!(from, Type::Error | Type::Never)
+            || matches!(to, Type::Error | Type::Never)
+        {
             return;
         }
         if !assignable(self.world, &from, to) {

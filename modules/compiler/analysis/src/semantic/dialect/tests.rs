@@ -234,6 +234,20 @@ fn expression_bodies_converge_but_recursive_inference_does_not_guess() {
 }
 
 #[test]
+fn folded_aliases_keep_nullable_types_and_numeric_widening() {
+    let aliases = "script A; const Empty:A?=none; const Alias=Empty;
+        fn Get():A? { const first=Alias; const second=first; second }
+        const Sum=1+0.25; fn Amount():Float => Sum;";
+    valid(&host(&[aliases]).view());
+    let bad = "script A { pub const Empty:A?=none; } script B { const Invalid:B?=A.Empty; }";
+    assert!(
+        codes(&host(&[bad]).view(), 0)
+            .iter()
+            .any(|c| c == "folio.constant-type")
+    );
+}
+
+#[test]
 fn declaration_local_aliases_resolve_to_distinct_papyrus_functions() {
     let log = "ScriptName Loggers\nFunction Trace(String text) Global Native\nFunction Console(String text) Global Native\n";
     let part1 = "impl A; import Loggers.Trace as Log; fn Init() { Log(\"ready\"); }";
@@ -450,4 +464,95 @@ fn editor_exposure_and_source_access_are_independent() {
     assert_eq!(view.folio_exports()[0].members[0].name, "Quota");
     let bad = host(&["script A; @editor property X: Int => 2;"]).view();
     assert_eq!(codes(&bad, 0), ["folio.editor-property"]);
+}
+
+#[test]
+fn a_right_operand_can_invalidate_the_left_guard() {
+    for body in [
+        "if x != none && { x = none; true } { x } else { self }",
+        "if x == none || { x = none; false } { self } else { x }",
+        "while x != none && { x = none; true } { return x; } self",
+    ] {
+        let text = format!("script A; fn F(a: A?): A {{ var x = a; {body} }}");
+        let v = host(&[&text]).view();
+        assert!(
+            codes(&v, 0).iter().any(|c| c == "folio.type-mismatch"),
+            "{body}: {:?}",
+            v.diagnostics(FileId(0))
+        );
+    }
+    valid(
+        &host(&["script A; fn F(a:A?): A { if !(a == none) && true { a } else { self } }"]).view(),
+    );
+}
+
+#[test]
+fn export_collisions_include_parents_editor_names_and_parameter_labels() {
+    for source in [
+        "script B: A { export fn go(): Int => 2; } script A { export fn Go(): Int => 1; }",
+        "script A; export fn Sum(x:Int, X:Int): Int => x + X;",
+        "script A; export event oninit(x:Int) {}",
+        "script A { @editor property Slot:Int; } script B:A { @editor property slot:Bool; }",
+        "script A { @editor property Slot:Int; } script B:A { export property Slot:Bool; }",
+    ] {
+        let v = host(&[source]).view();
+        assert!(
+            codes(&v, 0).iter().any(|c| c == "folio.abi-collision"),
+            "{source}: {:?}",
+            v.diagnostics(FileId(0))
+        );
+    }
+    valid(&host(&["script A; pub fn Sum(x:Int, X:Int): Int => x + X;"]).view());
+}
+
+#[test]
+fn constants_and_expressions_resolve_the_same_forward_and_inherited_names() {
+    let module = "module M; pub const N:Int = 1;";
+    let source = "script A; import M.N; const Before = N; pub const N:Int = 2; fn Read():Int {const local = N; local-N}";
+    let child = "script B:A; import M.N; const Before = N; fn Read():Int => N;";
+    let v = host(&[module, source, child]).view();
+    valid(&v);
+    let declaration = source.find("N:Int").unwrap();
+    for (file, text) in [(1, source), (2, child)] {
+        for (pos, _) in text.match_indices('N').skip(1) {
+            if file == 1 && pos == declaration {
+                continue;
+            }
+            let found = v.definition(FileId(file), pos).unwrap();
+            assert_eq!((found.file, found.range.start), (FileId(1), declaration));
+        }
+    }
+}
+
+#[test]
+fn required_operands_that_return_end_the_enclosing_expression() {
+    for body in [
+        "var x:Int; x = {return 7;};",
+        "Use({return 7;});",
+        "let x = Use({return 7;});",
+        "while {return 7;} {}",
+        "if {return 7;} {}",
+        "1 + {return 7;};",
+        "let x = new Int[{return 7;}];",
+        "let a = new Int[2]; a[{return 7;}] = 1;",
+        "let a = new A[2]; a[0] = none; return 7;",
+    ] {
+        let source = format!("script A; fn Use(i:Int):Int => i; fn Go():Int {{ {body} }}");
+        valid(&host(&[&source]).view());
+    }
+    for body in [
+        "ok && {return 7;};",
+        "while ok {return 7;}",
+        "if ok {return 7;}",
+        "a?.Use({return 7;});",
+    ] {
+        let source =
+            format!("script A; fn Use(i:Int):Int => i; fn Go(a:A?,ok:Bool):Int {{ {body} }}");
+        let v = host(&[&source]).view();
+        assert!(
+            codes(&v, 0).iter().any(|c| c == "folio.missing-return"),
+            "{body}: {:?}",
+            v.diagnostics(FileId(0))
+        );
+    }
 }
