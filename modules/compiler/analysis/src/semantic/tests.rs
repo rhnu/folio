@@ -66,6 +66,48 @@ fn field_access_and_state_dispatch_use_distinct_namespaces() {
 }
 
 #[test]
+fn state_helpers_and_same_named_values_bind_by_access() {
+    let (issues, scripts) = analyze_sources(&[
+        "ScriptName Example\nInt Property GetState Auto\nInt GotoState\nFunction Run(Example other)\n GetState = 4\n Self.GotoState = GetState\n other.gEtStAtE += Self.GoToState\n String stateName = GetState()\n other.GotoState(\"\")\nEndFunction\n",
+    ]);
+    assert!(issues.is_empty(), "{issues:?}");
+    let bindings: Vec<_> = scripts[0]
+        .expressions()
+        .filter_map(|(_, fact)| fact.binding.as_ref())
+        .map(|binding| &binding.symbol)
+        .collect();
+    for name in ["GetState", "GotoState"] {
+        assert!(
+            bindings.iter().any(
+                |symbol| matches!(symbol, Symbol::Intrinsic { name: called } if called == name)
+            )
+        );
+    }
+    assert!(bindings.iter().any(|symbol| matches!(symbol,
+        Symbol::Member { name, namespace: folio_hir::MemberNamespace::Property, .. } if name == "GetState")));
+    assert!(bindings.iter().any(|symbol| matches!(symbol,
+        Symbol::Member { name, namespace: folio_hir::MemberNamespace::Variable, .. } if name == "GotoState")));
+}
+
+#[test]
+fn state_helper_names_keep_value_access_restrictions() {
+    let (issues, _) = analyze_sources(&[
+        "ScriptName Example\nInt Property GetState = 1 AutoReadOnly\nInt GotoState\nFunction Run(Example other) Global\n Int allowed = other.GetState\n other.GetState = 2\n Int forbidden = other.GotoState\n Int implicit = GetState\n GetState()\nEndFunction\n",
+    ]);
+    for (code, count) in [
+        ("semantic.read-only-property", 1),
+        ("semantic.foreign-variable", 1),
+        ("semantic.instance-member", 2),
+    ] {
+        assert_eq!(
+            issues.iter().filter(|issue| issue.code == code).count(),
+            count,
+            "{issues:?}"
+        );
+    }
+}
+
+#[test]
 fn void_calls_are_statements_even_in_unreachable_code() {
     for prefix in ["", "Return\n"] {
         let text = format!(

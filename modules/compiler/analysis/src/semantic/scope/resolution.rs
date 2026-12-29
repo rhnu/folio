@@ -2,9 +2,34 @@
 use folio_hir::ReceiverKind;
 
 use super::{
+    super::{MemberInfo, ScriptInfo},
     Access, Binding, MemberKind, NameRef, Scope, Symbol, Type, key, lookup_callable_member,
     lookup_member, lookup_state_member, state_runtime_intrinsic_type,
 };
+
+/// Fields and properties remain accessible alongside the generated state methods.
+fn selects_value(access: Access, kind: Option<MemberKind>) -> bool {
+    access != Access::Callee && matches!(kind, Some(MemberKind::Variable | MemberKind::Property))
+}
+
+fn member_binding(
+    name: &NameRef,
+    script: &ScriptInfo,
+    member: &MemberInfo,
+) -> (Type, Option<Binding>) {
+    (
+        member.ty.clone(),
+        Some(Binding {
+            name: name.clone(),
+            symbol: Symbol::Member {
+                namespace: member.kind.namespace(),
+                script: script.name.clone(),
+                name: member.name.clone(),
+            },
+            definition: member.definition,
+        }),
+    )
+}
 
 impl Scope<'_> {
     pub(super) fn resolve_name(
@@ -25,9 +50,10 @@ impl Scope<'_> {
         if let Some(receiver) = self.resolve_receiver(name) {
             return receiver;
         }
-        // These methods are emitted by the compiler and have fixed signatures;
-        // External declarations cannot redefine their meaning.
-        if let Some(ty) = state_runtime_intrinsic_type(&name.text) {
+        let member = self.resolve_script_member(&self.script.name, &name.text, access, None);
+        if !selects_value(access, member.map(|(_, item)| item.kind))
+            && let Some(ty) = state_runtime_intrinsic_type(&name.text)
+        {
             if self.global {
                 self.issue(
                     "semantic.instance-member",
@@ -65,9 +91,7 @@ impl Scope<'_> {
                 }),
             );
         }
-        if let Some((owner, member)) =
-            self.resolve_script_member(&self.script.name, &name.text, access, None)
-        {
+        if let Some((owner, member)) = member {
             if self.global && !member.global {
                 self.issue(
                     "semantic.instance-member",
@@ -76,18 +100,7 @@ impl Scope<'_> {
                 );
                 return (Type::Error, None);
             }
-            return (
-                member.ty.clone(),
-                Some(Binding {
-                    name: name.clone(),
-                    symbol: Symbol::Member {
-                        namespace: member.kind.namespace(),
-                        script: owner.name.clone(),
-                        name: member.name.clone(),
-                    },
-                    definition: member.definition,
-                }),
-            );
+            return member_binding(name, owner, member);
         }
         if let Some(script) = self.world.scripts.get(&key(&name.text)) {
             return (
@@ -148,7 +161,7 @@ impl Scope<'_> {
         name: &str,
         access: Access,
         receiver: Option<ReceiverKind>,
-    ) -> Option<(&'a super::super::ScriptInfo, &'a super::super::MemberInfo)> {
+    ) -> Option<(&'a ScriptInfo, &'a MemberInfo)> {
         if access == Access::Callee
             && let Some(callable) = lookup_callable_member(self.world, script, name)
         {
@@ -166,18 +179,7 @@ impl Scope<'_> {
             .filter(|(_, member)| member.global)
             .collect::<Vec<_>>();
         if let [(owner, member)] = imported.as_slice() {
-            return (
-                member.ty.clone(),
-                Some(Binding {
-                    name: name.clone(),
-                    symbol: Symbol::Member {
-                        namespace: member.kind.namespace(),
-                        script: owner.name.clone(),
-                        name: member.name.clone(),
-                    },
-                    definition: member.definition,
-                }),
-            );
+            return member_binding(name, owner, member);
         }
         if imported.len() > 1 {
             self.issue(
@@ -211,7 +213,15 @@ impl Scope<'_> {
             );
             return (Type::Error, None);
         }
-        if let Some(signature) = crate::intrinsic_signature(&name.text, Some(&owner.ty)) {
+        let member = match &owner.ty {
+            Type::Script(script) => {
+                self.resolve_script_member(script, &name.text, access, Some(kind))
+            },
+            _ => None,
+        };
+        if !selects_value(access, member.map(|(_, item)| item.kind))
+            && let Some(signature) = crate::intrinsic_signature(&name.text, Some(&owner.ty))
+        {
             if kind == ReceiverKind::Script {
                 self.issue(
                     "semantic.instance-member",
@@ -241,9 +251,7 @@ impl Scope<'_> {
             }
             return (Type::Error, None);
         };
-        let Some((script, member)) =
-            self.resolve_script_member(script_name, &name.text, access, Some(kind))
-        else {
+        let Some((script, member)) = member else {
             if self.world.scripts.contains_key(&key(script_name)) {
                 self.issue(
                     "semantic.unknown-member",
@@ -287,17 +295,6 @@ impl Scope<'_> {
             );
             return (Type::Error, None);
         }
-        (
-            member.ty.clone(),
-            Some(Binding {
-                name: name.clone(),
-                symbol: Symbol::Member {
-                    namespace: member.kind.namespace(),
-                    script: script.name.clone(),
-                    name: member.name.clone(),
-                },
-                definition: member.definition,
-            }),
-        )
+        member_binding(name, script, member)
     }
 }

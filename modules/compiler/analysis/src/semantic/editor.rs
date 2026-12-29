@@ -1,5 +1,5 @@
 //! Prefix selection uses indexed checker names before candidate materialization.
-use folio_hir::{ExpressionFact, ReceiverKind};
+use folio_hir::{ExpressionFact, MemberNamespace, ReceiverKind};
 
 use super::{
     AnalysisCancelled, AnalysisView, AnalyzedFile, BTreeMap, BTreeSet, Declaration, FileId,
@@ -92,14 +92,7 @@ pub(crate) fn completion_candidates(
         collector.collect_globals(&imports)?;
     }
     if !globals_only {
-        for candidate in
-            crate::intrinsics::intrinsic_candidates(&Type::Script(receiver_name.into()), prefix)
-        {
-            collector
-                .names
-                .entry(key(symbol_name(&candidate.symbol)))
-                .or_insert_with(|| vec![candidate]);
-        }
+        collector.collect_state_methods(receiver_name);
     }
     checkpoint(cancelled)?;
     Ok(collector.names.into_values().flatten().collect())
@@ -120,6 +113,33 @@ impl<'a> CandidateCollector<'a> {
             indexed_prefix: key(prefix),
             names: BTreeMap::new(),
             cancellation: Cancellation::new(cancelled),
+        }
+    }
+
+    /// Generated methods supersede external signatures but coexist with values.
+    fn collect_state_methods(&mut self, receiver_name: &str) {
+        let receiver = Type::Script(receiver_name.into());
+        for candidate in crate::intrinsics::intrinsic_candidates(&receiver, &self.indexed_prefix) {
+            let entries = self
+                .names
+                .entry(key(symbol_name(&candidate.symbol)))
+                .or_default();
+            if entries
+                .iter()
+                .any(|item| matches!(item.symbol, Symbol::Local { .. } | Symbol::Parameter { .. }))
+            {
+                continue;
+            }
+            entries.retain(|item| {
+                matches!(
+                    item.symbol,
+                    Symbol::Member {
+                        namespace: MemberNamespace::Property | MemberNamespace::Variable,
+                        ..
+                    }
+                )
+            });
+            entries.push(candidate);
         }
     }
 
@@ -258,8 +278,7 @@ impl<'a> CandidateCollector<'a> {
             })) {
                 let candidate = {
                     let symbol = if let Some(state) = state.filter(|_| {
-                        selected.is_some()
-                            && member.kind.namespace() == folio_hir::MemberNamespace::Callable
+                        selected.is_some() && member.kind.namespace() == MemberNamespace::Callable
                     }) {
                         Symbol::StateMember {
                             script: script.name.clone(),

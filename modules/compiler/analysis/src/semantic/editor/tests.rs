@@ -273,6 +273,41 @@ fn callable_end_boundary_retains_parameter_visibility() {
 }
 
 #[test]
+fn state_completion_keeps_the_value_and_the_generated_signature() {
+    let text = "ScriptName User Extends Api\nFunction Run()\n String stateName = GetState()\n Int value = GetState\nEndFunction\n";
+    let api = br#"{
+        "format":"folio-declarations","schema":2,"profile":"papyrus-skyrim",
+        "origin":{"source":"fixture"},
+        "scripts":[{"name":"Api","members":[
+            {"name":"GetState","kind":"property","ty":"Int","access":{"kind":"auto"}},
+            {"name":"GetState","kind":"unknown-callable","return_type":"Bool"}
+        ]}]
+    }"#;
+    let view = external_view(text, api);
+    let file = FileId(0);
+    assert_eq!(view.diagnostics(file).unwrap(), []);
+    let candidates = view
+        .completion_candidates(file, text.rfind("GetState").unwrap(), None, "gets", &|| {
+            false
+        })
+        .unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.iter().any(|item| item.ty == Type::Int
+        && matches!(
+            item.symbol,
+            Symbol::Member {
+                namespace: MemberNamespace::Property,
+                ..
+            }
+        )));
+    assert!(
+        candidates
+            .iter()
+            .any(|item| item.ty == Type::String && matches!(item.symbol, Symbol::Intrinsic { .. }))
+    );
+}
+
+#[test]
 fn external_private_field_cannot_mask_a_property_on_an_object_receiver() {
     let text = "ScriptName User\nInt Function Read(Api other)\n Return other.Value\nEndFunction\n";
     let api = br#"{
