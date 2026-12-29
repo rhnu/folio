@@ -8,6 +8,7 @@ use std::{
 };
 
 use folio_diagnostics::{Diagnostic, Severity};
+use folio_project_model::DependencyKind;
 use folio_project_resolve::{ResolvedProject, io::LoadError};
 use folio_source::FileId;
 use tracing::{debug, info, warn};
@@ -138,6 +139,16 @@ pub struct BuildOutcome {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// PEX directory inputs must survive writes to the current and previous outputs.
+fn pex_roots(project: &ResolvedProject) -> impl Iterator<Item = &Path> {
+    project
+        .loaded()
+        .dependencies
+        .iter()
+        .filter(|dependency| dependency.kind == DependencyKind::Pex)
+        .map(|dependency| dependency.canonical_path.as_path())
+}
+
 /// Recheck the physical selection separately from the API-based cache identity.
 /// An edited input cannot authorize publication even if its new API hashes identically.
 fn verify_current_inputs(
@@ -156,6 +167,7 @@ fn verify_current_inputs(
     };
     if current.loaded().input_snapshots != loaded.input_snapshots
         || current.metadata().output != project.metadata().output
+        || !pex_roots(&current).eq(pex_roots(project))
         || command_fingerprint(&current, compiler_identity, decisions) != command_key
     {
         return Err(BuildError::InputsChanged);
@@ -273,6 +285,8 @@ pub fn build_project(
     let decisions = target.decision_keys();
     let command_key = command_fingerprint(project, compiler_identity, &decisions);
     let (build_root, cache_root) = output::managed_paths(project_root)?;
+    let pex_inputs = pex_roots(project).collect::<Vec<_>>();
+    output::check_private_inputs(&build_root, &cache_root, &pex_inputs)?;
     let lock = output::BuildLock::acquire(&build_root)?;
     let prior = output::read_index(&build_root)?;
     if let output::IndexRead::Complete(previous) = &prior
@@ -332,7 +346,7 @@ pub fn build_project(
     if cancelled.load(Ordering::Relaxed) {
         return Err(BuildError::Cancelled);
     }
-    output::publish_project(project_root, &build_root, previous, &success)?;
+    output::publish_project(project_root, &build_root, previous, &success, &pex_inputs)?;
     generations.committed(&success);
     Ok(BuildOutcome {
         success,

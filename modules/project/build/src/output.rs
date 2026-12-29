@@ -16,7 +16,7 @@ mod publication;
 mod retention;
 
 pub use index::{IndexRead, read_index, verify_success};
-pub use publication::publish_project;
+pub(crate) use publication::{check_private_inputs, publish_project};
 pub(crate) use retention::Generations;
 
 /// Persisted provenance for one generated PEX.

@@ -1,7 +1,7 @@
 //! Output ownership checks, staged installation, and ordinary-failure rollback.
 
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
@@ -32,8 +32,42 @@ struct Change<'a> {
     source: Option<Revision<'a>>,
 }
 
+/// Visible outputs are flat, but private generation and cache cleanup can
+/// affect files anywhere below their managed directories.
+#[derive(Clone, Copy)]
+enum WriteScope {
+    Flat,
+    Recursive,
+}
+
+/// Check before staging or pruning any private entry, including on failure.
+pub(crate) fn check_private_inputs(
+    build: &Path,
+    cache: &Path,
+    pex_roots: &[&Path],
+) -> Result<(), OutputError> {
+    if pex_roots.is_empty() {
+        return Ok(());
+    }
+    let mut spellings = Spellings::default();
+    for directory in [build, cache] {
+        spellings.check_inputs(
+            &canonical_directory(directory)?,
+            pex_roots,
+            WriteScope::Recursive,
+        )?;
+    }
+    Ok(())
+}
+
+fn canonical_directory(directory: &Path) -> Result<PathBuf, OutputError> {
+    fs::canonicalize(directory)
+        .map_err(|cause| error("resolve publication directory", directory, cause))
+}
+
 /// Publish the complete selected set to the configured output, preserving unrelated files.
 /// Normal failures restore the prior files whenever no other writer has taken their place.
+/// The canonical PEX dependency roots cover all binary inputs scanned recursively.
 ///
 /// # Errors
 /// Returns an error for unsafe outputs, ownership or digest conflicts, staging failures, or publication failures.
@@ -42,6 +76,7 @@ pub fn publish_project(
     build: &Path,
     previous: Option<&SuccessRecord>,
     result: &SuccessRecord,
+    pex_roots: &[&Path],
 ) -> Result<(), OutputError> {
     if !verify_success(build, result)? {
         return Err(error(
@@ -51,7 +86,7 @@ pub fn publish_project(
         ));
     }
     let output = output_directory(project_root, &result.output)?;
-    let changes = preflight(project_root, build, previous, result, &output)?;
+    let changes = preflight(project_root, build, previous, result, &output, pex_roots)?;
     let mut staging = Staging::default();
     let mut pending = changes
         .into_iter()
@@ -94,6 +129,43 @@ struct Spellings {
 }
 
 impl Spellings {
+    fn check_inputs(
+        &mut self,
+        directory: &Path,
+        pex_roots: &[&Path],
+        scope: WriteScope,
+    ) -> Result<(), OutputError> {
+        for root in pex_roots {
+            if self.contains(root, directory)?
+                || matches!(scope, WriteScope::Recursive) && self.contains(directory, root)?
+            {
+                return Err(error(
+                    "protect PEX inputs",
+                    directory,
+                    format!("publication would modify PEX dependency {}", root.display()),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Both paths are canonical. On volumes that preserve the caller's spelling,
+    /// only a unique directory entry can establish a case-insensitive alias.
+    fn contains(&mut self, root: &Path, path: &Path) -> Result<bool, OutputError> {
+        if path.starts_with(root) {
+            return Ok(true);
+        }
+        let mut components = path.components();
+        if !root.components().all(|part| {
+            components
+                .next()
+                .is_some_and(|other| part.as_os_str().eq_ignore_ascii_case(other.as_os_str()))
+        }) {
+            return Ok(false);
+        }
+        self.unique_alias(root, path)
+    }
+
     fn destination_key(
         &mut self,
         owned: &Owned<'_>,
@@ -205,6 +277,7 @@ fn preflight<'a>(
     previous: Option<&'a SuccessRecord>,
     result: &'a SuccessRecord,
     output: &Path,
+    pex_roots: &[&Path],
 ) -> Result<Vec<Change<'a>>, OutputError> {
     let mut owned = owned_outputs(project_root, previous)?;
     let mut spellings = Spellings::default();
@@ -228,7 +301,29 @@ fn preflight<'a>(
         prior: Some(prior),
         source: None,
     }));
+    if !pex_roots.is_empty() {
+        for directory in changed_directories(&changes) {
+            spellings.check_inputs(
+                &canonical_directory(directory)?,
+                pex_roots,
+                WriteScope::Flat,
+            )?;
+        }
+    }
     Ok(changes)
+}
+
+/// Include stale removals in the previous output as well as additions and
+/// replacements. A matching artifact left in place does not touch its inputs.
+fn changed_directories<'a>(changes: &'a [Change<'_>]) -> BTreeSet<&'a Path> {
+    changes
+        .iter()
+        .flat_map(|change| {
+            std::iter::once(change.destination.as_path())
+                .chain(change.prior.as_ref().map(|old| old.path.as_path()))
+        })
+        .filter_map(Path::parent)
+        .collect()
 }
 
 fn select<'a>(
