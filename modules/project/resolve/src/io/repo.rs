@@ -7,7 +7,7 @@ use std::{
 
 use folio_format_declarations::DeclarationFormat;
 
-use super::{InputSnapshot, LoadError, Path, PathBuf, decode, fs, info, io, manifest, scan};
+use super::{LoadError, Path, PathBuf, Snapshots, decode, fs, info, io, manifest, scan};
 
 #[derive(Clone, Debug)]
 pub struct FolioHome {
@@ -124,7 +124,7 @@ impl FolioHome {
     pub(super) fn locate(
         &self,
         key: &str,
-        snapshots: &mut Vec<InputSnapshot>,
+        snapshots: &mut Snapshots,
     ) -> Result<PathBuf, LoadError> {
         manifest::validate_repo_key(key).map_err(|reason| LoadError::InvalidPath {
             path: PathBuf::from(key),
@@ -137,10 +137,7 @@ impl FolioHome {
             let exists = candidate
                 .try_exists()
                 .map_err(|cause| io("inspect repository declaration", candidate, cause))?;
-            snapshots.push(InputSnapshot::Probe {
-                path: candidate.clone(),
-                exists,
-            });
+            snapshots.probe(candidate, exists);
             if exists {
                 existing.push(candidate.clone());
             }
@@ -153,10 +150,7 @@ impl FolioHome {
                 reason: "repository declaration is not a file",
             });
         }
-        snapshots.push(InputSnapshot::Resolution {
-            path,
-            canonical_path: actual.clone(),
-        });
+        snapshots.resolution(path, &actual);
         info!(key, path = %actual.display(), "located repository declaration");
         Ok(actual)
     }
@@ -174,8 +168,11 @@ impl FolioHome {
             return Ok(Vec::new());
         }
         let root = self.contained(&self.repo())?;
-        let mut snapshots = Vec::new();
-        let files = scan::collect_files(&root, &["fdecl".into(), "json".into()], &mut snapshots)?;
+        let files = scan::collect_files(
+            &root,
+            &["fdecl".into(), "json".into()],
+            &mut Snapshots::default(),
+        )?;
         files
             .into_iter()
             .map(|(key, path)| {

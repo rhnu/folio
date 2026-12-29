@@ -30,7 +30,7 @@ pub use scan::{
     InputSnapshot, SnapshotEntry, SnapshotEntryKind, decode_source, relative_portable,
     verify_snapshots,
 };
-use scan::{canonical_file, collect_sources, io, path_key, read_bytes};
+use scan::{Snapshots, canonical_file, collect_sources, io, path_key, read_bytes};
 pub use watch::WatchPlan;
 
 pub const MANIFEST_FILE: &str = "folio.toml";
@@ -68,7 +68,7 @@ pub struct RootSources {
 /// The syntax tools and compiler share one manifest reader, including BOM handling.
 fn read_manifest(
     path: &Path,
-    snapshots: &mut Vec<InputSnapshot>,
+    snapshots: &mut Snapshots,
 ) -> Result<folio_project_model::Manifest, LoadError> {
     let bytes = read_bytes(path, snapshots)?;
     let text = std::str::from_utf8(&bytes).map_err(|cause| LoadError::SourceDeclarations {
@@ -93,7 +93,7 @@ pub fn manifest_dialect(path: &Path) -> Result<PapyrusDialect, LoadError> {
 /// Reports a missing, unreadable or invalid explicit manifest.
 pub fn editor_manifest(path: &Path) -> Result<folio_project_model::Manifest, LoadError> {
     let path = discover(Path::new("."), Some(path))?;
-    read_manifest(&path, &mut Vec::new())
+    read_manifest(&path, &mut Snapshots::default())
 }
 
 /// Load only editable sources for tools that do not require dependency APIs.
@@ -108,9 +108,9 @@ pub fn load_root_sources(start: &Path, explicit: Option<&Path>) -> Result<RootSo
     let path = discover(start, explicit)?;
     let base = path.parent().expect("canonical manifest has parent");
     let key = path_key(&path)?;
-    let manifest = read_manifest(&path, &mut Vec::new())?;
+    let manifest = read_manifest(&path, &mut Snapshots::default())?;
     validate_workspace_directory(base, &manifest.source_path.value, true)?;
-    let mut snapshots = Vec::new();
+    let mut snapshots = Snapshots::default();
     let (_, inputs) = collect_sources(
         base,
         &manifest.source_path.value,
@@ -120,6 +120,7 @@ pub fn load_root_sources(start: &Path, explicit: Option<&Path>) -> Result<RootSo
         &mut snapshots,
     )?;
     let with_bom = snapshots
+        .into_records()
         .into_iter()
         .filter_map(|snapshot| match snapshot {
             InputSnapshot::File { path, bytes } if bytes.starts_with("\u{feff}".as_bytes()) => {
@@ -385,7 +386,7 @@ fn load_inputs(
     psc: &mut PscBuffers<'_>,
     progress: &mut dyn FnMut(LoadProgress<'_>) -> bool,
 ) -> Result<LoadedProject, LoadError> {
-    let mut snapshots = Vec::new();
+    let mut snapshots = Snapshots::default();
     let manifest = discover(start, explicit).and_then(|path| {
         let manifest = read_manifest(&path, &mut snapshots)?;
         Ok((path, manifest))
@@ -427,6 +428,7 @@ fn load_inputs(
         manifest,
         source_files,
     };
+    let snapshots = snapshots.into_records();
     verify_snapshots(&snapshots)?;
     Ok(LoadedProject {
         root_key,

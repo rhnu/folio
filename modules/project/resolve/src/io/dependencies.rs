@@ -5,8 +5,8 @@ use folio_project_model::{DeclarationLocation, DeclaredScript, DependencySpec};
 use tracing::debug;
 
 use super::{
-    Arc, BTreeMap, DependencyKind, FolioHome, InputSnapshot, LoadError, LoadProgress,
-    LoadedDependency, LoadedSourceInput, PapyrusDialect, Path, PathBuf, SourceEncoding, SourceId,
+    Arc, BTreeMap, DependencyKind, FolioHome, LoadError, LoadProgress, LoadedDependency,
+    LoadedSourceInput, PapyrusDialect, Path, PathBuf, Snapshots, SourceEncoding, SourceId,
     canonical_file, collect_sources, read_bytes, scan, verify_snapshots,
 };
 
@@ -68,7 +68,7 @@ pub(super) fn load_dependencies(
     home: &FolioHome,
     cache: &mut LoadCache,
     psc: &mut PscBuffers<'_>,
-    snapshots: &mut Vec<InputSnapshot>,
+    snapshots: &mut Snapshots,
     progress: &mut dyn FnMut(LoadProgress<'_>) -> bool,
 ) -> Result<LoadedDependencies, LoadError> {
     let mut dependencies = Vec::new();
@@ -95,10 +95,7 @@ pub(super) fn load_dependencies(
         } else {
             let path = base.join(declared);
             let canonical_path = canonical_file(&path)?;
-            snapshots.push(InputSnapshot::Resolution {
-                path,
-                canonical_path: canonical_path.clone(),
-            });
+            snapshots.resolution(path, &canonical_path);
             canonical_path
         };
         let source_key = format!("dependency:{index}");
@@ -208,7 +205,7 @@ impl Inputs {
     fn read(
         specification: &DependencySpec,
         path: &Path,
-        snapshots: &mut Vec<InputSnapshot>,
+        snapshots: &mut Snapshots,
     ) -> Result<Self, LoadError> {
         match specification.kind {
             DependencyKind::Psc | DependencyKind::Pex => {
@@ -319,7 +316,7 @@ pub fn generate_psc_directory(
     dialect: PapyrusDialect,
     encoding: SourceEncoding,
 ) -> Result<DeclarationBundle, LoadError> {
-    let mut snapshots = Vec::new();
+    let mut snapshots = Snapshots::default();
     let (_, inputs) = collect_sources(
         root,
         "",
@@ -339,7 +336,7 @@ pub fn generate_psc_directory(
             path: root.to_owned(),
             cause,
         })?;
-    verify_snapshots(&snapshots)?;
+    verify_snapshots(&snapshots.into_records())?;
     Ok(bundle)
 }
 
