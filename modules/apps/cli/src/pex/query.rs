@@ -169,7 +169,7 @@ pub(super) fn run(
     reports.discover(&inventory)?;
     for input in &inventory.inputs {
         let mut row = Record::from_input(input);
-        if let Err(error) = search(input, &mut row, &scope.selection, &op) {
+        if let Err(error) = search(input, &mut row, &scope.selection, &op, reports.json()) {
             row.failed(error);
         }
         reports.push(&row)?;
@@ -182,6 +182,7 @@ fn search(
     row: &mut Record,
     selection: &Selection,
     op: &Operation<'_>,
+    json: bool,
 ) -> Result<(), Failure> {
     let inspection =
         PexFile::inspect_bytes(&input.read()?).map_err(|e| Failure::invalid(e.to_string()))?;
@@ -216,20 +217,27 @@ fn search(
                 render(&mut message, hit).expect("String writes are infallible");
                 row.warn(hit.status.unwrap_or(hit.kind), message.trim());
             }
-            writeln!(
-                row.text,
-                "  {} findings, {unverified} dependency sites unverified",
-                issues.len()
-            )
-            .expect("String writes are infallible");
-            row.result = json!({"findings":issues,"unverified":unverified});
+            if json {
+                row.result = json!({"findings":issues,"unverified":unverified});
+            } else {
+                writeln!(
+                    row.text,
+                    "  {} findings, {unverified} dependency sites unverified",
+                    issues.len()
+                )
+                .expect("String writes are infallible");
+            }
             return Ok(());
         },
     };
-    for hit in &hits {
-        render(&mut row.text, hit).expect("String writes are infallible");
+    row.matches = Some(hits.len());
+    if json {
+        row.result = json!({"count":hits.len(),"matches":hits});
+    } else {
+        for hit in &hits {
+            render(&mut row.text, hit).expect("String writes are infallible");
+        }
     }
-    row.result = json!({"count":hits.len(),"matches":hits});
     Ok(())
 }
 

@@ -62,7 +62,7 @@ The CK dialect targets PapyrusAssembler. It can lose original string indices, he
 
 `-o` or `--output` selects a new file or a directory. Batch output retains relative paths and the archive name. The [destination planner](../../modules/apps/cli/src/pex/destination.rs) rejects colliding paths, unsafe member names and existing files. A failed item leaves other independent items available. Without a destination a single disassembly or source export prints the listing to stdout and its diagnostics to stderr.
 
-`--format json` writes one [versioned report](../../modules/apps/cli/src/pex/report.rs) with `schema: 1`, an `items` array and a `summary` containing item, failure and warning counts. Each record identifies its source, optional archive member and output path, diagnostics and any available result. Discovery errors also have records. Warnings permit success. Incomplete results and invalid content return 2. I/O failures return 1.
+`--format json` writes one [versioned report](../../modules/apps/cli/src/pex/report.rs) with `schema: 1`, an `items` array and a `summary` containing item, failure and warning counts. Each record identifies its source, optional archive member and output path, diagnostics and any available result. Discovery errors also have records. For `find`, `refs` and `deps`, text output omits sources with neither matches nor diagnostics. JSON retains them. Both formats summarize matches and the number of matching items. Warnings permit success. Incomplete results and invalid content return 2. I/O failures return 1.
 
 ## Formatting
 

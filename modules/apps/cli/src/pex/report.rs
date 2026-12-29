@@ -65,6 +65,8 @@ pub(super) struct Record {
     pub(super) text: String,
     #[serde(skip)]
     pub(super) io: bool,
+    #[serde(skip)]
+    pub(super) matches: Option<usize>,
 }
 
 impl Record {
@@ -136,6 +138,8 @@ pub(super) struct Reports<'a, W> {
     warned: usize,
     io: bool,
     listing: bool,
+    matches: Option<usize>,
+    matched_items: usize,
 }
 
 impl<'a, W: Write> Reports<'a, W> {
@@ -158,6 +162,8 @@ impl<'a, W: Write> Reports<'a, W> {
             warned: 0,
             io: false,
             listing: false,
+            matches: None,
+            matched_items: 0,
         }
     }
 
@@ -211,10 +217,19 @@ impl<'a, W: Write> Reports<'a, W> {
         self.io |= row.io;
         self.failed += usize::from(!row.errors.is_empty());
         self.warned += row.warnings.len();
+        if let Some(count) = row.matches {
+            *self.matches.get_or_insert(0) += count;
+            self.matched_items += usize::from(count > 0);
+        }
         Ok(())
     }
 
     fn print(&mut self, row: &Record) -> std::io::Result<()> {
+        // A search across a BSA can skip thousands of clean, empty rows.
+        // Keep diagnostics and all per-source records in the JSON stream.
+        if row.matches == Some(0) && row.warnings.is_empty() && row.errors.is_empty() {
+            return Ok(());
+        }
         if !self.listing {
             if let Some(path) = &row.output {
                 writeln!(self.out, "{} -> {}", row.source, path.display())?;
@@ -266,19 +281,34 @@ impl<'a, W: Write> Reports<'a, W> {
                 ..Record::default()
             })?;
         }
-        match self.format {
-            OutputFormat::Json => {
-                let summary =
+        match (self.format, self.matches) {
+            (OutputFormat::Json, hits) => {
+                let mut summary =
                     json!({"items":self.total,"failed":self.failed,"warnings":self.warned});
+                if let Some(count) = hits {
+                    summary["matches"] = json!(count);
+                    summary["matched_items"] = json!(self.matched_items);
+                }
                 writeln!(self.out, "],\"summary\":{summary}}}").map_err(CliError::Output)?;
             },
-            OutputFormat::Text if !self.listing && self.total > 1 => writeln!(
+            (OutputFormat::Text, Some(count)) => writeln!(
+                self.out,
+                "{count} {} in {} of {} {}, {} failed, {} warnings",
+                if count == 1 { "match" } else { "matches" },
+                self.matched_items,
+                self.total,
+                if self.total == 1 { "item" } else { "items" },
+                self.failed,
+                self.warned
+            )
+            .map_err(CliError::Output)?,
+            (OutputFormat::Text, None) if !self.listing && self.total > 1 => writeln!(
                 self.out,
                 "{} items, {} failed, {} warnings",
                 self.total, self.failed, self.warned
             )
             .map_err(CliError::Output)?,
-            OutputFormat::Text => {},
+            (OutputFormat::Text, None) => {},
         }
         Ok(if self.io {
             ExitCode::FAILURE

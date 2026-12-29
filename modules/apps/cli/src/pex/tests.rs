@@ -54,6 +54,34 @@ fn report_preserves_partial_results_and_returns_failure() {
 }
 
 #[test]
+fn searches_count_every_source_but_only_print_hits_and_diagnostics() {
+    let render = |format| {
+        let mut buffer = Vec::new();
+        let mut reports = Reports::new(&mut buffer, format);
+        for (source, matches) in [("quiet.pex", 0), ("found.pex", 2), ("flagged.pex", 0)] {
+            let mut row = Record {
+                source: source.into(),
+                matches: Some(matches),
+                ..Record::default()
+            };
+            if source == "flagged.pex" {
+                row.warn("debug", "unknown line");
+            }
+            reports.push(&row).unwrap();
+        }
+        assert_eq!(reports.finish().unwrap(), std::process::ExitCode::SUCCESS);
+        String::from_utf8(buffer).unwrap()
+    };
+    let summary = render(OutputFormat::Text);
+    assert!(!summary.contains("quiet.pex"));
+    assert!(summary.contains("found.pex") && summary.contains("flagged.pex"));
+    let data: serde_json::Value = serde_json::from_str(&render(OutputFormat::Json)).unwrap();
+    assert_eq!(data["items"].as_array().unwrap().len(), 3);
+    assert_eq!(data["summary"]["matched_items"], 1);
+    assert_eq!(data["summary"]["matches"], 2);
+}
+
+#[test]
 fn text_warnings_locate_the_input_and_field_when_comparing_versions() {
     let mut buffer = Vec::new();
     let mut reports = Reports::new(&mut buffer, OutputFormat::Text);

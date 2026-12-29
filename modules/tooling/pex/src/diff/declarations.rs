@@ -48,11 +48,11 @@ fn header(a: &Side<'_>, b: &Side<'_>, out: &mut Vec<Change>) {
             .take_while(|(x, y)| x == y)
             .count();
         let describe = |side: &Side<'_>| {
-            format!(
-                "{} entries, #{first} = {:?}",
-                side.symbols.len(),
-                side.labels.get(first)
-            )
+            let entry = side
+                .labels
+                .get(first)
+                .map_or_else(|| "<end>".to_owned(), |label| format!("{label:?}"));
+            format!("{} entries, #{first} = {entry}", side.symbols.len())
         };
         record(out, "layout", "string-table", describe(a), describe(b));
     }
@@ -292,19 +292,19 @@ fn debug(a: &Side<'_>, b: &Side<'_>, out: &mut Vec<Change>) {
             (b, new.expect("a debug pair has at least one side"))
         };
         let label = |id: PexStringId| side.name(id);
+        let state = label(entry.state_name);
         let path = format!(
             "debug.{}.{}.{}.{:?}",
             label(entry.object_name),
-            label(entry.state_name),
+            if state.is_empty() { "<default>" } else { state },
             label(entry.function_name),
             entry.function_type
         );
         let describe = |record: &PexDebugFunctionInfo| {
-            format!(
-                "{} lines, [{first}] = {:?}",
-                lines(record).len(),
-                lines(record).get(first)
-            )
+            let line = lines(record)
+                .get(first)
+                .map_or_else(|| "<end>".to_owned(), ToString::to_string);
+            format!("{} lines, [{first}] = {line}", lines(record).len())
         };
         out.push(Change::new(
             "metadata",
