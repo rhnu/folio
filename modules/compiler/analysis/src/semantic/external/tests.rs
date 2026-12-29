@@ -56,6 +56,45 @@ fn selected_external_states_and_callbacks_must_accept_the_dispatched_arguments()
 }
 
 #[test]
+fn cancelled_external_state_validation_retries_without_partial_diagnostics() {
+    use std::cell::Cell;
+
+    let methods = (0..256)
+        .map(|i| format!(r#"{{"name":"Missing{i}","kind":"function"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let host = with_external(&format!(
+        r#"{{"name":"Api","states":[{{"name":"Busy","members":[{methods}]}}]}}"#
+    ));
+    let view = host.view();
+    let external = &view.external_declarations;
+    let world = World {
+        scripts: BTreeMap::from([("api".into(), Arc::clone(&external.entries[0].info))]),
+    };
+    // A single project entry must still yield during its state-member checks.
+    let polls = Cell::new(0);
+    let interrupted = external.validate_world(&world, &BTreeMap::new(), &|| {
+        polls.set(polls.get() + 1);
+        polls.get() >= 4
+    });
+    assert!(matches!(interrupted, Err(AnalysisCancelled)));
+
+    let retried = external
+        .validate_world(&world, &BTreeMap::new(), &|| false)
+        .unwrap();
+    assert_eq!(retried.len(), 256);
+    assert!(
+        retried
+            .iter()
+            .all(|issue| issue.code == "semantic.state-contract")
+    );
+    let cached = external
+        .validate_world(&world, &BTreeMap::new(), &|| false)
+        .unwrap();
+    assert!(Arc::ptr_eq(&retried, &cached));
+}
+
+#[test]
 fn unknown_pex_kinds_preserve_known_callable_and_lifecycle_signature_checks() {
     let host = with_external(
         r#"{"name":"Api","members":[
@@ -144,7 +183,7 @@ fn body_and_member_changes_reuse_external_validation_but_source_headers_invalida
     let first = host.view();
     let initial = first
         .external_declarations
-        .validate_world(&first.semantic().world, &|| false)
+        .validate_world(&first.semantic().world, &first.semantic().roots, &|| false)
         .unwrap();
     assert!(initial.is_empty());
     host.upsert(
@@ -157,7 +196,9 @@ fn body_and_member_changes_reuse_external_validation_but_source_headers_invalida
     let second = host.view();
     let reused = second
         .external_declarations
-        .validate_world(&second.semantic().world, &|| false)
+        .validate_world(&second.semantic().world, &second.semantic().roots, &|| {
+            false
+        })
         .unwrap();
     assert!(Arc::ptr_eq(&initial, &reused));
     host.upsert(
@@ -170,7 +211,7 @@ fn body_and_member_changes_reuse_external_validation_but_source_headers_invalida
     let third = host.view();
     let changed = third
         .external_declarations
-        .validate_world(&third.semantic().world, &|| false)
+        .validate_world(&third.semantic().world, &third.semantic().roots, &|| false)
         .unwrap();
     assert!(
         changed

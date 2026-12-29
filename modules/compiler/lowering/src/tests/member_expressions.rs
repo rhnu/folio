@@ -17,7 +17,7 @@ fn read_only_getter_and_inlined_read_share_the_decoded_string() {
         member.symbol.clone(),
     );
     let mut input = body.returns(read);
-    input.members.push(member);
+    input.members_mut().push(member);
     let output = support::lower(&input);
     for function in [
         output.properties[0].getter.as_ref().unwrap(),
@@ -65,7 +65,7 @@ fn read_only_none_keeps_the_declared_array_type_for_length_and_indexing() {
         ],
         Type::Int,
     );
-    input.members.push(member);
+    input.members_mut().push(member);
     let output = support::lower(&input);
     let function = source_function(&output, "Use");
     let arrays = operations(function)
@@ -99,7 +99,7 @@ fn qualified_field_returns_apply_the_contextual_conversion() {
             }],
             return_type,
         );
-        input.members.push(MemberFact {
+        input.members_mut().push(MemberFact {
             symbol: symbol(MemberNamespace::Variable, "amount"),
             kind: MemberKind::Variable,
             ty: Type::Float,
@@ -143,17 +143,19 @@ fn a_parameter_keeps_its_source_name_when_the_field_is_never_accessed() {
             },
         );
         let mut input = body.returns(value);
-        input.members[0].kind = MemberKind::Function {
+        input.members_mut()[0].kind = MemberKind::Function {
             global,
             native: false,
             event: false,
         };
-        input.members[0].parameters.push(folio_hir::ParameterFact {
-            name: "X".into(),
-            ty: Type::Int,
-            default: ParameterDefault::Required,
-            span: span(),
-        });
+        input.members_mut()[0]
+            .parameters
+            .push(folio_hir::ParameterFact {
+                name: "X".into(),
+                ty: Type::Int,
+                default: ParameterDefault::Required,
+                span: span(),
+            });
         support::with_field(&mut input);
         let script = support::lower(&input);
         let function = source_function(&script, "Use");
@@ -184,13 +186,15 @@ fn explicit_self_and_a_parameter_with_the_same_name_have_distinct_storage() {
         }],
         Type::Void,
     );
-    input.members[0].parameters.push(folio_hir::ParameterFact {
-        name: "Counter".into(),
-        ty: Type::Int,
-        default: ParameterDefault::Required,
-        span: span(),
-    });
-    input.members.push(MemberFact {
+    input.members_mut()[0]
+        .parameters
+        .push(folio_hir::ParameterFact {
+            name: "Counter".into(),
+            ty: Type::Int,
+            default: ParameterDefault::Required,
+            span: span(),
+        });
+    input.members_mut().push(MemberFact {
         symbol: symbol(MemberNamespace::Variable, "counter"),
         kind: MemberKind::Variable,
         ty: Type::Int,

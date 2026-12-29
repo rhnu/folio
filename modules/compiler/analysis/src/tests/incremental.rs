@@ -79,6 +79,81 @@ EndProperty
 }
 
 #[test]
+fn changed_callers_read_shared_ancestors_and_unchanged_source_signatures() {
+    let mut host = AnalysisHost::new();
+    let parent = "ScriptName Base\nInt Property Count Auto\n";
+    let provider = "ScriptName Library\nInt Function Read() Global Native\n";
+    let child = "ScriptName Child Extends Base\nInt Function Use()\n Return Count\nEndFunction\n";
+    replace_source(&mut host, 0, 1, parent);
+    replace_source(&mut host, 1, 1, provider);
+    replace_source(&mut host, 2, 1, child);
+    replace_source(&mut host, 3, 1, "ScriptName Sibling Extends Base\n");
+    let first = host.view();
+    let base = first.hir(FileId(0)).unwrap();
+    let sibling = first.hir(FileId(3)).unwrap();
+    assert!(Arc::ptr_eq(&sibling.ancestor_members[0], &base.members));
+    let changed = child.replace("Return Count", "Return Count + Library.Read()");
+    replace_source(&mut host, 2, 2, &changed);
+    let updated = host.view();
+    let file = FileId(2);
+    assert_eq!(updated.diagnostics(file).unwrap(), []);
+    let script = updated.hir(file).unwrap();
+    assert!(Arc::ptr_eq(&script.ancestor_members[0], &base.members));
+    assert!(Arc::ptr_eq(&sibling, &updated.hir(FileId(3)).unwrap()));
+    assert_eq!(script.referenced_members.len(), 1);
+    assert_eq!(script.referenced_members[0].span.file, FileId(1));
+    assert_eq!(
+        updated
+            .definition(file, changed.find("Count").unwrap())
+            .unwrap()
+            .range
+            .start,
+        parent.find("Count").unwrap()
+    );
+    assert_eq!(
+        updated
+            .definition(file, changed.find("Read").unwrap())
+            .unwrap()
+            .range
+            .start,
+        provider.find("Read").unwrap()
+    );
+
+    replace_source(&mut host, 0, 2, "ScriptName Base\n");
+    let missing = host.view();
+    assert!(
+        missing
+            .hir(file)
+            .unwrap()
+            .inherited_members()
+            .next()
+            .is_none()
+    );
+    assert_ne!(
+        missing.diagnostics(file).unwrap(),
+        [] as [folio_diagnostics::Diagnostic; 0]
+    );
+}
+
+#[test]
+fn a_new_earlier_duplicate_cannot_reuse_the_displaced_script() {
+    let mut host = AnalysisHost::new();
+    let file = FileId(1);
+    replace_source(&mut host, 1, 1, "ScriptName Original\nInt amount\n");
+    let before = host.view();
+    assert_eq!(before.diagnostics(file).unwrap(), []);
+    replace_source(&mut host, 0, 1, "ScriptName ORIGINAL\n");
+    let after = host.view();
+    let issues = after.diagnostics(file).unwrap();
+    let duplicate = issues
+        .iter()
+        .find(|d| d.code == "semantic.duplicate-script")
+        .unwrap();
+    assert_eq!(duplicate.related[0].span.file, FileId(0));
+    assert_eq!(after.diagnostics(FileId(0)).unwrap(), []);
+}
+
+#[test]
 fn a_body_edit_preserves_callers_but_a_changed_contract_rebinds_them() {
     let mut host = AnalysisHost::new();
     replace_source(

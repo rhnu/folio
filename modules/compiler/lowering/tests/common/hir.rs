@@ -49,7 +49,7 @@ pub(super) fn callable(text: &str, ty: Type, native: bool) -> MemberFact {
 pub(super) fn script(members: Vec<MemberFact>) -> Script {
     Script {
         name: Some(name(SCRIPT)),
-        members,
+        members: members.into(),
         ..Default::default()
     }
 }
@@ -156,7 +156,7 @@ impl TestBody {
             nodes: self.nodes,
             entry,
         });
-        source.members.push(member);
+        source.members_mut().push(member);
     }
 
     pub(super) fn program(self, statements: Vec<Statement>, return_type: Type) -> Script {

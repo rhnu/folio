@@ -7,9 +7,9 @@ pub mod output;
 pub mod plan;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use folio_analysis::{AnalysisHost, AnalysisView, InputEdit, InputError};
@@ -49,7 +49,7 @@ impl ProjectSource {
 /// Selected root sources and visible declarations for one provider graph.
 pub struct SelectedInputs {
     pub sources: Vec<ProjectSource>,
-    pub declarations: Vec<DeclarationBundle>,
+    pub declarations: Vec<Arc<DeclarationBundle>>,
 }
 
 /// Project only whole-script selections. A missing selected API is a failed load.
@@ -66,27 +66,49 @@ pub fn selected_inputs(project: &ResolvedProject) -> Result<SelectedInputs, Proj
             .declaration_bundles
             .get(&package.source_key)
             .ok_or_else(|| ProjectionError::MissingDeclaration(package.source_key.clone()))?;
-        let scripts = bundle
-            .scripts
-            .iter()
-            .filter(|script| names.contains(script.name.to_ascii_lowercase().as_str()))
-            .cloned()
-            .collect::<Vec<_>>();
-        if scripts.len() != names.len() {
-            return Err(ProjectionError::MissingSelectedProvider);
-        }
-        declarations.push(DeclarationBundle {
-            format: bundle.format.clone(),
-            schema: bundle.schema,
-            profile: bundle.profile.clone(),
-            origin: bundle.origin.clone(),
-            scripts,
-        });
+        declarations.push(selected_bundle(bundle, names)?);
     }
     Ok(SelectedInputs {
         sources,
         declarations,
     })
+}
+
+/// A caller-built project can disagree with its provider table. Verify the
+/// selected identities even when the counts suggest that the whole API won.
+fn selected_bundle(
+    bundle: &Arc<DeclarationBundle>,
+    mut names: BTreeSet<&str>,
+) -> Result<Arc<DeclarationBundle>, ProjectionError> {
+    if bundle.scripts.len() == names.len() {
+        for script in &bundle.scripts {
+            if !names.remove(script.name.to_ascii_lowercase().as_str()) {
+                return Err(ProjectionError::MissingSelectedProvider);
+            }
+        }
+        return Ok(Arc::clone(bundle));
+    }
+
+    let mut scripts = Vec::with_capacity(names.len());
+    let mut seen = BTreeSet::new();
+    for script in &bundle.scripts {
+        if let Some(&name) = names.get(script.name.to_ascii_lowercase().as_str()) {
+            if !seen.insert(name) {
+                return Err(ProjectionError::MissingSelectedProvider);
+            }
+            scripts.push(script.clone());
+        }
+    }
+    if scripts.len() != names.len() {
+        return Err(ProjectionError::MissingSelectedProvider);
+    }
+    Ok(Arc::new(DeclarationBundle {
+        format: bundle.format.clone(),
+        schema: bundle.schema,
+        profile: bundle.profile.clone(),
+        origin: bundle.origin.clone(),
+        scripts,
+    }))
 }
 
 /// Analysis and artifact identity use exactly the same dependency script subsets.
@@ -175,9 +197,10 @@ impl std::error::Error for ProjectionError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ActiveSource {
-    source: ProjectSource,
+    source: Arc<ProjectSource>,
     file: FileId,
     revision: Revision,
+    header: OnceLock<Option<SourceIssue>>,
 }
 
 /// Source identity feedback derived from the shared analysis result.
@@ -197,10 +220,39 @@ pub enum SourceIssue {
     },
 }
 
+impl ActiveSource {
+    fn header_issue(&self, analysis: &AnalysisView) -> Option<SourceIssue> {
+        let file = self.file;
+        let declarations = analysis.located_declarations(file);
+        let mut names = declarations
+            .iter()
+            .flat_map(|items| items.iter())
+            .filter_map(|item| match &item.declaration {
+                Declaration::Script { name, .. } => Some(name),
+                _ => None,
+            });
+        let Some(first) = names.next() else {
+            return Some(SourceIssue::MissingScriptHeader { file });
+        };
+        if let Some(second) = names.next() {
+            return Some(SourceIssue::MultipleScriptHeaders {
+                file,
+                names: [first, second].into_iter().chain(names).cloned().collect(),
+            });
+        }
+        let candidate = &self.source.script_candidate;
+        (!first.eq_ignore_ascii_case(candidate)).then(|| SourceIssue::NameMismatch {
+            file,
+            candidate: candidate.clone(),
+            declared: first.clone(),
+        })
+    }
+}
+
 /// A coherent project view with stable source-to-file identity.
 pub struct ProjectAnalysisView {
     pub analysis: AnalysisView,
-    pub sources: BTreeMap<FileId, ProjectSource>,
+    pub sources: BTreeMap<FileId, Arc<ProjectSource>>,
     pub issues: Vec<SourceIssue>,
 }
 
@@ -361,7 +413,7 @@ impl ProjectAnalysis {
             tracing::debug!(reuse, "selected declaration projection cache");
             self.apply_sources(sources)?;
             if let Some(declarations) = declarations {
-                self.analysis.set_external_declarations(declarations);
+                self.analysis.set_shared_external_declarations(declarations);
             }
         }
         self.selected = Some(project.clone());
@@ -410,8 +462,9 @@ impl ProjectAnalysis {
         tracing::debug!(changed = changes.len(), "updated selected root texts");
         for (key, file, revision, text) in changes {
             let active = self.active.get_mut(&key).expect("known active source");
-            active.source.text = text;
+            Arc::make_mut(&mut active.source).text = text;
             active.revision = revision;
+            active.header.take();
             self.known.insert(key, (file, revision));
         }
         Ok(())
@@ -447,20 +500,24 @@ impl ProjectAnalysis {
     ) -> Result<(), ProjectionError> {
         let mut incoming = BTreeMap::new();
         for source in sources {
-            let key = source.key();
-            if incoming.insert(key.clone(), source).is_some() {
-                return Err(ProjectionError::DuplicateSource {
-                    package: key.package_key,
-                    path: key.canonical_path,
-                });
+            match incoming.entry(source.key()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(source);
+                },
+                Entry::Occupied(_) => {
+                    return Err(ProjectionError::DuplicateSource {
+                        package: source.package_key,
+                        path: source.canonical_path,
+                    });
+                },
             }
         }
-        let mut known = self.known.clone();
+        let mut updates = Vec::new();
         let mut next_file_id = self.next_file_id;
         let mut next_active = BTreeMap::new();
         let mut edits = Vec::new();
         for (key, source) in incoming {
-            let (file, previous_revision) = if let Some(&(file, revision)) = known.get(&key) {
+            let (file, previous_revision) = if let Some(&(file, revision)) = self.known.get(&key) {
                 (file, Some(revision))
             } else {
                 let file = FileId(next_file_id);
@@ -469,8 +526,11 @@ impl ProjectAnalysis {
                     .ok_or(ProjectionError::FileIdExhausted)?;
                 (file, None)
             };
-            let unchanged = self.active.get(&key).is_some_and(|old| {
-                old.source.text == source.text && old.source.dialect == source.dialect
+            let previous = self.active.get(&key);
+            let unchanged = previous.is_some_and(|old| {
+                old.source.dialect == source.dialect
+                    && (Arc::ptr_eq(&old.source.text, &source.text)
+                        || old.source.text == source.text)
             });
             let revision = if unchanged {
                 previous_revision.expect("active source has known revision")
@@ -491,20 +551,27 @@ impl ProjectAnalysis {
                     text: Arc::clone(&source.text),
                     dialect: source.dialect,
                 });
+                updates.push((key.clone(), (file, revision)));
             }
-            known.insert(key.clone(), (file, revision));
-            next_active.insert(
-                key,
-                ActiveSource {
-                    source,
+            let active = match previous {
+                Some(old)
+                    if unchanged
+                        && old.source.script_candidate == source.script_candidate
+                        && old.source.display_path == source.display_path =>
+                {
+                    old.clone()
+                },
+                _ => ActiveSource {
+                    source: Arc::new(source),
                     file,
                     revision,
+                    header: OnceLock::new(),
                 },
-            );
+            };
+            next_active.insert(key, active);
         }
-        let next_keys = next_active.keys().cloned().collect::<BTreeSet<_>>();
         for (key, old) in &self.active {
-            if !next_keys.contains(key) {
+            if !next_active.contains_key(key) {
                 let revision = Revision(
                     old.revision
                         .0
@@ -515,13 +582,13 @@ impl ProjectAnalysis {
                     file: old.file,
                     revision,
                 });
-                known.insert(key.clone(), (old.file, revision));
+                updates.push((key.clone(), (old.file, revision)));
             }
         }
         self.analysis
             .apply_batch(edits)
             .map_err(ProjectionError::Input)?;
-        self.known = known;
+        self.known.extend(updates);
         self.next_file_id = next_file_id;
         self.active = next_active;
         Ok(())
@@ -530,37 +597,17 @@ impl ProjectAnalysis {
     /// Collect source/header issues from the successfully updated analysis snapshot.
     fn source_view(&self) -> ProjectAnalysisView {
         let analysis = self.analysis.view();
-        let mut source_map = BTreeMap::new();
         let mut issues = Vec::new();
-        for source in self.active.values() {
-            source_map.insert(source.file, source.source.clone());
-            let headers = analysis
-                .located_declarations(source.file)
-                .map_or_default(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| match &item.declaration {
-                            Declaration::Script { name, .. } => Some(name.clone()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                });
-            match headers.as_slice() {
-                [] => issues.push(SourceIssue::MissingScriptHeader { file: source.file }),
-                [declared] if !declared.eq_ignore_ascii_case(&source.source.script_candidate) => {
-                    issues.push(SourceIssue::NameMismatch {
-                        file: source.file,
-                        candidate: source.source.script_candidate.clone(),
-                        declared: declared.clone(),
-                    });
-                },
-                [_, _, ..] => issues.push(SourceIssue::MultipleScriptHeaders {
-                    file: source.file,
-                    names: headers,
-                }),
-                _ => {},
-            }
-        }
+        let source_map = self
+            .active
+            .values()
+            .map(|source| {
+                if let Some(issue) = source.header.get_or_init(|| source.header_issue(&analysis)) {
+                    issues.push(issue.clone());
+                }
+                (source.file, Arc::clone(&source.source))
+            })
+            .collect::<BTreeMap<_, _>>();
         tracing::info!(
             files = source_map.len(),
             issues = issues.len(),

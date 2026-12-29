@@ -88,7 +88,7 @@ fn external_hover_never_claims_source_location_or_unknown_callable_kind() {
 #[test]
 fn external_manual_property_hover_includes_known_accessor_shapes() {
     let mut view = external();
-    let mut bundle = view.analysis.external_declarations()[0].clone();
+    let mut bundle = view.analysis.external_declarations()[0].as_ref().clone();
     bundle.scripts[0].members.push(Member {
         name: "Count".into(),
         documentation: None,
@@ -142,8 +142,10 @@ fn virtual_declarations_retain_exact_name_ranges_for_unknown_callable() {
 #[test]
 fn external_signature_reports_unknown_kind_and_default_even_without_source() {
     let text = "ScriptName User\nFunction Use()\n Int result = Api.Work(7)\nEndFunction\n";
-    let (view, file) =
-        crate::tests::with_declarations(text, external().analysis.external_declarations().to_vec());
+    let bundle = external().analysis.external_declarations()[0]
+        .as_ref()
+        .clone();
+    let (view, file) = crate::tests::with_declarations(text, vec![bundle]);
     let help = crate::signature_help(&view, file, text.find('7').unwrap()).unwrap();
     assert!(help.label.contains("Callable Work"));
     assert_eq!(help.parameters, ["Int amount = ?"]);
@@ -158,7 +160,7 @@ fn external_signature_reports_unknown_kind_and_default_even_without_source() {
 #[test]
 fn external_hover_folds_ascii_only_and_distinguishes_member_namespaces() {
     let view = external();
-    let mut bundle = view.analysis.external_declarations()[0].clone();
+    let mut bundle = view.analysis.external_declarations()[0].as_ref().clone();
     bundle.scripts[0].members[0].name = "\u{212a}ept".into();
     bundle.scripts[0].members.push(Member {
         name: "Kept".into(),

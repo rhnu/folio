@@ -1,7 +1,10 @@
 //! Reuse only completed, successful files from one preceding analysis generation.
+use std::borrow::Cow;
+
 use super::{
     Analysis, AnalysisCancelled, AnalysisView, AnalyzedFile, Arc, BTreeMap, BTreeSet, Declaration,
-    FileAnalysis, FileId, ScriptInfo, Severity, Symbol, Type, WorkingAnalysis, World, key,
+    FileAnalysis, FileId, Severity, Symbol, Type, WorkingAnalysis, World,
+    cancellation::Cancellation, key,
 };
 
 impl AnalysisView {
@@ -19,49 +22,79 @@ impl AnalysisView {
     }
 }
 
-/// Skip declaration extraction for untouched sources, including in projects with a broken caller.
-/// Only source declarations enter this phase. Inherited facts are populated from the new world.
-pub(super) fn reuse_declarations(
+/// Re-enter the old header in the new global selection. A duplicate introduced
+/// by an earlier source still goes through the ordinary conflict diagnostics.
+pub(super) fn attach(
     view: &AnalysisView,
     file: FileId,
-    script_key: &str,
     result: &mut FileAnalysis,
-    info: &mut Arc<ScriptInfo>,
+    world: &mut World,
+    roots: &mut BTreeMap<FileId, String>,
 ) -> bool {
     let Some(old) = view.unchanged(file) else {
         return false;
     };
-    let Some(prior) = view
-        .completed()
-        .and_then(|analysis| analysis.world.scripts.get(script_key))
+    let previous = view.completed().expect("unchanged file has an analysis");
+    let Some(name) = previous.roots.get(&file) else {
+        return false;
+    };
+    let std::collections::btree_map::Entry::Vacant(entry) = world.scripts.entry(name.clone())
     else {
         return false;
     };
-    if prior
-        .definition
-        .is_none_or(|definition| definition.file != file)
-    {
-        return false;
-    }
-    *info = Arc::clone(prior);
-    result.script.member_documentation = Arc::clone(&old.script.member_documentation);
-    result.script.members.clone_from(&old.script.members);
-    result.script.states.clone_from(&old.script.states);
-    result.script.declarations.extend(
-        old.script
-            .declarations
-            .iter()
-            .filter(|item| {
-                matches!(
-                    item.symbol,
-                    Symbol::Member { .. }
-                        | Symbol::StateMember { .. }
-                        | Symbol::PropertyAccessor { .. }
-                )
-            })
-            .cloned(),
-    );
+    entry.insert(Arc::clone(&previous.world.scripts[name]));
+    roots.insert(file, name.clone());
+    result.prior = Some(Arc::clone(&old.script));
     true
+}
+
+/// Only invalidated callers need fresh body storage. Restore just their own
+/// declarations, preserving documentation and state locations on rebinding.
+pub(super) fn pending_files<'a>(
+    roots: &'a BTreeMap<FileId, String>,
+    reusable: &BTreeMap<FileId, AnalyzedFile>,
+    analysis: &mut WorkingAnalysis,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Cow<'a, BTreeMap<FileId, String>>, AnalysisCancelled> {
+    let mut checks = Cancellation::new(cancelled);
+    let mut pending = BTreeMap::new();
+    for (&file, name) in roots {
+        checks.check()?;
+        if reusable.contains_key(&file) {
+            continue;
+        }
+        if !reusable.is_empty() {
+            pending.insert(file, name.clone());
+        }
+        let result = analysis.files.get_mut(&file).expect("selected source file");
+        let Some(prior) = result.prior.take() else {
+            continue;
+        };
+        let script = &mut result.script;
+        script.name.clone_from(&prior.name);
+        script.parent.clone_from(&prior.parent);
+        script.flags.clone_from(&prior.flags);
+        script.documentation.clone_from(&prior.documentation);
+        script.member_documentation = Arc::clone(&prior.member_documentation);
+        script.members = Arc::clone(&prior.members);
+        script.states.clone_from(&prior.states);
+        for item in &prior.declarations {
+            checks.check()?;
+            if matches!(
+                item.symbol,
+                Symbol::Member { .. }
+                    | Symbol::StateMember { .. }
+                    | Symbol::PropertyAccessor { .. }
+            ) {
+                script.declarations.push(item.clone());
+            }
+        }
+    }
+    Ok(if reusable.is_empty() {
+        Cow::Borrowed(roots)
+    } else {
+        Cow::Owned(pending)
+    })
 }
 
 /// Reuse depends on successful name resolution, including implicit receivers and imported globals.
@@ -113,16 +146,10 @@ pub(super) fn reusable_files(
         if cancelled() {
             return Err(AnalysisCancelled);
         }
-        let Some(old) = view.unchanged(file) else {
-            continue;
-        };
-        if analysis.files[&file]
-            .diagnostics
-            .iter()
-            .any(|issue| issue.severity == Severity::Error)
-        {
+        if analysis.files[&file].prior.is_none() {
             continue;
         }
+        let old = &previous.files[&file];
         if !changed.is_empty()
             && depends_on_change(view, world, file, name, old, &changed, cancelled)?
         {
@@ -147,12 +174,15 @@ fn depends_on_change(
     changed: &BTreeSet<&str>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<bool, AnalysisCancelled> {
+    let mut checks = Cancellation::new(cancelled);
     let mut visited = BTreeSet::new();
-    let mut changed_lineage = |name: &str| {
+    let mut changed_lineage = |name: &str| -> Result<bool, AnalysisCancelled> {
+        checks.check()?;
         let mut name = key(name);
         while visited.insert(name.clone()) {
+            checks.check()?;
             if changed.contains(name.as_str()) {
-                return true;
+                return Ok(true);
             }
             let Some(parent) = world
                 .scripts
@@ -163,15 +193,15 @@ fn depends_on_change(
             };
             name = key(parent);
         }
-        false
+        Ok(false)
     };
-    if changed_lineage(current) {
+    if changed_lineage(current)? {
         return Ok(true);
     }
     if let Some(input) = view.files.get(&file) {
         for item in input.located.iter() {
             if let Declaration::Import { name } = &item.declaration
-                && changed_lineage(name)
+                && changed_lineage(name)?
             {
                 return Ok(true);
             }
@@ -182,7 +212,7 @@ fn depends_on_change(
             return Err(AnalysisCancelled);
         }
         if let Type::Script(name) = &expr.ty
-            && changed_lineage(name)
+            && changed_lineage(name)?
         {
             return Ok(true);
         }
@@ -191,7 +221,7 @@ fn depends_on_change(
             | Symbol::StateMember { script, .. }
             | Symbol::Script(script),
         ) = expr.binding.as_ref().map(|binding| &binding.symbol)
-            && changed_lineage(script)
+            && changed_lineage(script)?
         {
             return Ok(true);
         }

@@ -37,7 +37,7 @@ pub(super) fn lower(source: &folio_hir::Script) -> ValidatedScript {
 }
 
 pub(super) fn with_field(source: &mut folio_hir::Script) {
-    source.members.push(MemberFact {
+    source.members_mut().push(MemberFact {
         symbol: symbol(MemberNamespace::Variable, "x"),
         kind: MemberKind::Variable,
         ty: Type::Int,
@@ -46,7 +46,7 @@ pub(super) fn with_field(source: &mut folio_hir::Script) {
         initial_literal: Some("3".into()),
         span: at(),
     });
-    source.members.push(callable("SetX", Type::Int, true));
+    source.members_mut().push(callable("SetX", Type::Int, true));
 }
 
 pub(super) fn field(script: &Script, name: &str) -> SlotId {

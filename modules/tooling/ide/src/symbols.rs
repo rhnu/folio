@@ -47,7 +47,7 @@ fn members(script: &Script) -> impl Iterator<Item = &MemberFact> {
     script
         .members
         .iter()
-        .chain(&script.external_members)
+        .chain(script.inherited_members())
         .chain(&script.referenced_members)
 }
 

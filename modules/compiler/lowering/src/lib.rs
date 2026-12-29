@@ -275,8 +275,7 @@ fn mir_diagnostic(error: &folio_mir::ValidationError) -> Diagnostic {
 /// Project inherited variable identities without emitting parent storage.
 fn external_slots(source: &folio_hir::Script, errors: &mut Vec<Diagnostic>) -> Vec<ExternalSlot> {
     source
-        .external_members
-        .iter()
+        .inherited_members()
         .filter(|member| matches!(member.kind, MemberKind::Variable))
         .filter_map(|member| {
             if let Symbol::Member { script, name, .. } = &member.symbol
@@ -305,7 +304,7 @@ use script::{lower_bodies, lower_members};
 fn validate_function_shapes(source: &folio_hir::Script, errors: &mut Vec<Diagnostic>) {
     // An instance name has one signature across all states and its ancestor chain.
     let mut functions = HashMap::new();
-    for member in source.external_members.iter().chain(&source.members) {
+    for member in source.inherited_members().chain(source.members.iter()) {
         if matches!(member.kind, MemberKind::Function { global: false, .. })
             && !matches!(member.symbol, Symbol::PropertyAccessor { .. })
             && let Some(name) = member_name(&member.symbol)
@@ -313,7 +312,7 @@ fn validate_function_shapes(source: &folio_hir::Script, errors: &mut Vec<Diagnos
             functions.entry(name.to_ascii_lowercase()).or_insert(member);
         }
     }
-    for member in &source.members {
+    for member in source.members.iter() {
         let MemberKind::Function { event, global, .. } = member.kind else {
             continue;
         };

@@ -112,8 +112,7 @@ pub fn prepare_rename(
                 return Err(RenameError::UnsupportedSymbol);
             }
             if script
-                .external_members
-                .iter()
+                .inherited_members()
                 .any(|item| member_matches(&item.symbol, *namespace, name))
             {
                 return Err(RenameError::UnsupportedSymbol);
@@ -197,7 +196,7 @@ pub fn rename(
                 && script
                     .members
                     .iter()
-                    .chain(&script.external_members)
+                    .chain(script.inherited_members())
                     .any(|item| {
                         !same(&item.symbol, &target.symbol)
                             && member_matches(&item.symbol, *namespace, new_name)
@@ -265,7 +264,7 @@ fn edited_project(
     new_name: &str,
 ) -> Result<IdeSnapshot, RenameError> {
     let mut host = AnalysisHost::new();
-    host.set_external_declarations(view.analysis.external_declarations().to_vec());
+    host.set_shared_external_declarations(view.analysis.external_declarations().to_vec());
     host.set_user_flags(view.analysis.user_flags().to_vec());
     host.set_fill_missing_arguments(view.analysis.fill_missing_arguments());
     for file in view.analysis.file_ids() {

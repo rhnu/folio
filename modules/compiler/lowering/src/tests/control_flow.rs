@@ -15,7 +15,7 @@ fn short_circuit_edges_isolate_the_effectful_operand() {
             },
         );
         let mut input = body.returns(expr);
-        input.members.push(MemberFact {
+        input.members_mut().push(MemberFact {
             symbol: symbol(MemberNamespace::Variable, "active"),
             kind: MemberKind::Variable,
             ty: Type::Bool,
@@ -24,7 +24,7 @@ fn short_circuit_edges_isolate_the_effectful_operand() {
             initial_literal: None,
             span: span(),
         });
-        input.members.push(callable("Poll", Type::Bool, true));
+        input.members_mut().push(callable("Poll", Type::Bool, true));
         let script = lower_script(&input, TargetProfile::skyrim_se(), &[]).unwrap();
         let function = source_function(&script, "Use");
         let entry = &function.blocks[0];
@@ -80,7 +80,7 @@ fn a_loop_retests_its_condition_without_repeating_the_prelude() {
         ],
         Type::Void,
     );
-    input.members.extend([
+    input.members_mut().extend([
         callable("Start", Type::Void, true),
         callable("More", Type::Bool, true),
         callable("Step", Type::Void, true),

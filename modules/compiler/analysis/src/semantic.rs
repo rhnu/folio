@@ -20,6 +20,9 @@ use folio_source::{FileId, SourceSpan, TextRange};
 use super::{AnalysisCancelled, AnalysisView};
 
 pub(super) struct FileAnalysis {
+    // Unchanged declarations are borrowed until dependency checks decide
+    // whether the body needs new bindings.
+    prior: Option<Arc<Script>>,
     pub script: Script,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -121,6 +124,15 @@ impl MemberTable {
             MemberNamespace::Callable => &mut self.callables,
         };
         table.insert(name, member);
+    }
+
+    fn in_namespace(&self, namespace: folio_hir::MemberNamespace) -> &BTreeMap<String, MemberInfo> {
+        use folio_hir::MemberNamespace;
+        match namespace {
+            MemberNamespace::Variable => &self.fields,
+            MemberNamespace::Property => &self.properties,
+            MemberNamespace::Callable => &self.callables,
+        }
     }
 
     fn get(&self, name: &str) -> Option<&MemberInfo> {
@@ -271,23 +283,20 @@ pub(super) fn analyze_with_cancel(
     )?;
     collect_external_scripts(view, cancelled, &mut analysis, &mut world)?;
     collect_source_members(view, cancelled, &mut analysis, &mut world, &file_scripts)?;
-    export_inherited_members(&mut analysis, &world, &file_scripts);
-    if cancelled() {
-        return Err(AnalysisCancelled);
-    }
-    analysis.project_diagnostics.extend(
-        view.external_declarations
-            .validate_world(&world, cancelled)?
-            .iter()
-            .cloned(),
-    );
-    validate_world(&world, &mut analysis, &file_scripts);
     let mut reusable =
         reuse::reusable_files(view, &analysis, &mut world, &file_scripts, cancelled)?;
-    for (&file, script_key) in &file_scripts {
-        if reusable.contains_key(&file) {
-            continue;
-        }
+    let pending = reuse::pending_files(&file_scripts, &reusable, &mut analysis, cancelled)?;
+    export_inherited_members(&mut analysis, &world, &pending, cancelled)?;
+    if !view.external_declarations.entries.is_empty() {
+        analysis.project_diagnostics.extend(
+            view.external_declarations
+                .validate_world(&world, &file_scripts, cancelled)?
+                .iter()
+                .cloned(),
+        );
+    }
+    validate_world(&world, &mut analysis, &pending, cancelled)?;
+    for (&file, script_key) in pending.iter() {
         if cancelled() {
             return Err(AnalysisCancelled);
         }
@@ -308,7 +317,7 @@ pub(super) fn analyze_with_cancel(
             cancelled,
         )?;
     }
-    export_referenced_members(&mut analysis, &world, &file_scripts);
+    export_referenced_members(&mut analysis, &world, &pending, cancelled)?;
     if cancelled() {
         return Err(AnalysisCancelled);
     }
@@ -339,12 +348,12 @@ pub(super) fn analyze_with_cancel(
     })
 }
 
+mod contracts;
+mod exports;
 mod pipeline;
 mod reuse;
-use pipeline::{
-    collect_external_scripts, collect_source_members, collect_source_scripts,
-    export_inherited_members, export_referenced_members,
-};
+use exports::{export_inherited_members, export_referenced_members};
+use pipeline::{collect_external_scripts, collect_source_members, collect_source_scripts};
 
 #[derive(Clone)]
 struct Local {
@@ -379,17 +388,18 @@ fn direct_expressions(node: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> + '
     node.children().filter(|child| is_expression(child.kind()))
 }
 
+mod cancellation;
 mod editor;
 mod file;
 mod scope;
 mod world;
+use contracts::{validate_external_defaults, validate_external_world, validate_world};
 pub(super) use editor::completion_candidates;
 use file::analyze_file;
 use world::{
     assignable, castable, implicitly_convertible, known_type, lookup_callable_member,
     lookup_member, lookup_state_member, member_from_source, script_from_external,
-    validate_external_defaults, validate_external_initializers, validate_external_world,
-    validate_world,
+    validate_external_initializers,
 };
 mod external;
 pub(crate) use external::ExternalDeclarations;

@@ -15,7 +15,7 @@ pub(super) fn lower_members(
     errors: &mut Vec<Diagnostic>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), LoweringError> {
-    for member in &source.members {
+    for member in source.members.iter() {
         if cancelled() {
             return Err(LoweringError::Cancelled);
         }

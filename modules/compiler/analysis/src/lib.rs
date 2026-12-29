@@ -61,6 +61,9 @@ fn located_declarations(
 struct ActiveFile {
     input: SourceInput,
     revision: Revision,
+    // Replacing an input retires this cell. Other files and policy changes
+    // can share the immutable syntax results of the same source revision.
+    view: OnceLock<Arc<ViewFile>>,
 }
 
 /// A full replacement or removal of one host-owned source input.
@@ -125,6 +128,11 @@ impl AnalysisHost {
 
     /// Replaces the selected external API snapshots independently of editable files.
     pub fn set_external_declarations(&mut self, bundles: Vec<DeclarationBundle>) {
+        self.set_shared_external_declarations(bundles.into_iter().map(Arc::new).collect());
+    }
+
+    /// Keep complete, resolver-selected APIs shared with the project snapshot.
+    pub fn set_shared_external_declarations(&mut self, bundles: Vec<Arc<DeclarationBundle>>) {
         if self.external_declarations.bundles == bundles {
             return;
         }
@@ -254,7 +262,14 @@ impl AnalysisHost {
             } else {
                 SourceInput::new(&self.db, text, dialect)
             };
-            self.active.insert(file, ActiveFile { input, revision });
+            self.active.insert(
+                file,
+                ActiveFile {
+                    input,
+                    revision,
+                    view: OnceLock::new(),
+                },
+            );
             self.last_revisions.insert(file, revision);
             tracing::debug!(?file, ?revision, "updated analysis source");
         }
@@ -314,22 +329,23 @@ impl AnalysisHost {
 
     /// Retains complete semantic facts until an actual host input changes.
     fn materialize_view(&self) -> AnalysisView {
-        let mut files = BTreeMap::new();
-        for (&file, active) in &self.active {
-            let parse = Arc::clone(parsed(&self.db, active.input));
-            let located = Arc::clone(located_declarations(&self.db, active.input));
-            files.insert(
-                file,
-                ViewFile {
-                    revision: active.revision,
-                    dialect: active.input.dialect(&self.db),
-                    text: active.input.text(&self.db),
-                    parse,
-                    declarations: OnceLock::new(),
-                    located,
-                },
-            );
-        }
+        let files = self
+            .active
+            .iter()
+            .map(|(&file, active)| {
+                let syntax = active.view.get_or_init(|| {
+                    Arc::new(ViewFile {
+                        revision: active.revision,
+                        dialect: active.input.dialect(&self.db),
+                        text: active.input.text(&self.db),
+                        parse: Arc::clone(parsed(&self.db, active.input)),
+                        declarations: OnceLock::new(),
+                        located: Arc::clone(located_declarations(&self.db, active.input)),
+                    })
+                });
+                (file, Arc::clone(syntax))
+            })
+            .collect::<BTreeMap<_, _>>();
         tracing::debug!(
             generation = self.generation,
             files = files.len(),
@@ -360,7 +376,7 @@ struct ViewFile {
 #[derive(Clone)]
 pub struct AnalysisView {
     generation: u64,
-    files: Arc<BTreeMap<FileId, ViewFile>>,
+    files: Arc<BTreeMap<FileId, Arc<ViewFile>>>,
     external_declarations: Arc<semantic::ExternalDeclarations>,
     user_flags: Arc<Vec<folio_profiles::UserFlag>>,
     fill_missing_arguments: bool,
@@ -370,7 +386,7 @@ pub struct AnalysisView {
 
 impl AnalysisView {
     /// Selected immutable API snapshots, including documentation and provenance.
-    pub fn external_declarations(&self) -> &[DeclarationBundle] {
+    pub fn external_declarations(&self) -> &[Arc<DeclarationBundle>] {
         &self.external_declarations.bundles
     }
 

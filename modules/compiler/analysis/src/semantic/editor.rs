@@ -4,6 +4,7 @@ use folio_hir::{ExpressionFact, ReceiverKind};
 use super::{
     AnalysisCancelled, AnalysisView, AnalyzedFile, BTreeMap, BTreeSet, Declaration, FileId,
     HirMemberKind, MemberFact, MemberInfo, ScriptInfo, Symbol, SyntaxKind, SyntaxNode, Type, World,
+    cancellation::{Cancellation, checkpoint},
     enclosing_name, key, lookup_callable_member, lookup_member, lookup_state_member, span,
 };
 
@@ -367,39 +368,6 @@ fn prefix_entries<'a, T>(
     entries
         .range::<str, _>((Included(prefix), Unbounded))
         .take_while(move |(name, _)| name.starts_with(prefix))
-}
-
-fn checkpoint(cancelled: &dyn Fn() -> bool) -> Result<(), AnalysisCancelled> {
-    if cancelled() {
-        Err(AnalysisCancelled)
-    } else {
-        Ok(())
-    }
-}
-
-/// Check the adapter's cancellation predicate once per batch of inspected entries.
-struct Cancellation<'a> {
-    cancelled: &'a dyn Fn() -> bool,
-    remaining: u8,
-}
-
-impl<'a> Cancellation<'a> {
-    fn new(cancelled: &'a dyn Fn() -> bool) -> Self {
-        Self {
-            cancelled,
-            remaining: 0,
-        }
-    }
-
-    fn check(&mut self) -> Result<(), AnalysisCancelled> {
-        if self.remaining == 0 {
-            checkpoint(self.cancelled)?;
-            self.remaining = 63;
-        } else {
-            self.remaining -= 1;
-        }
-        Ok(())
-    }
 }
 
 fn symbol_name(symbol: &Symbol) -> &str {

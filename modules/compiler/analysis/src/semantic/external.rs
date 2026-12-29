@@ -5,14 +5,14 @@ use std::sync::Mutex;
 use folio_format_declarations::DeclarationBundle;
 
 use super::{
-    AnalysisCancelled, Arc, BTreeMap, Diagnostic, ExternalScript, ScriptInfo, World, key,
-    script_from_external, validate_external_defaults, validate_external_initializers,
-    validate_external_world,
+    AnalysisCancelled, Arc, BTreeMap, Diagnostic, ExternalScript, FileId, ScriptInfo, World,
+    cancellation::Cancellation, key, script_from_external, validate_external_defaults,
+    validate_external_initializers, validate_external_world,
 };
 
 #[derive(Default)]
 pub(crate) struct ExternalDeclarations {
-    pub(crate) bundles: Vec<DeclarationBundle>,
+    pub(crate) bundles: Vec<Arc<DeclarationBundle>>,
     index: BTreeMap<String, (usize, usize)>,
     pub(super) entries: Vec<ExternalEntry>,
     pub(super) diagnostics: Vec<Diagnostic>,
@@ -36,7 +36,7 @@ pub(super) struct ExternalEntry {
 
 impl ExternalDeclarations {
     /// Prepare signatures and literal checks once for all views of these API inputs.
-    pub(crate) fn new(bundles: Vec<DeclarationBundle>) -> Self {
+    pub(crate) fn new(bundles: Vec<Arc<DeclarationBundle>>) -> Self {
         let mut index = BTreeMap::new();
         let mut entries = Vec::new();
         let mut issues = Vec::new();
@@ -85,17 +85,19 @@ impl ExternalDeclarations {
     pub(super) fn validate_world(
         &self,
         world: &World,
+        roots: &BTreeMap<FileId, String>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Arc<Vec<Diagnostic>>, AnalysisCancelled> {
         if cancelled() {
             return Err(AnalysisCancelled);
         }
-        let source_headers = world
-            .scripts
-            .iter()
-            .filter(|(_, script)| script.definition.is_some())
-            .map(|(name, script)| (name.clone(), script.parent.as_deref().map(key)))
-            .collect::<Vec<_>>();
+        let mut checks = Cancellation::new(cancelled);
+        let mut source_headers = Vec::with_capacity(roots.len());
+        for name in roots.values() {
+            checks.check()?;
+            let script = &world.scripts[name];
+            source_headers.push((name.clone(), script.parent.as_deref().map(key)));
+        }
         {
             let validation = self
                 .validation
@@ -103,10 +105,12 @@ impl ExternalDeclarations {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(cached) = validation.as_ref()
                 && cached.source_headers == source_headers
-                && cached
-                    .ancestors
-                    .iter()
-                    .all(|(name, old)| world.scripts.get(name) == Some(old))
+                && cached.ancestors.iter().all(|(name, old)| {
+                    world
+                        .scripts
+                        .get(name)
+                        .is_some_and(|current| Arc::ptr_eq(current, old) || current == old)
+                })
             {
                 tracing::trace!("reused external world validation");
                 return Ok(Arc::clone(&cached.diagnostics));

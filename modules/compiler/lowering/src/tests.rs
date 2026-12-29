@@ -42,7 +42,7 @@ fn unary_plus_preserves_field_evaluation_before_a_later_argument() {
     );
     let mut input = body.returns(call);
     support::with_field(&mut input);
-    input.members.push(support::combine());
+    input.members_mut().push(support::combine());
     // x starts at 3. SetX returns 5 and changes x to 9. Combine(a, b) = 10*a + b.
     assert_eq!(
         support::Machine::run(&support::lower(&input)).0,
@@ -234,7 +234,7 @@ fn private_fields_preserve_owners_without_conflicting_with_child_storage() {
             script: owner.into(),
             name: "x".into(),
         };
-        source.external_members.push(inherited);
+        source.ancestor_members.push(vec![inherited].into());
     }
     let output = lower_script(&source, TargetProfile::skyrim_se(), &[]).unwrap();
     assert_eq!(output.variables.len(), 1);
@@ -400,7 +400,7 @@ fn legal_parent_call_remains_callparent_and_parent_values_are_rejected() {
     );
     let mut input = body.program(vec![Statement::Expression(call)], Type::Void);
     input.parent = Some(name("Base"));
-    input.external_members.push(inherited);
+    input.ancestor_members.push(vec![inherited].into());
     let output = lower_script(&input, TargetProfile::skyrim_se(), &[]).unwrap();
     assert!(
         matches!(&source_function(&output, "Use").blocks[0].instructions[0].op, Op::CallParent { name, .. } if name == "F")
@@ -457,7 +457,7 @@ fn hexadecimal_defaults_arrays_and_signed_minimum_share_the_literal_decoder() {
         default: ParameterDefault::Literal("0x10".into()),
         span: span(),
     });
-    input.members.push(member);
+    input.members_mut().push(member);
     let output = lower_script(&input, TargetProfile::skyrim_se(), &[]).unwrap();
     let function = source_function(&output, "Use");
     assert!(operations(function).any(|op| matches!(
@@ -572,12 +572,12 @@ fn override_signatures_compare_script_and_array_types_case_insensitively() {
     };
     let mut source = script(vec![ordinary, state]);
     source.parent = Some(name("Base"));
-    source.external_members.push(inherited);
+    source.ancestor_members.push(vec![inherited].into());
     let mut diagnostics = Vec::new();
     validate_function_shapes(&source, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 
-    source.external_members[0].parameters[0].ty =
+    std::sync::Arc::make_mut(&mut source.ancestor_members[0])[0].parameters[0].ty =
         Type::from_spelling("Other[]", folio_profiles::PapyrusDialect::Skyrim);
     validate_function_shapes(&source, &mut diagnostics);
     assert_eq!(
@@ -633,7 +633,7 @@ fn named_state_signature_ignores_ancestor_global_functions() {
     };
     let mut source = script(vec![state]);
     source.parent = Some(name("Middle"));
-    source.external_members.extend([global, instance]);
+    source.ancestor_members.push(vec![global, instance].into());
     let mut diagnostics = Vec::new();
     validate_function_shapes(&source, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

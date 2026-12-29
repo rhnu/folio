@@ -1,12 +1,12 @@
-//! Ordered declaration collection and export phases for coherent semantic views.
+//! Collect selected scripts, source signatures and declaration facts before binding.
 use folio_papyrus::LocatedDeclaration;
 
 use super::{
     AnalysisCancelled, AnalysisView, Arc, BTreeMap, Declaration, DeclarationFact, Diagnostic,
-    FileAnalysis, FileId, HashSet, HirMemberKind, MemberFact, MemberInfo, MemberKind, NameRef,
-    ParameterFact, RelatedLocation, Script, ScriptInfo, Severity, SourceSpan, StateFact, Symbol,
-    SyntaxKind, SyntaxNode, TextRange, WorkingAnalysis, World, diagnostic, enclosing_name, key,
-    member_from_source, name_token, source_declaration_node, token_span,
+    FileAnalysis, FileId, HirMemberKind, MemberFact, MemberInfo, NameRef, ParameterFact,
+    RelatedLocation, Script, ScriptInfo, Severity, SourceSpan, StateFact, Symbol, SyntaxKind,
+    SyntaxNode, WorkingAnalysis, World, diagnostic, enclosing_name, key, member_from_source,
+    name_token, source_declaration_node, token_span,
 };
 
 /// Collect source scripts before the next analysis phase.
@@ -22,12 +22,17 @@ pub(super) fn collect_source_scripts(
             return Err(AnalysisCancelled);
         }
         let mut file_analysis = FileAnalysis {
+            prior: None,
             script: Script {
                 dialect: view.dialect(file).expect("source file has a dialect"),
                 ..Script::default()
             },
             diagnostics: Vec::new(),
         };
+        if super::reuse::attach(view, file, &mut file_analysis, world, file_scripts) {
+            analysis.files.insert(file, file_analysis);
+            continue;
+        }
         if let Some(parse) = view.parse(file) {
             for error in &parse.errors {
                 file_analysis.diagnostics.push(diagnostic(
@@ -159,20 +164,20 @@ pub(super) fn collect_source_members(
         if cancelled() {
             return Err(AnalysisCancelled);
         }
-        let Some(located) = view.located_declarations(file) else {
-            continue;
-        };
         let file_analysis = analysis
             .files
             .get_mut(&file)
             .expect("file_scripts only contains initialized source files");
+        if file_analysis.prior.is_some() {
+            continue;
+        }
+        let Some(located) = view.located_declarations(file) else {
+            continue;
+        };
         let info = world
             .scripts
             .get_mut(script_key)
             .expect("selected source has a signature");
-        if super::reuse::reuse_declarations(view, file, script_key, file_analysis, info) {
-            continue;
-        }
         let script = Arc::make_mut(info);
         for item in located.iter() {
             if cancelled() {
@@ -231,11 +236,10 @@ fn register_source_member(
             .states
             .get(&key(state))
             .and_then(|members| members.get(&member_key)),
-        None => match member.kind.namespace() {
-            folio_hir::MemberNamespace::Variable => script.members.fields.get(&member_key),
-            folio_hir::MemberNamespace::Property => script.members.properties.get(&member_key),
-            folio_hir::MemberNamespace::Callable => script.members.callables.get(&member_key),
-        },
+        None => script
+            .members
+            .in_namespace(member.kind.namespace())
+            .get(&member_key),
     };
     if let Some(previous) = previous {
         let mut error = diagnostic(
@@ -289,6 +293,8 @@ fn register_source_member(
 }
 
 impl FileAnalysis {
+    pub(super) fn source_script(&self) -> &Script { self.prior.as_deref().unwrap_or(&self.script) }
+
     /// Use the same declaration node for header documentation and both name locations.
     fn collect_header(
         &mut self,
@@ -329,7 +335,7 @@ impl FileAnalysis {
             Arc::make_mut(&mut self.script.member_documentation)
                 .insert((member.span, member.kind.namespace()), text);
         }
-        self.script.members.push(member);
+        self.script.members_mut().push(member);
     }
 }
 
@@ -390,196 +396,6 @@ fn source_member_fact(
     }
 }
 
-/// Export inherited members before the next analysis phase.
-pub(super) fn export_inherited_members(
-    analysis: &mut WorkingAnalysis,
-    world: &World,
-    file_scripts: &BTreeMap<FileId, String>,
-) {
-    let by_script = file_scripts
-        .iter()
-        .map(|(&file, name)| (name, file))
-        .collect::<BTreeMap<_, _>>();
-    // Export the resolved ancestor layout once, so lowering never reopens source or external declarations.
-    for (&file, script_key) in file_scripts {
-        let mut inherited = Vec::new();
-        let mut seen = HashSet::new();
-        let mut uncertain_overrides = HashSet::new();
-        let mut override_diagnostics = Vec::new();
-        let mut current = world
-            .scripts
-            .get(script_key)
-            .and_then(|script| script.parent.clone());
-        while let Some(parent_name) = current.as_ref() {
-            let parent_key = key(parent_name);
-            if !seen.insert(parent_key.clone()) {
-                break;
-            }
-            let Some(parent) = world.scripts.get(&parent_key) else {
-                break;
-            };
-            for member in &analysis.files[&file].script.members {
-                if !matches!(member.kind, HirMemberKind::Function { .. }) {
-                    continue;
-                }
-                let (identity, inherited_member) = match &member.symbol {
-                    Symbol::Member { name, .. } => {
-                        (key(name), parent.members.callables.get(&key(name)))
-                    },
-                    Symbol::StateMember { state, name, .. } => (
-                        format!("{}:{}", key(state), key(name)),
-                        parent
-                            .states
-                            .get(&key(state))
-                            .and_then(|members| members.get(&key(name))),
-                    ),
-                    _ => continue,
-                };
-                if inherited_member.is_some_and(|item| item.kind == MemberKind::UnknownCallable)
-                    && uncertain_overrides.insert(identity)
-                {
-                    override_diagnostics.push(
-                        Diagnostic::new(
-                            "semantic.override-ambiguous",
-                            Severity::Error,
-                            "cannot override a declaration whose event/function kind is unknown",
-                        )
-                        .at(member.span),
-                    );
-                }
-            }
-            if let Some(&parent_file) = by_script.get(&parent_key) {
-                inherited.extend(analysis.files[&parent_file].script.members.iter().cloned());
-            } else {
-                let at = analysis.files[&file].script.parent.as_ref().map_or(
-                    SourceSpan {
-                        file,
-                        range: TextRange { start: 0, end: 0 },
-                    },
-                    |name| name.span,
-                );
-                inherited.extend(parent.members.values().map(|member| {
-                    external_member_fact(
-                        member,
-                        Symbol::Member {
-                            namespace: member.kind.namespace(),
-                            script: parent.name.clone(),
-                            name: member.name.clone(),
-                        },
-                        at,
-                    )
-                }));
-            }
-            current.clone_from(&parent.parent);
-        }
-        analysis
-            .files
-            .get_mut(&file)
-            .expect("file_scripts only contains initialized source files")
-            .script
-            .external_members = inherited;
-        analysis
-            .files
-            .get_mut(&file)
-            .expect("file_scripts only contains initialized source files")
-            .diagnostics
-            .extend(override_diagnostics);
-    }
-}
-
-/// Export referenced members before the next analysis phase.
-pub(super) fn export_referenced_members(
-    analysis: &mut WorkingAnalysis,
-    world: &World,
-    file_scripts: &BTreeMap<FileId, String>,
-) {
-    use folio_hir::{MemberNamespace, SymbolKey};
-    let source_members = analysis
-        .files
-        .values()
-        .flat_map(|file| file.script.members.iter())
-        .map(|member| (SymbolKey::new(&member.symbol), member))
-        .collect::<std::collections::HashMap<_, _>>();
-    let mut exports = Vec::new();
-    for &file in file_scripts.keys() {
-        let script = &analysis.files[&file].script;
-        let mut seen = script
-            .members
-            .iter()
-            .chain(&script.external_members)
-            .map(|member| SymbolKey::new(&member.symbol))
-            .collect::<HashSet<_>>();
-        let mut referenced = Vec::new();
-        for (_, fact) in script.expressions() {
-            let Some(binding) = &fact.binding else {
-                continue;
-            };
-            let symbol = &binding.symbol;
-            let (Symbol::Member {
-                script: owner,
-                name,
-                ..
-            }
-            | Symbol::StateMember {
-                script: owner,
-                name,
-                ..
-            }) = symbol
-            else {
-                continue;
-            };
-            let identity = SymbolKey::new(symbol);
-            if !seen.insert(identity.clone()) {
-                continue;
-            }
-            if let Some(source) = source_members.get(&identity) {
-                referenced.push((*source).clone());
-                continue;
-            }
-            let Some(owner) = world.scripts.get(&key(owner)) else {
-                continue;
-            };
-            let members = match symbol {
-                Symbol::Member {
-                    namespace: MemberNamespace::Property,
-                    ..
-                } => &owner.members.properties,
-                Symbol::Member {
-                    namespace: MemberNamespace::Variable,
-                    ..
-                } => &owner.members.fields,
-                Symbol::Member {
-                    namespace: MemberNamespace::Callable,
-                    ..
-                } => &owner.members.callables,
-                Symbol::StateMember { state, .. } => {
-                    let Some(members) = owner.states.get(&key(state)) else {
-                        continue;
-                    };
-                    members
-                },
-                _ => continue,
-            };
-            if let Some(member) = members.get(&key(name)) {
-                referenced.push(external_member_fact(
-                    member,
-                    symbol.clone(),
-                    binding.name.span,
-                ));
-            }
-        }
-        exports.push((file, referenced));
-    }
-    for (file, referenced) in exports {
-        analysis
-            .files
-            .get_mut(&file)
-            .expect("initialized script")
-            .script
-            .referenced_members = referenced;
-    }
-}
-
 /// Convert source declaration metadata into the shared HIR member shape.
 fn source_member_shape(declaration: &Declaration) -> (HirMemberKind, Vec<String>) {
     match declaration {
@@ -612,7 +428,7 @@ fn source_member_shape(declaration: &Declaration) -> (HirMemberKind, Vec<String>
     }
 }
 
-fn parameter_facts(member: &MemberInfo, at: SourceSpan) -> Vec<ParameterFact> {
+pub(super) fn parameter_facts(member: &MemberInfo, at: SourceSpan) -> Vec<ParameterFact> {
     member
         .parameters
         .iter()
@@ -623,31 +439,4 @@ fn parameter_facts(member: &MemberInfo, at: SourceSpan) -> Vec<ParameterFact> {
             span: at,
         })
         .collect()
-}
-
-/// Project external declaration facts without reopening API source data.
-fn external_member_fact(member: &super::MemberInfo, symbol: Symbol, at: SourceSpan) -> MemberFact {
-    MemberFact {
-        symbol,
-        kind: match member.kind {
-            MemberKind::Variable => HirMemberKind::Variable,
-            MemberKind::Property => HirMemberKind::Property {
-                auto: member.property.auto(),
-                read_only: member.property.read_only(),
-            },
-            MemberKind::UnknownCallable => HirMemberKind::UnknownCallable {
-                global: member.global,
-            },
-            MemberKind::Function | MemberKind::Event => HirMemberKind::Function {
-                event: member.kind == MemberKind::Event,
-                global: member.global,
-                native: member.native,
-            },
-        },
-        ty: member.ty.clone(),
-        parameters: parameter_facts(member, at),
-        flags: Vec::new(),
-        initial_literal: None,
-        span: at,
-    }
 }

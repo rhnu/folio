@@ -266,9 +266,11 @@ pub struct Script {
     pub member_documentation: Arc<HashMap<(SourceSpan, MemberNamespace), String>>,
     pub parent: Option<NameRef>,
     pub flags: Vec<String>,
-    pub members: Vec<MemberFact>,
-    /// Resolved ancestor and SDK member shapes needed by code generation.
-    pub external_members: Vec<MemberFact>,
+    /// Source declarations are shared by descendants independently of the body.
+    pub members: Arc<Vec<MemberFact>>,
+    /// One group per ancestor in nearest-first order. External shapes keep their
+    /// child-specific use location for diagnostics.
+    pub ancestor_members: Vec<Arc<Vec<MemberFact>>>,
     /// Typed shapes for members reached through other script instances or imports.
     pub referenced_members: Vec<MemberFact>,
     pub states: Vec<StateFact>,
@@ -277,6 +279,13 @@ pub struct Script {
 }
 
 impl Script {
+    /// Editing an owned model must leave published ancestors and descendants intact.
+    pub fn members_mut(&mut self) -> &mut Vec<MemberFact> { Arc::make_mut(&mut self.members) }
+
+    pub fn inherited_members(&self) -> impl Iterator<Item = &MemberFact> {
+        self.ancestor_members.iter().flat_map(|group| group.iter())
+    }
+
     /// Walk the authoritative facts in their owning body without copying subtrees.
     pub fn expressions(&self) -> impl Iterator<Item = (&Body, &ExpressionFact)> {
         self.bodies

@@ -32,7 +32,7 @@ fn evaluates_named_arguments_in_source_order_then_places_them_in_parameter_order
     );
     let mut source = body.returns(result);
     source
-        .members
+        .members_mut()
         .extend([callable("Tick", Type::Int, true), combine()]);
     let (value, machine) = Machine::run(&lower(&source));
     assert_eq!(value, Value::Int(21));
@@ -51,7 +51,7 @@ fn passes_stable_call_values_without_copy_instructions() {
         &[(Type::Int, None), (Type::Int, None)],
     );
     let mut source = body.returns(result);
-    source.members.push(combine());
+    source.members_mut().push(combine());
     let lowered = lower(&source);
     assert!(!operations(source_function(&lowered, "Use")).any(|op| matches!(op, Op::Assign(_, _))));
     assert_eq!(Machine::run(&lowered).0, Value::Int(32));
@@ -71,7 +71,7 @@ fn consumes_generated_binary_operands_without_extra_copies() {
         },
     );
     let mut source = body.returns(sum);
-    source.members.push(callable("Tick", Type::Int, true));
+    source.members_mut().push(callable("Tick", Type::Int, true));
     let lowered = lower(&source);
     assert_eq!(Machine::run(&lowered).0, Value::Int(3));
     assert!(!operations(source_function(&lowered, "Use")).any(|op| matches!(op, Op::Assign(_, _))));
@@ -90,7 +90,7 @@ fn captures_a_field_before_a_later_argument_mutates_it() {
     );
     let mut source = body.returns(result);
     with_field(&mut source);
-    source.members.push(combine());
+    source.members_mut().push(combine());
     let lowered = lower(&source);
     assert_eq!(Machine::run(&lowered).0, Value::Int(35));
     let x = field(&lowered, "x");
@@ -146,7 +146,7 @@ fn supplies_declared_default_without_evaluating_another_expression() {
         &[(Type::Int, None), (Type::Int, Some("2"))],
     );
     let mut source = body.returns(result);
-    source.members.push(combine());
+    source.members_mut().push(combine());
     let (value, machine) = Machine::run(&lower(&source));
     assert_eq!(value, Value::Int(32));
     assert_eq!(machine.ticks, 0);
@@ -163,7 +163,7 @@ fn supplies_compatibility_default_at_the_omitted_call_slot() {
         &[(Type::Int, Some("0")), (Type::Int, None)],
     );
     let mut source = body.returns(result);
-    source.members.push(combine());
+    source.members_mut().push(combine());
     let (value, machine) = Machine::run(&lower(&source));
     assert_eq!(value, Value::Int(2));
     assert_eq!(machine.ticks, 0);
@@ -216,7 +216,9 @@ fn short_circuit_preserves_result_and_skips_only_the_unselected_rhs() {
             },
         );
         let mut source = body.returns(result);
-        source.members.push(callable("Mark", Type::Bool, true));
+        source
+            .members_mut()
+            .push(callable("Mark", Type::Bool, true));
         let (value, machine) = Machine::run(&lower(&source));
         assert_eq!(value, Value::Bool(expected));
         assert_eq!(machine.ticks, calls);
@@ -330,7 +332,7 @@ fn string_compound_assignment_casts_numeric_rhs() {
         ],
         Type::String,
     );
-    source.members.push(MemberFact {
+    source.members_mut().push(MemberFact {
         symbol: symbol(MemberNamespace::Variable, "label"),
         kind: MemberKind::Variable,
         ty: Type::String,
@@ -421,7 +423,7 @@ fn rejects_array_allocation_outside_skyrim_contract_at_original_use() {
         },
     );
     let mut source = body.returns(array);
-    source.members[0].parameters.push(ParameterFact {
+    source.members_mut()[0].parameters.push(ParameterFact {
         name: "size".into(),
         ty: Type::Int,
         default: ParameterDefault::Required,
@@ -517,7 +519,7 @@ fn accessor_parameters_belong_to_their_property_only() {
         ("First", Type::Int, "firstValue"),
         ("Second", Type::String, "secondValue"),
     ] {
-        source.members.push(MemberFact {
+        source.members_mut().push(MemberFact {
             symbol: symbol(MemberNamespace::Property, property),
             kind: MemberKind::Property {
                 auto: false,

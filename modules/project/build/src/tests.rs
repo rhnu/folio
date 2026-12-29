@@ -53,6 +53,102 @@ fn stable_file_identity_and_header_feedback_use_shared_analysis() {
 }
 
 #[test]
+fn projected_sources_refresh_identity_feedback_and_share_unchanged_files() {
+    let mut service = ProjectAnalysis::new();
+    let mut first = source("Sky.psc", "ScriptName Sky\n");
+    let sibling = source("Other.psc", "ScriptName Other\n");
+    let original = service
+        .sync_sources([first.clone(), sibling.clone()])
+        .unwrap();
+    let sky = original.file_for("package", Path::new("Sky.psc")).unwrap();
+    let other = original
+        .file_for("package", Path::new("Other.psc"))
+        .unwrap();
+    let declarations = original.analysis.declarations(other).unwrap();
+
+    first.script_candidate = "Cloud".into();
+    first.display_path = "new/Sky.psc".into();
+    let renamed = service
+        .sync_sources([first.clone(), sibling.clone()])
+        .unwrap();
+    assert_eq!(
+        renamed.analysis.revision(sky),
+        original.analysis.revision(sky)
+    );
+    assert_eq!(renamed.sources[&sky].display_path, "new/Sky.psc");
+    assert!(matches!(
+        renamed.issues.as_slice(),
+        [SourceIssue::NameMismatch { file, candidate, .. }] if *file == sky && candidate == "Cloud"
+    ));
+    assert_eq!(original.issues, [] as [SourceIssue; 0]);
+    assert_eq!(original.sources[&sky].script_candidate, "Sky");
+
+    first.text = Arc::from("ScriptName Cloud\n");
+    let corrected = service
+        .sync_sources([first.clone(), sibling.clone()])
+        .unwrap();
+    assert_eq!(corrected.issues, [] as [SourceIssue; 0]);
+    assert!(Arc::ptr_eq(
+        &original.sources[&other],
+        &corrected.sources[&other]
+    ));
+    assert!(Arc::ptr_eq(
+        &declarations,
+        &corrected.analysis.declarations(other).unwrap()
+    ));
+
+    first.package_key = "another".into();
+    let moved = service.sync_sources([first, sibling]).unwrap();
+    assert!(moved.analysis.text(sky).is_none());
+    let replacement = moved.file_for("another", Path::new("Sky.psc")).unwrap();
+    assert_ne!(replacement, sky);
+    assert_eq!(moved.analysis.text(replacement), Some("ScriptName Cloud\n"));
+}
+
+#[test]
+fn complete_apis_are_shared_and_partial_selections_keep_carrier_order() {
+    let mut bundle = support::declarations();
+    let mut extra = bundle.scripts[0].clone();
+    extra.name = "Ability".into();
+    bundle.scripts.push(extra);
+    let mut loaded = support::fixture("ScriptName Root\n", "Root");
+    support::add_declarations(&mut loaded, "api", bundle);
+    let project = support::resolve(&loaded);
+    let mut service = ProjectAnalysis::new();
+    let snapshot = service.sync_project(&project).unwrap();
+    let complete = &snapshot.view().analysis.external_declarations()[0];
+    assert!(Arc::ptr_eq(
+        complete,
+        &loaded.declaration_bundles["dependency:0"]
+    ));
+
+    loaded.root.source_files[0].script_candidate = "Sky".into();
+    loaded.source_inputs[0].script_candidate = "Sky".into();
+    loaded.source_inputs[0].text = Arc::from("ScriptName Sky\n");
+    let shadowed = service.sync_project(&support::resolve(&loaded)).unwrap();
+    let visible = &shadowed.view().analysis.external_declarations()[0];
+    let names = visible
+        .scripts
+        .iter()
+        .map(|script| script.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["Actor", "Ability"]);
+    assert_eq!(complete.scripts.len(), 3);
+}
+
+#[test]
+fn equal_script_counts_do_not_authorize_a_missing_selected_api() {
+    let mut loaded = support::fixture("ScriptName Root\n", "Root");
+    support::add_declarations(&mut loaded, "api", support::declarations());
+    let bundle = Arc::make_mut(loaded.declaration_bundles.get_mut("dependency:0").unwrap());
+    bundle.scripts[1].name = "sKy".into();
+    assert!(matches!(
+        selected_inputs(&support::resolve(&loaded)),
+        Err(ProjectionError::MissingSelectedProvider)
+    ));
+}
+
+#[test]
 fn duplicate_project_source_keeps_previous_generation() {
     let mut project = ProjectAnalysis::new();
     let first = project
