@@ -1,14 +1,16 @@
 //! Cancellable semantic and target checks shared by CLI, build and editor queries.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
 };
 
 use folio_diagnostics::{Diagnostic, Severity};
-use folio_source::FileId;
+use folio_profiles::SourceLanguage;
+use folio_skyrim_ir::ValidatedScript;
+use folio_source::{FileId, SourceSpan};
 
 use crate::{
-    ProjectSnapshot,
+    ProjectAnalysisView, ProjectSnapshot,
     execute::BuildError,
     plan::{ProjectPlan, project_plan},
 };
@@ -24,22 +26,22 @@ pub fn check_target(
     analyze(snapshot, cancelled, |_, _, _| {}).map(|(_, diagnostics)| diagnostics)
 }
 
-/// Builds retain valid MIR through the visitor. A check drops each script before the next.
+/// Builds retain validated Skyrim IR through the visitor. A check drops each script before the next.
 /// Never lower a partial HIR. An unrelated source error need not hide target problems elsewhere.
 pub(crate) fn analyze(
     snapshot: &ProjectSnapshot,
     cancelled: &dyn Fn() -> bool,
-    mut lowered: impl FnMut(&str, FileId, folio_mir::ValidatedScript),
+    mut lowered: impl FnMut(&str, FileId, ValidatedScript),
 ) -> Result<(ProjectPlan, Vec<Diagnostic>), BuildError> {
     run(snapshot, cancelled, &mut lowered, None)
 }
 
 /// Per-editor target diagnostics for unchanged, successfully bound scripts.
-/// The build visitor always needs fresh MIR and does not use this cache.
+/// The build visitor always needs fresh Skyrim IR and does not use this cache.
 #[derive(Default)]
 pub struct TargetCheckCache {
     policy: Option<folio_project_model::CompilationContext>,
-    files: BTreeMap<FileId, (Arc<folio_hir::Script>, Vec<Diagnostic>)>,
+    scripts: BTreeMap<String, (Arc<folio_hir::Script>, Vec<Diagnostic>)>,
 }
 
 impl TargetCheckCache {
@@ -54,19 +56,78 @@ impl TargetCheckCache {
     ) -> Result<Vec<Diagnostic>, BuildError> {
         let policy = snapshot.project().context();
         if self.policy.as_ref() != Some(policy) {
-            self.files.clear();
+            self.scripts.clear();
             self.policy = Some(policy.clone());
         }
-        self.files
-            .retain(|file, _| snapshot.view().sources.contains_key(file));
         run(snapshot, cancelled, &mut |_, _, _| {}, Some(self)).map(|(_, issues)| issues)
+    }
+}
+
+/// Separate declarations within a Folio file may have unrelated diagnostics.
+/// For unresolved syntax, fall back to every script using that file.
+#[derive(Default)]
+struct InvalidInputs {
+    files: BTreeSet<FileId>,
+    owners: HashSet<SourceSpan>,
+}
+
+impl InvalidInputs {
+    fn collect(view: &ProjectAnalysisView, diagnostics: &[Diagnostic]) -> Option<Self> {
+        let mut invalid = Self::default();
+        for issue in diagnostics
+            .iter()
+            .filter(|issue| issue.severity == Severity::Error)
+        {
+            // A project-wide error compromises every root's bindings.
+            let location = issue.primary?;
+            if view.analysis.language(location.file) == Some(SourceLanguage::Folio)
+                && let Some(owner) = view.analysis.script_at(location.file, location.range.start)
+                && let Some(name) = &owner.name
+            {
+                invalid.owners.insert(name.span);
+            } else {
+                invalid.files.insert(location.file);
+            }
+        }
+        Some(invalid)
+    }
+
+    fn blocks(&self, view: &ProjectAnalysisView, script: &folio_hir::Script) -> bool {
+        if self.files.is_empty() && self.owners.is_empty() {
+            return false;
+        }
+        if let Some(name) = &script.name
+            && (self.owners.contains(&name.span)
+                || (!self.files.is_empty()
+                    && view
+                        .analysis
+                        .script_files(&name.text)
+                        .iter()
+                        .any(|file| self.files.contains(file))))
+        {
+            return true;
+        }
+        // A helper belongs to its defining module even after it has been
+        // attached to the caller's HIR for inline expansion.
+        script.module_helpers.iter().any(|id| {
+            let origin = script.members[id.0].span;
+            self.files.contains(&origin.file)
+                || view
+                    .analysis
+                    .script_at(origin.file, origin.range.start)
+                    .is_some_and(|unit| {
+                        unit.name
+                            .as_ref()
+                            .is_some_and(|name| self.owners.contains(&name.span))
+                    })
+        })
     }
 }
 
 fn run(
     snapshot: &ProjectSnapshot,
     cancelled: &dyn Fn() -> bool,
-    lowered: &mut impl FnMut(&str, FileId, folio_mir::ValidatedScript),
+    lowered: &mut impl FnMut(&str, FileId, ValidatedScript),
     mut cache: Option<&mut TargetCheckCache>,
 ) -> Result<(ProjectPlan, Vec<Diagnostic>), BuildError> {
     let project = snapshot.project();
@@ -86,18 +147,21 @@ fn run(
         .try_warm_semantics(cancelled)
         .map_err(|_cancelled| BuildError::Cancelled)?;
     let plan = project_plan(project).map_err(BuildError::Plan)?;
-    let mut diagnostics = view.diagnostics();
-    let mut invalid = BTreeSet::new();
-    for issue in diagnostics
-        .iter()
-        .filter(|issue| issue.severity == Severity::Error)
-    {
-        let Some(location) = issue.primary else {
-            // An invalid declaration environment compromises every root's bindings.
-            return Ok((plan, diagnostics));
-        };
-        invalid.insert(location.file);
+    if let Some(cache) = cache.as_mut() {
+        let active = plan
+            .units
+            .iter()
+            .flat_map(|unit| &unit.scripts)
+            .map(|script| script.script.as_str())
+            .collect::<BTreeSet<_>>();
+        cache
+            .scripts
+            .retain(|name, _| active.contains(name.as_str()));
     }
+    let mut diagnostics = view.diagnostics();
+    let Some(invalid) = InvalidInputs::collect(view, &diagnostics) else {
+        return Ok((plan, diagnostics));
+    };
     let files = view
         .sources
         .iter()
@@ -110,14 +174,18 @@ fn run(
         let file = *files
             .get(script.source_path.as_str())
             .ok_or_else(|| BuildError::MissingSemantic(script.script.clone()))?;
-        if invalid.contains(&file) {
+        if invalid.files.contains(&file) {
             continue;
         }
         let hir = view
             .analysis
-            .hir(file)
+            .script(&script.script)
+            .filter(|hir| hir.name.as_ref().is_some_and(|name| name.span.file == file))
             .ok_or_else(|| BuildError::MissingSemantic(script.script.clone()))?;
-        if let Some((old, issues)) = cache.as_ref().and_then(|c| c.files.get(&file))
+        if invalid.blocks(view, &hir) {
+            continue;
+        }
+        if let Some((old, issues)) = cache.as_ref().and_then(|c| c.scripts.get(&script.script))
             && Arc::ptr_eq(old, &hir)
         {
             diagnostics.extend(issues.iter().cloned());
@@ -126,14 +194,15 @@ fn run(
         let start = diagnostics.len();
         match folio_lowering::try_lower_script(&hir, context.target, &context.user_flags, cancelled)
         {
-            Ok(mir) => lowered(&script.script, file, mir),
+            Ok(ir) => lowered(&script.script, file, ir),
             Err(folio_lowering::LoweringError::Rejected(mut issues)) => {
                 diagnostics.append(&mut issues);
             },
             Err(folio_lowering::LoweringError::Cancelled) => return Err(BuildError::Cancelled),
         }
         if let Some(c) = cache.as_mut() {
-            c.files.insert(file, (hir, diagnostics[start..].to_vec()));
+            c.scripts
+                .insert(script.script.clone(), (hir, diagnostics[start..].to_vec()));
         }
     }
     if cancelled() {

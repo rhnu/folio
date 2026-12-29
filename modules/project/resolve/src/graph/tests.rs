@@ -76,11 +76,8 @@ fn repeated_carrier_occurrences_keep_alias_and_order() {
 #[test]
 fn root_script_has_highest_precedence() {
     let (mut root, dependencies) = fixture(&["api"]);
-    root.source_files.push(SourceFile {
-        path: "Actor.psc".into(),
-        display_path: "Actor.psc".into(),
-        script_candidate: "actor".into(),
-    });
+    root.source_files
+        .push(SourceFile::papyrus("Actor.psc", "actor"));
     let metadata = resolve(&root, &dependencies).unwrap();
     assert_eq!(
         metadata.scripts[0].selected.package.source,

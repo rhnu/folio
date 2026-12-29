@@ -37,11 +37,7 @@ emit = ["pex"]
             source_key: "root".into(),
             source_id: SourceId::Project,
             manifest,
-            source_files: vec![SourceFile {
-                path: path.clone(),
-                display_path: path.clone(),
-                script_candidate: name.into(),
-            }],
+            source_files: vec![SourceFile::papyrus(path.clone(), name)],
         },
         dependencies: vec![],
         declaration_bundles: BTreeMap::new(),

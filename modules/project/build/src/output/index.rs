@@ -31,8 +31,20 @@ pub(super) fn valid_artifacts(artifacts: &[ArtifactRecord]) -> bool {
             && !artifact.format.is_empty()
             && artifact.script == stem.to_ascii_lowercase()
             && scripts.insert(&artifact.script)
-            && Path::new(&artifact.source_path).file_stem() == Some(stem.as_ref())
+            && valid_source(&artifact.source_path, stem)
     })
+}
+
+/// Only PSC output spelling is derived from the file stem. Multiple Folio
+/// declarations can legitimately share a single portable source path.
+fn valid_source(source: &str, stem: &str) -> bool {
+    let path = Path::new(source);
+    safe_workspace_path(source)
+        && path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("folio")
+                || (extension.eq_ignore_ascii_case("psc")
+                    && path.file_stem() == Some(stem.as_ref()))
+        })
 }
 
 pub(super) fn valid_unit(unit: &UnitRecord) -> bool {

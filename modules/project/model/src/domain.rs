@@ -81,6 +81,7 @@ pub struct Manifest {
     pub source_path: LocatedString,
     pub output_path: LocatedString,
     pub compilation: CompilationContext,
+    /// Enabled root source extensions. Dependency readers keep their own input formats.
     pub extensions: Vec<String>,
     /// Rule ID to severity (off, info, warning, error) for project linting.
     pub lint_rules: BTreeMap<String, String>,
@@ -104,14 +105,33 @@ pub struct DependencySpec {
     pub encoding: SourceEncoding,
 }
 
-/// A source file candidate recorded by the I/O shell, before Papyrus parsing.
+/// One physical source can provide zero or more complete scripts. An implementation
+/// fragment or compile-time module alone never shadows a dependency.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceFile {
-    /// Portable root-relative path used for identity.
+    /// Portable path retaining the spelling used in diagnostics and artifacts.
     pub path: String,
-    /// Original manifest-root spelling retained for explanation.
-    pub display_path: String,
-    pub script_candidate: String,
+    pub scripts: Vec<SourceScript>,
+}
+
+/// A provider identified by its primary declaration or by the PSC filename.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceScript {
+    pub name: String,
+    pub name_range: Option<std::ops::Range<usize>>,
+}
+
+impl SourceFile {
+    /// PSC provider identity comes from the file, even while its header is being edited.
+    pub fn papyrus(path: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            scripts: vec![SourceScript {
+                name: name.into(),
+                name_range: None,
+            }],
+        }
+    }
 }
 
 /// Exported script identity and optional source span; signatures remain in the

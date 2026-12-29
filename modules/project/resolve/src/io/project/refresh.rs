@@ -17,14 +17,25 @@ impl ResolvedProject {
     /// # Errors
     /// Reports failures reading or decoding an existing input.
     pub fn refresh_sources(&self, paths: &BTreeSet<PathBuf>) -> Result<Option<Self>, LoadError> {
-        if !Arc::ptr_eq(&self.overlays, &self.dependency_texts.initial)
-            && self.overlays != self.dependency_texts.initial
-            || !paths.iter().all(|path| self.ordinary_root(path))
+        if !Arc::ptr_eq(&self.overlays, &self.editor.initial)
+            && self.overlays != self.editor.initial
+            || !paths
+                .iter()
+                .all(|path| self.ordinary_root(path) && !self.editor.initial.contains_key(path))
         {
             return Ok(None);
         }
         match self.refresh_files(paths) {
             Err(LoadError::InputChanged(_) | LoadError::InvalidPath { .. }) => Ok(None),
+            // Recheck conflicts against live buffers in the complete editor load.
+            Err(LoadError::Resolve(error))
+                if matches!(
+                    error.kind,
+                    crate::graph::ResolveErrorKind::ScriptConflict(_)
+                ) =>
+            {
+                Ok(None)
+            },
             Err(LoadError::Io { cause, .. })
                 if matches!(cause.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
             {
@@ -83,7 +94,7 @@ impl ResolvedProject {
         Ok(updated)
     }
 
-    /// The resolver selects by filename. Replacing text preserves the entire provider graph.
+    /// A Folio edit can add or remove primary declarations without changing the file list.
     fn with_source_bytes(
         &self,
         mut replacements: BTreeMap<PathBuf, Arc<[u8]>>,
@@ -105,10 +116,11 @@ impl ResolvedProject {
         }
         let mut loaded = self.loaded().clone();
         for (index, path, bytes) in changed {
-            let Some(source) = loaded
+            let Some((source_index, source)) = loaded
                 .source_inputs
                 .iter_mut()
-                .find(|source| &source.canonical_path == path)
+                .enumerate()
+                .find(|(_, source)| &source.canonical_path == path)
             else {
                 return Ok(None);
             };
@@ -118,22 +130,37 @@ impl ResolvedProject {
                     reason,
                 })?
                 .into();
+            let Some(entry) = loaded
+                .root
+                .source_files
+                .get_mut(source_index)
+                .filter(|entry| entry.path == source.display_path)
+            else {
+                return Ok(None);
+            };
+            *entry = source.source_file(loaded.root.manifest.compilation.dialect);
             loaded.input_snapshots[index] = InputSnapshot::File {
                 path: path.clone(),
                 bytes,
             };
         }
-        let disk = Arc::new(Selection {
-            capture: None,
-            loaded,
-            metadata: Arc::clone(&self.disk.metadata),
-            roots: Arc::clone(&self.disk.roots),
-        });
+        let disk = Arc::new(
+            if loaded.root.source_files == self.disk.loaded.root.source_files {
+                Selection {
+                    capture: None,
+                    loaded,
+                    metadata: Arc::clone(&self.disk.metadata),
+                    roots: Arc::clone(&self.disk.roots),
+                }
+            } else {
+                Selection::new(loaded)?
+            },
+        );
         Ok(Some(Self {
             current: Arc::clone(&disk),
             disk,
-            overlays: Arc::clone(&self.dependency_texts.initial),
-            dependency_texts: Arc::clone(&self.dependency_texts),
+            overlays: Arc::clone(&self.editor.initial),
+            editor: Arc::clone(&self.editor),
         }))
     }
 }

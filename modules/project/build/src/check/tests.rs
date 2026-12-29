@@ -12,11 +12,10 @@ const TOO_LARGE: &str =
 #[test]
 fn target_checks_reject_an_out_of_range_size_at_its_literal_even_with_an_invalid_sibling() {
     let mut loaded = support::fixture(TOO_LARGE, "Root");
-    loaded.root.source_files.push(SourceFile {
-        path: "src/Other.psc".into(),
-        display_path: "src/Other.psc".into(),
-        script_candidate: "Other".into(),
-    });
+    loaded
+        .root
+        .source_files
+        .push(SourceFile::papyrus("src/Other.psc", "Other"));
     loaded.source_inputs.push(LoadedSourceInput {
         package_key: loaded.root_key.clone(),
         canonical_path: "C:/workspace/src/Other.psc".into(),
@@ -58,7 +57,90 @@ fn target_checks_reject_an_out_of_range_size_at_its_literal_even_with_an_invalid
 }
 
 #[test]
-fn depth_rejection_reaches_the_shared_check_without_publishing_truncated_mir() {
+fn one_primary_file_can_emit_two_independent_scripts_and_include_a_separate_impl() {
+    let project = crate::tests::with_folio_sources(&[
+        (
+            "Bundle",
+            "script First {} module Tools { pub fn Level(): Int => 1; } script Second {}",
+        ),
+        (
+            "Behavior",
+            "impl First; import Tools.Level; fn Value(): Int => Level();",
+        ),
+    ]);
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let mut emitted = Vec::new();
+    let (_, issues) = analyze(&snapshot, &|| false, |key, file, _| {
+        emitted.push((
+            key.to_owned(),
+            snapshot.view().sources[&file].display_path.clone(),
+        ));
+    })
+    .unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(snapshot.view().analysis.script_files("first").len(), 2);
+    assert_eq!(snapshot.view().analysis.script_files("second").len(), 1);
+    assert_eq!(
+        emitted,
+        [
+            ("first".to_owned(), "src/Bundle.folio".to_owned()),
+            ("legacy".to_owned(), "src/Legacy.psc".to_owned()),
+            ("second".to_owned(), "src/Bundle.folio".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn error_in_impl_does_not_suppress_an_independent_owner_in_the_same_file() {
+    let project = crate::tests::with_folio_sources(&[
+        ("Bundle", "script First {} script Second {}"),
+        (
+            "Behavior",
+            "impl First { fn Fail() { Absent(); } } impl Second { fn Ok() {} }",
+        ),
+    ]);
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let mut emitted = Vec::new();
+    let (_, issues) = analyze(&snapshot, &|| false, |key, _, _| {
+        emitted.push(key.to_owned())
+    })
+    .unwrap();
+    assert!(issues.iter().any(|issue| issue.severity == Severity::Error
+        && issue.primary.is_some_and(
+            |span| snapshot.view().sources[&span.file].display_path == "src/Behavior.folio"
+        )));
+    assert_eq!(emitted, ["legacy", "second"], "{issues:?}");
+}
+
+#[test]
+fn an_invalid_inline_body_blocks_only_scripts_using_its_module() {
+    let project = crate::tests::with_folio_sources(&[
+        (
+            "Callers",
+            "script First { import Broken.Value; fn GetValue(): Int => Value(); }
+                     script Second { import Good.Value; fn GetValue(): Int => Value(); }",
+        ),
+        (
+            "Helpers",
+            "module Broken { pub inline fn Value(): Int => Missing(); }
+                     module Good { pub inline fn Value(): Int => 1; }",
+        ),
+    ]);
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let mut emitted = Vec::new();
+    let (_, issues) = analyze(&snapshot, &|| false, |key, _, _| {
+        emitted.push(key.to_owned())
+    })
+    .unwrap();
+    assert!(issues.iter().any(|issue| issue.severity == Severity::Error
+        && issue.primary.is_some_and(
+            |span| snapshot.view().sources[&span.file].display_path == "src/Helpers.folio"
+        )));
+    assert_eq!(emitted, ["legacy", "second"], "{issues:?}");
+}
+
+#[test]
+fn depth_rejection_reaches_the_shared_check_without_publishing_truncated_ir() {
     let expression = format!("1{}", " + 1".repeat(129));
     let text = format!(
         "ScriptName Root\nInt Function Sample()\n Return {expression}\nEndFunction\nFunction Next() Native\n"

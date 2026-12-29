@@ -20,6 +20,7 @@ folio-format = { path = "../../tooling/format" }
 folio-lsp = { path = "../lsp" }
 folio-lint = { path = "../../tooling/lint" }
 folio-papyrus = { path = "../../languages/papyrus" }
+folio-profiles = { path = "../../foundation/profiles" }
 folio-project-model = { path = "../../project/model" }
 folio-project-resolve = { path = "../../project/resolve" }
 folio-source = { path = "../../foundation/source" }

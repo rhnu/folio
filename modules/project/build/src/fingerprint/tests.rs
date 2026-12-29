@@ -71,14 +71,33 @@ fn identity_follows_the_revision_and_target_limits() {
 }
 
 #[test]
+fn non_emitting_folio_source_edits_invalidate_the_artifact_cache() {
+    let disk = crate::tests::with_folio_sources(&[
+        ("Bundle", "script Main {}"),
+        ("Behavior", "impl Main; fn Cost(): Int => 1;"),
+        ("Tools", "module Tools; pub inline fn Level(): Int => 1;"),
+    ]);
+    let before = command_fingerprint(&disk, "compiler", &[]);
+    for input in &disk.loaded().source_inputs[2..] {
+        let buffers = BTreeMap::from([(
+            input.canonical_path.clone(),
+            Arc::from(input.text.replace('1', "2")),
+        )]);
+        let edited = disk.with_overlays(buffers).unwrap();
+        assert_eq!(edited.metadata(), disk.metadata());
+        assert_ne!(command_fingerprint(&edited, "compiler", &[]), before);
+    }
+}
+
+#[test]
 fn target_decisions_use_script_identity_and_offsets_independent_of_file_ids() {
     use folio_profiles::Feature;
     use folio_source::{FileId, SourceSpan, TextRange};
     let project = support::fixture("ScriptName Sky\n", "Sky")
         .resolve()
         .unwrap();
-    let key = |file, name: &str, feature| {
-        let decision = folio_mir::Decision {
+    let key = |file, name: &str, path: &str, feature| {
+        let decision = folio_skyrim_ir::Decision {
             selection: project.context().target.abi.select(feature).unwrap(),
             source: SourceSpan {
                 file: FileId(file),
@@ -88,11 +107,24 @@ fn target_decisions_use_script_identity_and_offsets_independent_of_file_ids() {
         command_fingerprint(
             &project,
             "compiler",
-            &[super::DecisionKey::new(name, &decision)],
+            &[super::DecisionKey::new(name, path, &decision)],
         )
     };
-    let original = key(1, "sky", Feature::StateMethods);
-    assert_eq!(original, key(9, "sky", Feature::StateMethods));
-    assert_ne!(original, key(1, "other", Feature::StateMethods));
-    assert_ne!(original, key(1, "sky", Feature::ParentDispatch));
+    let original = key(1, "sky", "src/First.folio", Feature::StateMethods);
+    assert_eq!(
+        original,
+        key(9, "sky", "src/First.folio", Feature::StateMethods)
+    );
+    assert_ne!(
+        original,
+        key(1, "sky", "src/Second.folio", Feature::StateMethods)
+    );
+    assert_ne!(
+        original,
+        key(1, "other", "src/First.folio", Feature::StateMethods)
+    );
+    assert_ne!(
+        original,
+        key(1, "sky", "src/First.folio", Feature::ParentDispatch)
+    );
 }

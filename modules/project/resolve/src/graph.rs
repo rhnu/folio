@@ -1,7 +1,11 @@
 //! Deterministic whole-script selection over a root and ordered leaf dependencies.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
+use folio_profiles::SourceLanguage;
 use folio_project_model::{
     DependencyEdge, ExternalRequirement, LoadedDependency, LoadedRoot, Metadata, PackageId,
     ResolvedPackage, ScriptProvider, ScriptSelection, SelectionReason, SourceId, SourceSpan,
@@ -100,16 +104,23 @@ pub fn resolve(
         requirements,
     } = resolve_dependencies(root, dependencies, &root_id)?;
     for source in &root.source_files {
-        providers
-            .entry(source.script_candidate.to_ascii_lowercase())
-            .or_default()
-            .push(ScriptProvider {
-                script: source.script_candidate.clone(),
-                package: root_id.clone(),
-                definition: None,
-                declaration: None,
-                source_path: Some(source.display_path.clone()),
+        for script in &source.scripts {
+            let definition = script.name_range.as_ref().map(|range| SourceSpan {
+                source: source.path.clone(),
+                start: range.start,
+                end: range.end,
             });
+            providers
+                .entry(script.name.to_ascii_lowercase())
+                .or_default()
+                .push(ScriptProvider {
+                    script: script.name.clone(),
+                    package: root_id.clone(),
+                    definition,
+                    declaration: None,
+                    source_path: Some(source.path.clone()),
+                });
+        }
     }
     let selections = select_providers(providers)?;
     let mut source_files = root
@@ -118,11 +129,21 @@ pub fn resolve(
         .map(|source| source.path.clone())
         .collect::<Vec<_>>();
     source_files.sort();
+    let mut languages = source_files.iter().map(|path| {
+        match SourceLanguage::for_path(Path::new(path), manifest.compilation.dialect) {
+            SourceLanguage::Papyrus(_) => "papyrus",
+            SourceLanguage::Folio => "folio",
+        }
+    });
+    let first = languages.next().unwrap_or("papyrus");
+    let language = languages
+        .all(|language| language == first)
+        .then(|| first.to_owned());
     packages.push(ResolvedPackage {
         id: root_id.clone(),
         source_root: Some(manifest.source_path.value.clone()),
         source_files,
-        language: Some("papyrus".into()),
+        language,
         dialect: Some(manifest.compilation.dialect.as_str().into()),
     });
     let metadata = Metadata {
@@ -266,7 +287,11 @@ fn select_providers(
             .iter()
             .any(|provider| !identities.insert(&provider.package))
         {
-            let mut issue = error(ResolveErrorKind::ScriptConflict(script), None);
+            let mut locations = choices
+                .iter()
+                .filter_map(|provider| provider.definition.clone());
+            let mut issue = error(ResolveErrorKind::ScriptConflict(script), locations.next());
+            issue.related = locations.collect();
             issue.providers = choices.into_boxed_slice();
             return Err(issue);
         }

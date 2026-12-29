@@ -1,16 +1,18 @@
 # Builds and artifacts
 
-`folio check` performs semantic and target feasibility checks on a resolved project without writing PEX. `folio build` also generates the final PEX layout, encodes it, and publishes root project artifacts to `paths.output`. Some string table, instruction count, and debug line limits can only be determined during final encoding. Target planning includes MIR validation before encoding.
+`folio check` performs semantic and target feasibility checks on a resolved project without writing PEX. `folio build` also generates the final PEX layout, encodes it, and publishes root project artifacts to `paths.output`. Some string table, instruction count, and debug line limits can only be determined during final encoding. Target planning includes Skyrim IR validation before encoding.
 
 ## Build flow
 
 1. Load and verify the manifest, local dependencies, declarations and root sources. Select script providers.
 2. Project the loaded text into a consistent analysis view and check names, types, and target requirements.
-3. Generate and validate MIR for selected root scripts, then encode PEX.
+3. Lower selected root scripts through MIR to validated Skyrim IR, then encode PEX.
 4. Stage complete artifacts in an internal generation and recheck the input snapshot.
 5. Check output ownership and digests, publish files, and update the latest successful build index.
 
 The workspace, target, and profile identify a build instance. Files, declarations, and functions may be internal units of computation, but every build has project context. Dependencies contribute API declarations without producing deployable code. Build tasks run in a deterministic order.
+
+With [experimental Folio sources](project-model.md#experimental-folio-sources) enabled, a single script may have several source files, and a single file may contain several scripts. The [target checker](../../modules/project/build/src/check.rs) fetches the analyzed script by its selected name. Its editor cache keeps each script's diagnostics separately and reuses them only for unchanged semantic results under the same compilation settings. An error in an `impl` blocks lowering of its owner. An error that cannot be attributed to one owner invalidates affected files. Any error prevents publication.
 
 ## Semantic fingerprints and caches
 
@@ -20,9 +22,9 @@ Disk fingerprints cover compiler identity, root source text, normalized APIs of 
 
 A fully selected dependency from a verified capture supplies its original normalized API digest. If any scripts are shadowed, only the selected subset contributes. A mutable input record cannot establish that its digest still matches its declarations.
 
-The [command fingerprint](../../modules/project/build/src/fingerprint.rs) includes the target ABI and limits, PEX game ID and write version, and structured feature selections in script-key order. Each selection carries the operation, the selected representation and byte range within its script. Internal file numbers, diagnostic text and Rust debug formatting are outside this identity.
+The [command fingerprint](../../modules/project/build/src/fingerprint.rs) includes enabled source extensions, the target ABI and limits, PEX game ID and write version, and structured feature selections in script-key order. Each selection carries the operation, selected representation, final script key, portable source path and byte range. Internal file numbers, diagnostic text and Rust debug formatting are outside this identity. The full text of an `impl` or `module` file participates even when the file contributes no primary declaration. An edit to an inlined body therefore invalidates the build even when its signature is unchanged.
 
-Configured user flags contribute their names, explicit or allocated bit indexes, and declaration scopes to semantic identity. Allocation is deterministic, reserves the standard Hidden/Conditional bits, and checks names, scopes, and bit conflicts before generation. Lowering carries the complete flag table in MIR alongside the masks. MIR validation checks for conflicting definitions and uses of undefined bits before the backend writes the table.
+Configured user flags contribute their names, explicit or allocated bit indexes, and declaration scopes to semantic identity. Allocation is deterministic, reserves the standard Hidden/Conditional bits, and checks names, scopes, and bit conflicts before generation. Lowering carries the complete flag table in Skyrim IR alongside the masks. Skyrim IR validation checks for conflicting definitions and uses of undefined bits before the backend writes the table.
 
 Provenance labels, historical source locations, declaration documentation, carrier encoding, semantically irrelevant script or member ordering, and absolute host paths are excluded from the API digest. Root source text still contributes in full. Invalidation remains conservative: one changed semantic input may rebuild the entire build instance. Corrupt cache entries or mismatched digests are discarded and rebuilt.
 
@@ -38,7 +40,7 @@ Rewritten, added, or deleted files, retargeted links, or a newly ambiguous repos
 
 PEX timestamps are zero, user and machine names are empty, and source paths are relative to the owning package. Generation IDs do not enter PEX bytes. `build.debug-info` controls function and line mappings without changing runtime instructions.
 
-Target planning rejects more than 127 local named states because the empty state occupies the remaining slot in the target's 128-state table. The PEX backend consumes the read-only `ValidatedScript` produced by lowering. Its standalone `emit` entry validates raw MIR first. Both paths check PEX layout and encoding limits. This local gate does not establish inherited state-count or engine-loading behavior.
+Target planning rejects more than 127 local named states because the empty state occupies the remaining slot in the target's 128-state table. The PEX backend consumes the read-only `ValidatedScript` produced by lowering. Its standalone `emit` entry validates raw Skyrim IR first. Both paths check PEX layout and encoding limits. This local gate does not establish inherited state-count or engine-loading behavior.
 
 The [PEX codec](../../modules/formats/pex/src/validation.rs) checks the mutable file model and computes each object's byte length during the same traversal. The writer borrows those objects with their checked lengths and emits directly into the output buffer. The reader validates binary bounds and the decoded structure independently.
 
@@ -64,11 +66,13 @@ The Skyrim assembler can record a function under the empty state even when its s
 
 `folio pex info` and the other [PEX tools](tooling.md#pex-tools) report unresolved functions and nonempty line maps whose lengths differ from instruction counts. These warnings retain the object, state, function, kind, line count and any known instruction count. An unverified mapping supplies no source line for the instruction view.
 
-The strict compiler writer rejects both mapping issues. Preserving an external file leaves unrelated mappings intact. An empty line map on a resolved function is valid for both reading and writing. Distributed SKSE 2.2.8 `Armor`, `Race`, and `GameData` use this form for generated `GetState` and `GotoState` helpers. With debug information enabled, Folio maps each emitted instruction of a source function to its source line. The compiler-provided state methods have documentation but no source debug records.
+The strict compiler writer rejects both mapping issues. Preserving an external file leaves unrelated mappings intact. An empty line map on a resolved function is valid for both reading and writing. Distributed SKSE 2.2.8 `Armor`, `Race`, and `GameData` use this form for generated `GetState` and `GotoState` helpers. The compiler-provided state methods have documentation but no source debug records.
+
+Each PEX header names one source file. The [build](../../modules/project/build/src/execute.rs) records the file containing the primary declaration. With debug information enabled, the [backend](../../modules/backends/pex/src/lib.rs) records instruction lines for source functions whose blocks and instructions all originate in that file. It omits the function's debug record for a separate `impl` file or a body with cross-file instructions. Compiler diagnostics retain the original file identities.
 
 ## Output ownership and recovery
 
-The output layout is flat. The [build plan](../../modules/project/build/src/plan.rs) uses the selected root source's filename stem and the lowercase `.pex` extension. With the default output directory, `MyQuest.psc` produces `Scripts/MyQuest.pex` even if the header reads `ScriptName myquest`. [Provider selection](project-model.md) and duplicate detection compare script names without regard to ASCII case.
+The output layout is flat. The [build plan](../../modules/project/build/src/plan.rs) preserves each selected root provider's spelling and uses the lowercase `.pex` extension. With the default output directory, `MyQuest.psc` produces `Scripts/MyQuest.pex` even if the header reads `ScriptName myquest`. A `Bundle.folio` file containing `script First {}` and `script Second {}` produces `Scripts/First.pex` and `Scripts/Second.pex`. Both artifacts record the same primary file. Supplementary `impl` fragments and compile-time modules produce no separate files. [Provider selection](project-model.md#script-selection-and-runtime-requirements) and duplicate detection compare script names without regard to ASCII case.
 
 The project-local `.folio` directory holds caches, private generations, the publication guard and the [last successful index](../../modules/project/build/src/output/index.rs). A build holds the exclusive guard through publication and cleanup. `folio verify` holds a shared guard while checking the generation and visible files.
 

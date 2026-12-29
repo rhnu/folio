@@ -1,4 +1,4 @@
-//! Standalone artifact operations. Only compilation of PSC requires project loading.
+//! Artifact operations load a project for PSC patch compilation or explicit declaration context.
 use std::{
     io::Write,
     path::{Path, PathBuf},

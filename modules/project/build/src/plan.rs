@@ -82,7 +82,7 @@ pub fn project_plan(project: &ResolvedProject) -> Result<ProjectPlan, PlanError>
             .source_path
             .as_ref()
             .ok_or_else(|| PlanError::MissingSource(selection.script.clone()))?;
-        // Lookup keys are case-folded. Output names keep the selected root file's spelling.
+        // The provider preserves the PSC stem or the exact Folio primary declaration.
         let artifact_path = format!("{}.pex", provider.script);
         if !super::output::safe_artifact_name(&artifact_path) {
             return Err(PlanError::InvalidArtifact(artifact_path));

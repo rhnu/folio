@@ -31,6 +31,20 @@ pub struct ArtifactRecord {
     pub source_path: String,
 }
 
+impl ArtifactRecord {
+    /// A PEX name identifies the script, but it does not identify the primary
+    /// source file. Use the same provenance check for every form of reuse.
+    pub(crate) fn matches_script(&self, script: &crate::plan::PlannedScript, format: &str) -> bool {
+        self.kind == "pex"
+            && self.format == format
+            && self.path == script.artifact_path
+            && self.script == script.script
+            && self.source_package == script.package.name
+            && self.source_path == script.source_path
+            && !self.digest.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitRecord {
     pub unit_id: String,

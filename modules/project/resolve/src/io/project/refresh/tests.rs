@@ -1,16 +1,17 @@
+use folio_project_model::SourceFile;
+
 use super::*;
-use crate::io::project::{LoadedSourceInput, SourceFile, tests::project};
+use crate::io::project::{LoadedSourceInput, tests::project};
 
 fn disk_source() -> (ResolvedProject, PathBuf) {
     let mut loaded = project();
     let source = "Source/Scripts/Main.psc";
     let path = PathBuf::from("D:/workspace").join(source);
     let text = "ScriptName Main\n";
-    loaded.root.source_files.push(SourceFile {
-        path: source.into(),
-        display_path: source.into(),
-        script_candidate: "Main".into(),
-    });
+    loaded
+        .root
+        .source_files
+        .push(SourceFile::papyrus(source, "Main"));
     loaded.source_inputs.push(LoadedSourceInput {
         package_key: loaded.root_key.clone(),
         display_path: source.into(),
@@ -23,6 +24,49 @@ fn disk_source() -> (ResolvedProject, PathBuf) {
         bytes: Arc::from(text.as_bytes()),
     });
     (loaded.resolve().unwrap(), path)
+}
+
+#[test]
+fn primary_edits_reselect_dependencies_for_both_open_and_saved_folio_files() {
+    let mut loaded = project();
+    loaded.root_key = "D:/workspace/folio.toml".into();
+    loaded.root.manifest.extensions.push("folio".into());
+    let relative = "Source/Scripts/Bundle.folio";
+    let path = PathBuf::from("D:/workspace").join(relative);
+    let text = "script External {} script Main {}";
+    let source = LoadedSourceInput {
+        package_key: loaded.root_key.clone(),
+        display_path: relative.into(),
+        canonical_path: path.clone(),
+        text: Arc::from(text),
+        script_candidate: "Bundle".into(),
+    };
+    loaded
+        .root
+        .source_files
+        .push(source.source_file(loaded.root.manifest.compilation.dialect));
+    loaded.source_inputs.push(source);
+    loaded.input_snapshots.push(InputSnapshot::File {
+        path: path.clone(),
+        bytes: Arc::from(text.as_bytes()),
+    });
+    let disk = loaded.resolve().unwrap();
+    let edited = "module External {} impl Main {} script Renamed {}";
+    let live = disk
+        .with_overlays(BTreeMap::from([(path.clone(), Arc::from(edited))]))
+        .unwrap();
+    assert_eq!(live.metadata().scripts.len(), 2);
+    assert_eq!(live.metadata().scripts[0].selected.package.name, "api");
+    assert_eq!(live.metadata().scripts[1].script, "renamed");
+    let closed = live.with_overlays(BTreeMap::new()).unwrap();
+    assert_eq!(closed.metadata(), disk.metadata());
+    assert_eq!(disk.metadata().scripts[0].selected.package.name, "demo");
+    let saved = disk
+        .with_source_bytes(BTreeMap::from([(path, Arc::from(edited.as_bytes()))]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.metadata(), live.metadata());
+    assert_eq!(saved.loaded().source_inputs[0].text.as_ref(), edited);
 }
 
 #[test]

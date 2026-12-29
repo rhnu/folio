@@ -4,21 +4,28 @@ use folio_project_model::SourceId;
 use folio_project_resolve::ResolvedProject;
 
 /// Bump when key inputs or cache representation change.
-pub const CACHE_SCHEMA: u32 = 8;
+pub const CACHE_SCHEMA: u32 = 9;
 
-/// Use a logical script key and byte range. File IDs belong to a single analysis view.
+/// Use the final script, portable origin path and byte range. File IDs belong
+/// to a single analysis view, and ranges can coincide in separate impl files.
 #[derive(serde::Serialize)]
 pub struct DecisionKey<'a> {
     pub script: &'a str,
+    pub source_path: &'a str,
     pub selection: folio_profiles::Selection,
     pub range: std::ops::Range<usize>,
 }
 
 impl<'a> DecisionKey<'a> {
-    pub fn new(script: &'a str, decision: &folio_mir::Decision) -> Self {
+    pub fn new(
+        script: &'a str,
+        source_path: &'a str,
+        decision: &folio_skyrim_ir::Decision,
+    ) -> Self {
         let span = decision.source.range;
         Self {
             script,
+            source_path,
             selection: decision.selection,
             range: span.start..span.end,
         }
@@ -102,6 +109,7 @@ pub fn command_fingerprint(
         &root.name,
         &root.version,
         &root.source_path.value,
+        &root.extensions,
         context.dialect.as_str(),
         context.target,
         (format.pex_game_id(), version.major(), version.minor()),

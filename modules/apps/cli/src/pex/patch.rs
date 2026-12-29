@@ -34,7 +34,7 @@ pub(super) struct Options {
     /// `State.Function`, `.DefaultStateFunction`, `Property.Get` or `Property.Set`.
     #[arg(long)]
     member: String,
-    /// Edited UTF-8 function fragment or full script.
+    /// Edited UTF-8 Papyrus function fragment or full PSC script.
     #[arg(long)]
     source: PathBuf,
     /// Require this original BLAKE3 digest (also checked automatically on exported fragments).
@@ -137,6 +137,15 @@ fn compile(
     manifest: Option<&Path>,
     row: &mut Record,
 ) -> Result<(), Failure> {
+    if options
+        .source
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("folio"))
+    {
+        return Err(Failure::invalid(
+            "pex patch requires Papyrus source. Compile .folio scripts with folio build.",
+        ));
+    }
     let raw = input.read()?;
     let digest = blake3::hash(&raw).to_hex();
     let inspection = PexFile::inspect_bytes(&raw).map_err(|e| Failure::invalid(e.to_string()))?;

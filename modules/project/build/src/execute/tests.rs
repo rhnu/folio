@@ -6,6 +6,34 @@ use crate::{
     plan::{BuildUnit, PlannedScript},
 };
 
+#[test]
+fn a_semantic_error_in_a_non_emitting_file_prevents_artifact_generation() {
+    for body in [
+        "impl First; fn Fail() { Missing(); }",
+        "module Unused; pub fn Fail() { Missing(); }",
+    ] {
+        let project = crate::tests::with_folio_sources(&[
+            ("Bundle", "script First {} script Second {}"),
+            ("Behavior", body),
+        ]);
+        let snapshot = crate::ProjectAnalysis::new()
+            .sync_project(&project)
+            .unwrap();
+        let Err(BuildError::Diagnostics(issues)) = target_plan(&snapshot, &|| false) else {
+            panic!("an invalid project must stop before generating any artifacts");
+        };
+        assert!(
+            issues.iter().any(|issue| issue.severity == Severity::Error
+                && issue.primary.is_some_and(|span| {
+                    let source = &snapshot.view().sources[&span.file];
+                    source.display_path == "src/Behavior.folio"
+                        && &source.text[span.range.start..span.range.end] == "Missing"
+                })),
+            "{issues:?}"
+        );
+    }
+}
+
 fn fixture() -> (ProjectPlan, UnitRecord) {
     let package = PackageId {
         name: "app".into(),
@@ -52,6 +80,23 @@ fn fixture() -> (ProjectPlan, UnitRecord) {
         }],
     };
     (plan, record)
+}
+
+#[test]
+fn a_matching_pex_name_does_not_authorize_reuse_from_another_folio_primary() {
+    let (mut plan, mut unit) = fixture();
+    plan.units[0].scripts[0].source_path = "src/Bundle.folio".into();
+    unit.artifacts[0].source_path = "src/Bundle.folio".into();
+    unit.fingerprint = unit_fingerprint("key", &plan.units[0]);
+    let mut previous = prepare_success(&plan, vec![unit], false).unwrap();
+    let target = TargetPlan {
+        project: plan,
+        scripts: BTreeMap::new(),
+        diagnostics: Vec::new(),
+    };
+    assert!(target.matches_output(&previous, "key"));
+    previous.units[0].artifacts[0].source_path = "src/Other.folio".into();
+    assert!(!target.matches_output(&previous, "key"));
 }
 
 #[test]

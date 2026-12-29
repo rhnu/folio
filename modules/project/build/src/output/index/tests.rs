@@ -34,6 +34,22 @@ fn selection() -> SuccessRecord {
 }
 
 #[test]
+fn multiple_folio_artifacts_can_share_a_primary_file_but_psc_keeps_its_stem() {
+    let mut record = selection();
+    let first = &mut record.units[0].artifacts[0];
+    first.source_path = "Src/Set.FOLIO".into();
+    let mut second = first.clone();
+    second.path = "Bar.pex".into();
+    second.script = "bar".into();
+    record.units[0].artifacts.push(second);
+    assert!(valid_index(&record));
+    for source in ["Src/Set.psc", "../Src/Set.folio", "Src/Set.txt"] {
+        record.units[0].artifacts[0].source_path = source.into();
+        assert!(!valid_index(&record));
+    }
+}
+
+#[test]
 fn ownership_requires_a_consistent_record_even_without_generation_bytes() {
     let record = selection();
     assert!(valid_index(&record));

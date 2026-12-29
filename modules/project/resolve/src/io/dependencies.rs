@@ -321,7 +321,7 @@ pub fn generate_psc_directory(
     encoding: SourceEncoding,
 ) -> Result<ValidatedBundle, LoadError> {
     let mut snapshots = Snapshots::default();
-    let (_, inputs) = collect_sources(
+    let inputs = collect_sources(
         root,
         "",
         &["psc".into()],

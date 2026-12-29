@@ -20,6 +20,8 @@ The CLI keeps command arguments and error classification in `main.rs`. Internal 
 
 Exit status is 0 on success, 2 for project or source errors, and 1 for I/O or process errors.
 
+In a [mixed project](project-model.md#experimental-folio-sources), `check` and `build` include both languages. `metadata` and `tree` identify each selected script, including multiple scripts from one file. `fmt`, `fmt --write` and `lint` apply Papyrus rules only to `.psc` sources. `declarations generate` reads PSC directories.
+
 ## PEX tools
 
 The [PEX CLI](../../modules/apps/cli/src/pex.rs) accepts standalone artifacts. Project verification uses `folio verify` and the [last successful build](build-artifacts.md#output-ownership-and-recovery). Only `pex patch` requires project resolution. Other PEX commands that accept declaration evidence load a project on request.
@@ -41,6 +43,8 @@ Use `--entry scripts/Quest.pex` to select an archive member, including a hash lo
 - [`diff`](../../modules/tooling/pex/src/diff.rs) compares explicit files even after a rename. For collections it pairs filenames ignoring ASCII case and reports duplicate candidates. Narrow an archive with `--left-entry`, `--left-index`, `--right-entry` or `--right-index`. The report separates byte identity, layout, metadata, declarations, storage and code. `--source` adds recovered text for changed bodies when possible. Differences alone are a successful result.
 
 `deps`, `check`, `decompile` and `diff` accept repeated `--resolve` arguments for PSC files, declaration bundles, PEX files, PEX directories and BSAs. `--project` or an explicit `--manifest-path` adds the [selected project declarations](../../modules/apps/cli/src/pex/catalog.rs). When declarations compete, source recovery warns and ignores the ambiguous provider. A catalog that fails to load cannot establish a missing dependency or a unique declaration. Queries and comparisons still report the available bytecode. Source export stops before writing files if a requested catalog fails.
+
+Use `--project` for Folio sources. Project analysis combines each primary with its `impl` fragments before supplying its Papyrus exports to the PEX tools. A standalone `.folio` file is insufficient for `--resolve`. The [single-member patch command](../../modules/apps/cli/src/pex/patch.rs) accepts Papyrus source and can call the selected Folio exports. Compile a replacement written in Folio with `folio build`.
 
 ### Editing and recovery
 

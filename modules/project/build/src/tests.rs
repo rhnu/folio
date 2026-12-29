@@ -3,6 +3,31 @@ use super::*;
 #[path = "../tests/common/support.rs"]
 pub(super) mod support;
 
+pub(super) fn with_folio_sources(files: &[(&str, &str)]) -> ResolvedProject {
+    let mut loaded = support::fixture("ScriptName Legacy\n", "Legacy");
+    loaded.root.manifest.extensions.push("folio".into());
+    loaded.root_key = "C:/workspace/folio.toml".into();
+    loaded.root.source_key.clone_from(&loaded.root_key);
+    loaded.source_inputs[0]
+        .package_key
+        .clone_from(&loaded.root_key);
+    for &(name, text) in files {
+        let input = folio_project_resolve::io::LoadedSourceInput {
+            package_key: loaded.root_key.clone(),
+            canonical_path: PathBuf::from(format!("C:/workspace/src/{name}.folio")),
+            display_path: format!("src/{name}.folio"),
+            script_candidate: name.into(),
+            text: Arc::from(text),
+        };
+        loaded
+            .root
+            .source_files
+            .push(input.source_file(loaded.root.manifest.compilation.dialect));
+        loaded.source_inputs.push(input);
+    }
+    loaded.resolve().unwrap()
+}
+
 fn source(path: &str, text: &str) -> ProjectSource {
     ProjectSource {
         package_key: "package".into(),
@@ -16,6 +41,75 @@ fn source(path: &str, text: &str) -> ProjectSource {
         dialect: PapyrusDialect::Skyrim,
         text: Arc::from(text),
     }
+}
+
+#[test]
+fn physical_folio_files_survive_projection_independently_of_output_count() {
+    let project = with_folio_sources(&[
+        ("Bundle", "script One {} script Two {}"),
+        ("Behavior", "impl One;"),
+        ("Tools", "module Tools;"),
+    ]);
+    let mut analysis = ProjectAnalysis::new();
+    let snapshot = analysis.sync_project(&project).unwrap();
+    let view = snapshot.view();
+    assert!(view.issues.is_empty());
+    assert_eq!(view.sources.len(), 4);
+    for (&file, input) in &view.sources {
+        let expected = if input.display_path == "src/Legacy.psc" {
+            SourceLanguage::Papyrus(PapyrusDialect::Skyrim)
+        } else {
+            SourceLanguage::Folio
+        };
+        assert_eq!(view.analysis.language(file), Some(expected));
+    }
+}
+
+#[test]
+fn removing_a_primary_restores_the_dependency_without_attaching_local_impls() {
+    let project = with_folio_sources(&[
+        ("Bundle", "script Sky {} script Other {}"),
+        (
+            "Behavior",
+            "impl Sky { export fn Local() {} } impl Other { export fn Live() {} }",
+        ),
+    ]);
+    let mut loaded = project.loaded().clone();
+    support::add_declarations(&mut loaded, "api", support::declarations());
+    let disk = loaded.resolve().unwrap();
+    let mut service = ProjectAnalysis::new();
+    let original = service.sync_project(&disk).unwrap();
+    assert!(original.view().diagnostics().is_empty());
+
+    let edited = disk
+        .with_overlays(BTreeMap::from([(
+            PathBuf::from("C:/workspace/src/Bundle.folio"),
+            Arc::from("script Other {}"),
+        )]))
+        .unwrap();
+    let snapshot = service.sync_project(&edited).unwrap();
+    let view = snapshot.view();
+    assert!(
+        view.diagnostics()
+            .iter()
+            .any(|issue| issue.code == "folio.orphan-impl")
+    );
+    let external = view
+        .analysis
+        .external_declarations()
+        .iter()
+        .flat_map(|bundle| &bundle.scripts)
+        .find(|script| script.name == "Sky")
+        .unwrap();
+    assert!(external.members.is_empty());
+    let exports = view.analysis.folio_exports();
+    assert_eq!(exports.len(), 1);
+    assert_eq!(exports[0].name, "Other");
+    assert_eq!(exports[0].members[0].name, "Live");
+
+    let restored = service.sync_project(&disk).unwrap();
+    assert!(restored.view().diagnostics().is_empty());
+    assert_eq!(restored.view().analysis.folio_exports().len(), 2);
 }
 
 #[test]
@@ -122,7 +216,7 @@ fn complete_apis_are_shared_and_partial_selections_keep_carrier_order() {
         &loaded.declaration_bundles["dependency:0"]
     ));
 
-    loaded.root.source_files[0].script_candidate = "Sky".into();
+    loaded.root.source_files[0].scripts[0].name = "Sky".into();
     loaded.source_inputs[0].script_candidate = "Sky".into();
     loaded.source_inputs[0].text = Arc::from("ScriptName Sky\n");
     let shadowed = service.sync_project(&support::resolve(&loaded)).unwrap();
@@ -233,7 +327,7 @@ fn projection_refreshes_replaced_declaration_content_and_root_selection() {
             .documentation
             .is_none()
     );
-    loaded.root.source_files[0].script_candidate = "Actor".into();
+    loaded.root.source_files[0].scripts[0].name = "Actor".into();
     loaded.source_inputs[0].script_candidate = "Actor".into();
     loaded.source_inputs[0].text = Arc::from("Scriptname Actor\n");
     let selected = service.sync_project(&support::resolve(&loaded)).unwrap();

@@ -269,6 +269,32 @@ fn project_context_supplies_inherited_fields_and_calls_without_building_its_bodi
 }
 
 #[test]
+fn papyrus_patch_uses_only_the_exported_interface_of_a_folio_parent() {
+    let mut file = host();
+    file.objects[0].parent_class_name = file.intern("Base").unwrap();
+    let project = crate::tests::with_folio_sources(&[
+        ("Parents", "script Base {} script Other {}"),
+        (
+            "Calls",
+            "impl Base; export fn Notify(value: Int) {} pub fn Local(value: Int) {}",
+        ),
+    ]);
+    let source = "Event OnUpdate()\nParent.Notify(Count)\nEndEvent";
+    let patched = replace_member(&project, &file, method(1, 0), source).unwrap();
+    assert!(
+        patched
+            .file
+            .function(method(1, 0))
+            .unwrap()
+            .instructions
+            .iter()
+            .any(|instruction| instruction.opcode == PexOpcode::CallParent)
+    );
+    let private = source.replace("Notify", "Local");
+    assert!(replace_member(&project, &file, method(1, 0), &private).is_err());
+}
+
+#[test]
 fn matched_project_declarations_supply_defaults_but_do_not_override_the_host() {
     let file = host();
     let source = "Event OnUpdate()\nAdd()\nEndEvent";

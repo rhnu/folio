@@ -1,12 +1,15 @@
 //! Explicit sources of declaration evidence. Never infer a winning mod order.
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
 };
 
 use clap::Args;
+use folio_build::ProjectAnalysis;
 use folio_declaration_tools::{GenerationOptions, SourceInput, generate, project_pex_object};
+use folio_diagnostics::Severity;
 use folio_format_declarations::Script;
 use folio_format_pex::PexFile;
 use folio_papyrus::PapyrusDialect;
@@ -14,15 +17,20 @@ use folio_pex_tools::{
     decompile::Declarations,
     input::{self, InputKind},
 };
+use folio_profiles::SourceLanguage;
+use folio_project_resolve::ResolvedProject;
 
 use super::{CliError, Failure, Record, Reports};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Args)]
 pub(super) struct Context {
     /// Add evidence from a PSC, declaration bundle, PEX, BSA or PEX directory. Repeatable.
     #[arg(long, value_name = "PATH")]
     resolve: Vec<PathBuf>,
-    /// Also read the selected declarations of the current project (implied by --manifest-path).
+    /// Include the project's PSC, Folio exports and selected dependencies (implied by --manifest-path).
     #[arg(long)]
     project: bool,
 }
@@ -66,8 +74,12 @@ impl Catalog {
         let cwd = std::env::current_dir().map_err(|e| Failure::io(e.to_string()))?;
         let project = folio_project_resolve::load_and_resolve(&cwd, manifest)
             .map_err(|e| Failure::invalid(CliError::Project(e).to_string()))?;
+        self.project_inputs(&project)
+    }
+
+    fn project_inputs(&mut self, project: &ResolvedProject) -> Result<(), Failure> {
         let selected =
-            folio_build::selected_inputs(&project).map_err(|e| Failure::invalid(e.to_string()))?;
+            folio_build::selected_inputs(project).map_err(|e| Failure::invalid(e.to_string()))?;
         for bundle in selected.declarations {
             self.scripts.extend(
                 bundle
@@ -76,8 +88,70 @@ impl Catalog {
                     .map(|script| (bundle.origin.source.clone(), script.clone())),
             );
         }
+        let mut folio = false;
         for source in selected.sources {
-            self.source(&source.canonical_path, &source.text, source.dialect)?;
+            match source.language() {
+                SourceLanguage::Papyrus(dialect) => {
+                    self.source(&source.canonical_path, &source.text, dialect)?
+                },
+                SourceLanguage::Folio => folio = true,
+            }
+        }
+        if folio {
+            self.folio_exports(project)?;
+        }
+        Ok(())
+    }
+
+    /// Project the complete Papyrus-facing API after all Folio parts are bound.
+    /// A partial provider set could make a missing or ambiguous name appear unique.
+    fn folio_exports(&mut self, project: &ResolvedProject) -> Result<(), Failure> {
+        let snapshot = ProjectAnalysis::new()
+            .sync_project(project)
+            .map_err(|error| Failure::invalid(error.to_string()))?;
+        let view = snapshot.view();
+        for issue in view.diagnostics() {
+            if issue.severity != Severity::Error {
+                continue;
+            }
+            if let Some(span) = issue.primary {
+                if view.analysis.language(span.file) != Some(SourceLanguage::Folio) {
+                    continue;
+                }
+                let path = &view.sources[&span.file].display_path;
+                return Err(Failure::invalid(format!(
+                    "{path} at byte {} [{}] {}",
+                    span.range.start, issue.code, issue.message
+                )));
+            }
+            return Err(Failure::invalid(format!(
+                "[{}] {}",
+                issue.code, issue.message
+            )));
+        }
+        let mut primaries = project
+            .metadata()
+            .scripts
+            .iter()
+            .filter_map(|selection| {
+                let path = selection.selected.source_path.as_deref()?;
+                (SourceLanguage::for_path(Path::new(path), project.context().dialect)
+                    == SourceLanguage::Folio)
+                    .then_some((selection.script.as_str(), path))
+            })
+            .collect::<BTreeMap<_, _>>();
+        for script in view.analysis.folio_exports() {
+            let path = primaries
+                .remove(script.name.to_ascii_lowercase().as_str())
+                .ok_or_else(|| {
+                    Failure::invalid(format!("unexpected Folio provider {}", script.name))
+                })?;
+            self.scripts.push((path.to_owned(), script));
+        }
+        if let Some((name, path)) = primaries.first_key_value() {
+            return Err(Failure::invalid(format!(
+                "missing Folio API for {name} in {path}"
+            )));
         }
         Ok(())
     }
@@ -121,7 +195,18 @@ impl Context {
             reports.issue(manifest.unwrap_or(Path::new("folio.toml")), e)?;
         }
         for path in &self.resolve {
-            if !path.is_dir()
+            let file = !path.is_dir();
+            if file
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("folio"))
+            {
+                reports.issue(path, Failure::invalid(
+                    "a .folio file can contain partial scripts. Use --project to resolve their exported declarations.",
+                ))?;
+                continue;
+            }
+            if file
                 && path.extension().is_some_and(|e| {
                     ["psc", "fdecl", "json"]
                         .iter()

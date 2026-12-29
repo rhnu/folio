@@ -17,6 +17,7 @@ use folio_analysis::{AnalysisHost, AnalysisView, InputEdit, InputError};
 use folio_diagnostics::{Diagnostic, Severity};
 use folio_format_declarations::DeclarationBundle;
 use folio_papyrus::{Declaration, PapyrusDialect};
+use folio_profiles::SourceLanguage;
 use folio_project_model::SourceId;
 use folio_project_resolve::ResolvedProject;
 use folio_source::{FileId, Revision, SourceSpan, TextRange};
@@ -39,6 +40,11 @@ struct SourceKey {
 }
 
 impl ProjectSource {
+    #[must_use]
+    pub fn language(&self) -> SourceLanguage {
+        SourceLanguage::for_path(&self.canonical_path, self.dialect)
+    }
+
     fn key(&self) -> SourceKey {
         SourceKey {
             package_key: self.package_key.clone(),
@@ -126,13 +132,17 @@ fn selected_declaration_names(project: &ResolvedProject) -> BTreeMap<usize, BTre
 /// Validate root membership even when the selected declaration projection was reused.
 fn selected_root_sources(project: &ResolvedProject) -> Result<Vec<ProjectSource>, ProjectionError> {
     let loaded = project.loaded();
-    let mut paths: BTreeSet<_> = project
-        .metadata()
-        .scripts
+    // Selection is by script, projection is by file. A module-only or impl-only
+    // file still owns diagnostics and contributes executable code to its callers.
+    let mut paths: BTreeSet<_> = loaded
+        .root
+        .source_files
         .iter()
-        .filter(|selection| selection.selected.package.source == SourceId::Project)
-        .filter_map(|selection| selection.selected.source_path.as_deref())
+        .map(|source| source.path.as_str())
         .collect();
+    if paths.len() != loaded.root.source_files.len() {
+        return Err(ProjectionError::MissingSelectedProvider);
+    }
     let mut sources = Vec::with_capacity(paths.len());
     for input in &loaded.source_inputs {
         if input.package_key != loaded.root_key {
@@ -223,6 +233,9 @@ pub enum SourceIssue {
 
 impl ActiveSource {
     fn header_issue(&self, analysis: &AnalysisView) -> Option<SourceIssue> {
+        if self.source.language() == SourceLanguage::Folio {
+            return None;
+        }
         let file = self.file;
         let declarations = analysis.located_declarations(file);
         let mut names = declarations
@@ -452,11 +465,11 @@ impl ProjectAnalysis {
             .apply_batch(
                 changes
                     .iter()
-                    .map(|(_, file, revision, text)| InputEdit::Upsert {
+                    .map(|(key, file, revision, text)| InputEdit::Upsert {
                         file: *file,
                         revision: *revision,
                         text: Arc::clone(text),
-                        dialect: project.context().dialect,
+                        language: self.active[key].source.language(),
                     }),
             )
             .map_err(ProjectionError::Input)?;
@@ -529,7 +542,7 @@ impl ProjectAnalysis {
             };
             let previous = self.active.get(&key);
             let unchanged = previous.is_some_and(|old| {
-                old.source.dialect == source.dialect
+                old.source.language() == source.language()
                     && (Arc::ptr_eq(&old.source.text, &source.text)
                         || old.source.text == source.text)
             });
@@ -550,7 +563,7 @@ impl ProjectAnalysis {
                     file,
                     revision,
                     text: Arc::clone(&source.text),
-                    dialect: source.dialect,
+                    language: source.language(),
                 });
                 updates.push((key.clone(), (file, revision)));
             }

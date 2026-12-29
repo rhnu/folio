@@ -18,6 +18,7 @@ use folio_diagnostics::Severity;
 use folio_format::format_source;
 use folio_lint::{LintConfig, lint_script};
 use folio_papyrus::PapyrusDialect;
+use folio_profiles::SourceLanguage;
 use folio_project_resolve::{
     io::{load_root_sources, manifest_dialect},
     load_and_resolve,
@@ -48,7 +49,10 @@ fn run_fmt(
     let mut changes = Vec::new();
     let mut invalid = false;
     for source in roots.inputs {
-        match format_source(&source.text, roots.dialect) {
+        let SourceLanguage::Papyrus(dialect) = source.language(roots.dialect) else {
+            continue;
+        };
+        match format_source(&source.text, dialect) {
             Ok(candidate) if candidate != source.text.as_ref() => {
                 let bom = roots.with_bom.contains(&source.canonical_path);
                 changes.push(formatting::Change::new(
@@ -347,7 +351,7 @@ fn check_project(
     report_diagnostics(output, snapshot, format, "check", &diagnostics)
 }
 
-/// Lint works on partial HIR and never changes whether a project can compile.
+/// Papyrus lint rules apply only to PSC bodies in the shared semantic view.
 fn lint_project(
     output: &mut impl Write,
     snapshot: &ProjectSnapshot,
@@ -360,6 +364,12 @@ fn lint_project(
     let diagnostics = view
         .analysis
         .file_ids()
+        .filter(|&file| {
+            matches!(
+                view.analysis.language(file),
+                Some(SourceLanguage::Papyrus(_))
+            )
+        })
         .filter_map(|file| view.analysis.hir(file))
         .flat_map(|script| lint_script(&script, &config))
         .collect::<Vec<_>>();

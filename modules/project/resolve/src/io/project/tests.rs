@@ -1,4 +1,6 @@
-use folio_project_model::{DeclarationLocation, DeclaredScript, LoadedDependency, LoadedRoot};
+use folio_project_model::{
+    DeclarationLocation, DeclaredScript, LoadedDependency, LoadedRoot, SourceFile,
+};
 
 use super::{
     super::{FolioHome, WatchPlan},
@@ -183,16 +185,114 @@ fn dependency_signature_edits_change_provider_identity_and_reject_wrong_filename
 }
 
 #[test]
+fn unsaved_folio_sources_project_only_primary_scripts_when_enabled() {
+    let mut loaded = project();
+    loaded.root_key = "D:/workspace/folio.toml".into();
+    let path = PathBuf::from("D:/workspace/Source/Scripts/Bundle.FOLIO");
+    let text = "module Tools {} script External {} impl External {} script Extra {}";
+    let buffers = BTreeMap::from([(path, Arc::<str>::from(text))]);
+    let disabled = loaded
+        .clone()
+        .resolve()
+        .unwrap()
+        .with_overlays(buffers.clone())
+        .unwrap();
+    assert!(disabled.loaded().source_inputs.is_empty());
+    loaded.root.manifest.extensions.push("folio".into());
+    let initial = loaded.resolve().unwrap();
+    let view = initial.with_overlays(buffers).unwrap();
+    assert_eq!(
+        view.metadata().packages.last().unwrap().language.as_deref(),
+        Some("folio")
+    );
+    let providers = &view.metadata().scripts;
+    assert_eq!(providers.len(), 2);
+    assert_eq!(providers[0].providers.len(), 2);
+    assert_eq!(providers[0].selected.script, "External");
+    assert_eq!(providers[1].selected.script, "Extra");
+    for selected in providers.iter().map(|entry| &entry.selected) {
+        assert_eq!(selected.package.source, SourceId::Project);
+        let location = selected.definition.as_ref().unwrap();
+        assert_eq!(location.source, "Source/Scripts/Bundle.FOLIO");
+        assert_eq!(&text[location.start..location.end], selected.script);
+    }
+    let closed = view.with_overlays(BTreeMap::new()).unwrap();
+    assert_eq!(closed.metadata(), initial.metadata());
+}
+
+#[test]
+fn opening_a_folio_buffer_can_correct_a_duplicate_primary_before_first_selection() {
+    let mut loaded = project();
+    loaded.root_key = "D:/workspace/folio.toml".into();
+    loaded.root.manifest.extensions.push("folio".into());
+    let path = PathBuf::from("D:/workspace/Source/Scripts/Bundle.folio");
+    let source = LoadedSourceInput {
+        package_key: loaded.root_key.clone(),
+        canonical_path: path.clone(),
+        display_path: "Source/Scripts/Bundle.folio".into(),
+        script_candidate: "Bundle".into(),
+        text: Arc::from("script One {} script ONE {}"),
+    };
+    loaded
+        .root
+        .source_files
+        .push(source.source_file(loaded.root.manifest.compilation.dialect));
+    loaded.source_inputs.push(source);
+    assert!(matches!(
+        loaded.clone().resolve(),
+        Err(LoadError::Resolve(_))
+    ));
+    let fixed = loaded
+        .resolve_with_buffers(BTreeMap::from([(
+            path.clone(),
+            Arc::from("script One {} script Two {}"),
+        )]))
+        .unwrap();
+    assert_eq!(fixed.metadata().scripts.len(), 3);
+    let updated = fixed
+        .with_overlays(BTreeMap::from([(path, Arc::from("script JustOne;"))]))
+        .unwrap();
+    assert_eq!(updated.metadata().scripts.len(), 2);
+    assert!(matches!(
+        updated.with_overlays(BTreeMap::new()),
+        Err(LoadError::Resolve(_))
+    ));
+}
+
+#[test]
+fn folded_folio_and_psc_artifact_conflicts_retain_both_providers() {
+    let mut loaded = project();
+    loaded.root_key = "D:/workspace/folio.toml".into();
+    loaded.root.manifest.extensions.push("folio".into());
+    let root = Path::new("D:/workspace/Source/Scripts");
+    let inputs = BTreeMap::from([
+        (root.join("Bundle.folio"), Arc::<str>::from("script Seen;")),
+        (root.join("sEEn.psc"), Arc::from("ScriptName seen\n")),
+    ]);
+    let Err(LoadError::Resolve(error)) = loaded.resolve().unwrap().with_overlays(inputs) else {
+        panic!("two roots claimed the same Skyrim script");
+    };
+    assert_eq!(
+        error.kind,
+        graph::ResolveErrorKind::ScriptConflict("seen".into())
+    );
+    assert_eq!(error.providers.len(), 2);
+    assert_eq!(
+        error.location.unwrap().source,
+        "Source/Scripts/Bundle.folio"
+    );
+}
+
+#[test]
 fn root_edits_share_the_disk_selection_until_membership_changes() {
     let mut loaded = project();
     loaded.root_key = "D:/workspace/folio.toml".into();
     let first = "Source/Scripts/Root.psc";
     let path = PathBuf::from("D:/workspace").join(first);
-    loaded.root.source_files.push(SourceFile {
-        path: first.into(),
-        display_path: first.into(),
-        script_candidate: "Root".into(),
-    });
+    loaded
+        .root
+        .source_files
+        .push(SourceFile::papyrus(first, "Root"));
     loaded.source_inputs.push(LoadedSourceInput {
         package_key: loaded.root_key.clone(),
         display_path: first.into(),

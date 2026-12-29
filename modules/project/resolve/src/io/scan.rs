@@ -2,9 +2,7 @@
 
 use std::collections::{HashMap, hash_map::Entry};
 
-use super::{
-    Arc, Component, LoadError, LoadedSourceInput, Path, PathBuf, SourceEncoding, SourceFile, fs,
-};
+use super::{Arc, Component, LoadError, LoadedSourceInput, Path, PathBuf, SourceEncoding, fs};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputSnapshot {
@@ -288,13 +286,12 @@ pub(super) fn collect_sources(
     package_key: &str,
     encoding: SourceEncoding,
     snapshots: &mut Snapshots,
-) -> Result<(Vec<SourceFile>, Vec<LoadedSourceInput>), LoadError> {
+) -> Result<Vec<LoadedSourceInput>, LoadError> {
     let declared = base.join(root);
     let canonical_path = canonical_file(&declared)?;
     snapshots.resolution(declared, &canonical_path);
     let files = collect_files(&canonical_path, extensions, snapshots)?;
-    let mut source_files = Vec::new();
-    let mut inputs = Vec::new();
+    let mut inputs = Vec::with_capacity(files.len());
     for (relative, path) in files {
         let display_path = if root.is_empty() {
             relative.clone()
@@ -312,11 +309,6 @@ pub(super) fn collect_sources(
                 path: path.clone(),
                 reason,
             })?;
-        source_files.push(SourceFile {
-            path: display_path.clone(),
-            display_path: display_path.clone(),
-            script_candidate: candidate.clone(),
-        });
         inputs.push(LoadedSourceInput {
             package_key: package_key.into(),
             canonical_path: path,
@@ -325,7 +317,7 @@ pub(super) fn collect_sources(
             text: text.into(),
         });
     }
-    Ok((source_files, inputs))
+    Ok(inputs)
 }
 
 /// Decode once at the filesystem boundary; semantics sees ordinary UTF-8 text.

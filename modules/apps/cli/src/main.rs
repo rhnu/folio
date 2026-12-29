@@ -61,19 +61,19 @@ enum ProjectCommand {
     },
     /// Serve the current project over Language Server Protocol stdio.
     Lsp,
-    /// Analyze project sources and target feasibility; final PEX layout is checked by build.
+    /// Analyze project sources and target feasibility. Build checks final PEX layout.
     Check {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
-    /// Check or explicitly write the root project's Papyrus source formatting.
+    /// Check or write formatting for the root project's .psc files.
     Fmt {
         #[arg(long, conflicts_with = "write")]
         check: bool,
         #[arg(long)]
         write: bool,
     },
-    /// Report optional style rules over the selected project's source.
+    /// Report optional Papyrus style rules for root .psc files.
     Lint {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
@@ -246,6 +246,13 @@ fn project_error_code(error: &LoadError) -> &'static str {
             ManifestErrorKind::InvalidValue { .. } => "MANIFEST003",
         },
         LoadError::Declaration { .. } => "DECL001",
+        LoadError::SourceDeclarations { path, .. }
+            if path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("folio")) =>
+        {
+            "FOLIO001"
+        },
         LoadError::SourceDeclarations { .. } | LoadError::PscDeclarations { .. } => "PSC001",
         LoadError::PexDeclarations { .. } => "PEX001",
         LoadError::ExperimentalDependency { .. } => "PEX002",

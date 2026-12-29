@@ -8,9 +8,10 @@ use std::{
 };
 
 use folio_format_declarations::{DeclarationBundle, decode};
-use folio_profiles::PapyrusDialect;
+use folio_profiles::{PapyrusDialect, SourceLanguage};
 use folio_project_model::{
     DependencyKind, LoadedDependency, LoadedRoot, SourceEncoding, SourceFile, SourceId,
+    SourceScript,
 };
 use tracing::{info, instrument};
 
@@ -55,6 +56,46 @@ pub struct LoadedSourceInput {
     pub display_path: String,
     pub script_candidate: String,
     pub text: Arc<str>,
+}
+
+impl LoadedSourceInput {
+    #[must_use]
+    pub fn language(&self, dialect: PapyrusDialect) -> SourceLanguage {
+        SourceLanguage::for_path(&self.canonical_path, dialect)
+    }
+
+    /// Supply provider identities before selecting whole-script dependency APIs.
+    /// Syntax diagnostics belong to analysis, where source locations have file IDs.
+    #[must_use]
+    pub fn source_file(&self, dialect: PapyrusDialect) -> SourceFile {
+        self.providers_for(&self.text, dialect)
+    }
+
+    fn providers_for(&self, text: &str, dialect: PapyrusDialect) -> SourceFile {
+        match self.language(dialect) {
+            SourceLanguage::Papyrus(_) => {
+                SourceFile::papyrus(&self.display_path, &self.script_candidate)
+            },
+            SourceLanguage::Folio => {
+                let scripts = folio_dialect::parse(text)
+                    .fragments
+                    .into_iter()
+                    .filter(|fragment| {
+                        fragment.kind == folio_dialect::FragmentKind::Script
+                            && !fragment.name.text.is_empty()
+                    })
+                    .map(|fragment| SourceScript {
+                        name: fragment.name.text,
+                        name_range: Some(fragment.name.range.start..fragment.name.range.end),
+                    })
+                    .collect();
+                SourceFile {
+                    path: self.display_path.clone(),
+                    scripts,
+                }
+            },
+        }
+    }
 }
 
 pub struct RootSources {
@@ -111,7 +152,7 @@ pub fn load_root_sources(start: &Path, explicit: Option<&Path>) -> Result<RootSo
     let manifest = read_manifest(&path, &mut Snapshots::default())?;
     validate_workspace_directory(base, &manifest.source_path.value, true)?;
     let mut snapshots = Snapshots::default();
-    let (_, inputs) = collect_sources(
+    let inputs = collect_sources(
         base,
         &manifest.source_path.value,
         &manifest.extensions,
@@ -375,7 +416,18 @@ pub fn load_editor_with_home(
 ) -> Result<ResolvedProject, LoadError> {
     let mut psc = PscBuffers::new(buffers);
     let loaded = load_inputs(start, explicit, home, cache, &mut psc, progress)?;
-    loaded.resolve_with_buffers(psc.applied)
+    let mut initial = psc.applied;
+    // A live primary rename can fix a duplicate provider before the first
+    // selection. New unsaved files enter later through with_overlays.
+    for input in &loaded.source_inputs {
+        if let Some(text) = buffers.get(&input.canonical_path)
+            && input.language(loaded.root.manifest.compilation.dialect) == SourceLanguage::Folio
+            && text != &input.text
+        {
+            initial.insert(input.canonical_path.clone(), Arc::clone(text));
+        }
+    }
+    loaded.resolve_with_buffers(initial)
 }
 
 fn load_inputs(
@@ -409,7 +461,7 @@ fn load_inputs(
     }
     validate_workspace_directory(base, &manifest.source_path.value, true)?;
     validate_workspace_directory(base, &manifest.output_path.value, false)?;
-    let (source_files, source_inputs) = collect_sources(
+    let source_inputs = collect_sources(
         base,
         &manifest.source_path.value,
         &manifest.extensions,
@@ -422,6 +474,10 @@ fn load_inputs(
         dependencies,
         bundles,
     } = load_dependencies(&manifest, base, home, cache, psc, &mut snapshots, progress)?;
+    let source_files = source_inputs
+        .iter()
+        .map(|input| input.source_file(manifest.compilation.dialect))
+        .collect();
     let root = LoadedRoot {
         source_key: root_key.clone(),
         source_id: SourceId::Project,

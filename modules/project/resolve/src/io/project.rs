@@ -3,31 +3,33 @@ use std::{borrow::Cow, sync::Mutex};
 
 use folio_declaration_tools::{GenerationOptions, SourceInput, generate};
 use folio_format_declarations::semantic_digest;
+use folio_profiles::SourceLanguage;
 use folio_project_model::{CompilationContext, Metadata, ScriptProvider};
 
 use super::{
     Arc, BTreeMap, BTreeSet, DependencyKind, InputSnapshot, LoadError, LoadedProject,
-    LoadedSourceInput, Path, PathBuf, SourceFile, SourceId, decode_source,
-    dependencies::declared_scripts, graph, relative_portable,
+    LoadedSourceInput, Path, PathBuf, SourceId, decode_source, dependencies::declared_scripts,
+    graph, relative_portable,
 };
 
 mod refresh;
 
 /// The project, declaration environment and source buffers which produced these selections.
-/// A text-only root edit shares the disk load and the entire provider graph.
+/// A body edit can share both the disk load and the provider selection.
 #[derive(Clone)]
 pub struct ResolvedProject {
     disk: Arc<Selection>,
     current: Arc<Selection>,
     overlays: Arc<BTreeMap<PathBuf, Arc<str>>>,
-    dependency_texts: Arc<DependencyTexts>,
+    editor: Arc<EditorInputs>,
 }
 
-/// One physical file may be included multiple times with different encodings.
+/// Inputs shared by editor revisions of the same disk capture.
 #[derive(Default)]
-struct DependencyTexts {
-    /// Text already incorporated into the initial editor selection, separate from disk bytes.
+struct EditorInputs {
+    /// Folio primaries and PSC dependency buffers used for the initial selection.
     initial: Arc<BTreeMap<PathBuf, Arc<str>>>,
+    /// One PSC dependency file may be included with different encodings.
     by_occurrence: Mutex<BTreeMap<usize, BTreeMap<PathBuf, Arc<str>>>>,
 }
 
@@ -73,9 +75,25 @@ impl LoadedProject {
     }
 
     pub(super) fn resolve_with_buffers(
-        self,
+        mut self,
         buffers: BTreeMap<PathBuf, Arc<str>>,
     ) -> Result<ResolvedProject, LoadError> {
+        if !buffers.is_empty() {
+            let dialect = self.root.manifest.compilation.dialect;
+            for (index, input) in self.source_inputs.iter().enumerate() {
+                if let Some(text) = buffers.get(&input.canonical_path)
+                    && input.language(dialect) == SourceLanguage::Folio
+                {
+                    let entry = self
+                        .root
+                        .source_files
+                        .get_mut(index)
+                        .filter(|entry| entry.path == input.display_path)
+                        .ok_or_else(|| LoadError::InputChanged(input.canonical_path.clone()))?;
+                    *entry = input.providers_for(text, dialect);
+                }
+            }
+        }
         self.select(buffers, None)
     }
 
@@ -106,9 +124,9 @@ impl LoadedProject {
             current: Arc::clone(&disk),
             disk,
             overlays: Arc::clone(&initial),
-            dependency_texts: Arc::new(DependencyTexts {
+            editor: Arc::new(EditorInputs {
                 initial,
-                ..DependencyTexts::default()
+                ..EditorInputs::default()
             }),
         })
     }
@@ -195,6 +213,14 @@ impl ResolvedProject {
                 .any(|dependency| path.starts_with(&dependency.canonical_path))
     }
 
+    fn filename_provider(&self, path: &Path) -> bool {
+        self.ordinary_root(path)
+            && matches!(
+                SourceLanguage::for_path(path, self.context().dialect),
+                SourceLanguage::Papyrus(_)
+            )
+    }
+
     #[must_use]
     pub fn loaded(&self) -> &LoadedProject { &self.current.loaded }
 
@@ -223,11 +249,11 @@ impl ResolvedProject {
             self.overlays
                 .get(path)
                 .is_some_and(|old| Arc::ptr_eq(text, old) || text == old)
-                || self.ordinary_root(path)
+                || self.filename_provider(path)
         }) && self
             .overlays
             .keys()
-            .all(|path| buffers.contains_key(path) || self.ordinary_root(path))
+            .all(|path| buffers.contains_key(path) || self.filename_provider(path))
         {
             return Ok(Self {
                 overlays: Arc::new(buffers),
@@ -235,11 +261,14 @@ impl ResolvedProject {
             });
         }
         let mut loaded = Cow::Borrowed(&self.disk.loaded);
-        if !buffers.is_empty() {
-            add_unsaved_sources(&mut loaded, &buffers)?;
-        }
-        if !buffers.is_empty() || !self.dependency_texts.initial.is_empty() {
-            apply_dependency_overlays(&mut loaded, &buffers, &self.dependency_texts)?;
+        if !buffers.is_empty() || !self.editor.initial.is_empty() {
+            apply_root_overlays(
+                &mut loaded,
+                &self.disk.roots,
+                &buffers,
+                &self.editor.initial,
+            )?;
+            apply_dependency_overlays(&mut loaded, &buffers, &self.editor)?;
         }
         let current = match loaded {
             Cow::Borrowed(_) => Arc::clone(&self.disk),
@@ -249,7 +278,7 @@ impl ResolvedProject {
             disk: Arc::clone(&self.disk),
             current,
             overlays: Arc::new(buffers),
-            dependency_texts: Arc::clone(&self.dependency_texts),
+            editor: Arc::clone(&self.editor),
         })
     }
 
@@ -283,7 +312,9 @@ impl ResolvedProject {
         };
         let text = match self.overlays.get(&path) {
             Some(text) => Arc::clone(text),
-            None => self.dependency_texts.get(&self.disk.loaded, index, &path)?,
+            None => self
+                .editor
+                .dependency_text(&self.disk.loaded, index, &path)?,
         };
         Ok(Some((path, text)))
     }
@@ -315,16 +346,18 @@ impl ResolvedProject {
         });
         snapshot.is_some_and(|s| super::verify_snapshots(std::slice::from_ref(s)).is_ok())
             && self.overlays.get(&path).is_none_or(|text| {
-                self.dependency_texts
-                    .get(loaded, index, &path)
+                self.editor
+                    .dependency_text(loaded, index, &path)
                     .is_ok_and(|disk| disk == *text)
             })
     }
 }
 
-fn add_unsaved_sources(
+fn apply_root_overlays(
     loaded: &mut Cow<'_, LoadedProject>,
+    roots: &BTreeMap<PathBuf, usize>,
     buffers: &BTreeMap<PathBuf, Arc<str>>,
+    initial: &BTreeMap<PathBuf, Arc<str>>,
 ) -> Result<(), LoadError> {
     let Some(base) = Path::new(&loaded.root_key).parent() else {
         return Err(LoadError::InvalidPath {
@@ -346,13 +379,33 @@ fn add_unsaved_sources(
             _ => None,
         })
         .unwrap_or(declared);
-    let disk = loaded
-        .source_inputs
-        .iter()
-        .map(|input| input.canonical_path.clone())
-        .collect::<BTreeSet<_>>();
-    for (path, text) in buffers {
-        if disk.contains(path) || !path.starts_with(&directory) {
+    let dialect = manifest.compilation.dialect;
+    let closed = initial.keys().filter(|path| !buffers.contains_key(*path));
+    for path in buffers.keys().chain(closed) {
+        if let Some(&index) = roots.get(path) {
+            let input = &loaded.source_inputs[index];
+            if input.language(dialect) == SourceLanguage::Folio
+                && buffers.get(path) != initial.get(path)
+            {
+                let text = buffers.get(path).unwrap_or(&input.text);
+                let updated = input.providers_for(text, dialect);
+                if loaded.root.source_files.get(index) != Some(&updated) {
+                    let entry = loaded
+                        .to_mut()
+                        .root
+                        .source_files
+                        .get_mut(index)
+                        .filter(|entry| entry.path == updated.path)
+                        .ok_or_else(|| LoadError::InputChanged(path.clone()))?;
+                    *entry = updated;
+                }
+            }
+            continue;
+        }
+        let Some(text) = buffers.get(path) else {
+            continue;
+        };
+        if !path.starts_with(&directory) {
             continue;
         }
         let manifest = &loaded.root.manifest;
@@ -375,25 +428,22 @@ fn add_unsaved_sources(
             })?;
         tracing::debug!(path = %path.display(), "added unsaved project source");
         let loaded = loaded.to_mut();
-        loaded.root.source_files.push(SourceFile {
-            path: display.clone(),
-            display_path: display.clone(),
-            script_candidate: name.to_owned(),
-        });
-        loaded.source_inputs.push(LoadedSourceInput {
+        let input = LoadedSourceInput {
             package_key: loaded.root_key.clone(),
             canonical_path: path.clone(),
             display_path: display,
             script_candidate: name.to_owned(),
             text: Arc::clone(text),
-        });
+        };
+        loaded.root.source_files.push(input.source_file(dialect));
+        loaded.source_inputs.push(input);
     }
     Ok(())
 }
 
-impl DependencyTexts {
+impl EditorInputs {
     /// Buffers are handled by the caller and never enter the disk cache.
-    fn get(
+    fn dependency_text(
         &self,
         loaded: &LoadedProject,
         index: usize,
@@ -431,7 +481,7 @@ impl DependencyTexts {
 fn apply_dependency_overlays(
     loaded: &mut Cow<'_, LoadedProject>,
     buffers: &BTreeMap<PathBuf, Arc<str>>,
-    texts: &DependencyTexts,
+    texts: &EditorInputs,
 ) -> Result<(), LoadError> {
     for index in 0..loaded.dependencies.len() {
         let dependency = &loaded.dependencies[index];
@@ -460,8 +510,10 @@ fn apply_dependency_overlays(
             let path = dependency.canonical_path.join(&source.path);
             let replacement = match (buffers.get(&path), texts.initial.get(&path)) {
                 (Some(text), Some(initial)) if text != initial => Arc::clone(text),
-                (Some(text), None) if *text != texts.get(loaded, index, &path)? => Arc::clone(text),
-                (None, Some(_)) => texts.get(loaded, index, &path)?,
+                (Some(text), None) if *text != texts.dependency_text(loaded, index, &path)? => {
+                    Arc::clone(text)
+                },
+                (None, Some(_)) => texts.dependency_text(loaded, index, &path)?,
                 _ => continue,
             };
             replacements.push((source.path.as_str(), replacement));

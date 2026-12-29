@@ -154,6 +154,7 @@ fn fingerprint_tracks_compilation_settings_and_contents() {
             "compiler-a",
             &[fingerprint::DecisionKey {
                 script: "sky",
+                source_path: "src/Sky.psc",
                 selection: project
                     .context()
                     .target

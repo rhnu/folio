@@ -16,7 +16,7 @@ folio-project-resolve = { path = "../resolve" }
 folio-source = { path = "../../foundation/source" }
 folio-profiles = { path = "../../foundation/profiles" }
 folio-hir = { path = "../../compiler/hir" }
-folio-mir = { path = "../../compiler/mir" }
+folio-skyrim-ir = { path = "../../compiler/skyrim-ir" }
 folio-lowering = { path = "../../compiler/lowering" }
 folio-backend-pex = { path = "../../backends/pex" }
 blake3.workspace = true

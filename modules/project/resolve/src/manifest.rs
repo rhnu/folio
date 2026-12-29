@@ -115,9 +115,10 @@ struct RawDependency {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct RawExperimental {
     pex_dependencies: bool,
+    folio: Option<Spanned<bool>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -163,7 +164,13 @@ pub fn parse(source: &str, input: &str) -> Result<Manifest, ManifestError> {
             Some(output_path.span.start..output_path.span.end),
         ));
     }
-    let extensions = parse_extensions(source, raw.languages.papyrus.extensions, &mut fields)?;
+    let mut extensions = parse_extensions(source, raw.languages.papyrus.extensions, &mut fields)?;
+    if let Some(enabled) = raw.experimental.folio {
+        fields.insert("experimental.folio".into(), span(source, enabled.span()));
+        if enabled.into_inner() {
+            extensions.push("folio".into());
+        }
+    }
     let user_flags = parse_user_flags(
         source,
         raw.languages.papyrus.user_flags,
@@ -287,9 +294,16 @@ fn parse_extensions(
                 return Err(invalid(
                     source,
                     &field,
-                    "only psc is supported",
+                    if value.get_ref().eq_ignore_ascii_case("folio") {
+                        "the .folio extension belongs to the experimental Folio language, enable experimental.folio instead"
+                    } else {
+                        "only psc is supported"
+                    },
                     Some(value.span()),
                 ));
+            }
+            if index > 0 {
+                return Err(invalid(source, &field, "duplicate psc extension", Some(value.span())));
             }
             fields.insert(field, span(source, value.span()));
             Ok(value.into_inner())

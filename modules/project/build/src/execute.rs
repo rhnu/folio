@@ -72,23 +72,30 @@ impl From<OutputError> for BuildError {
     fn from(value: OutputError) -> Self { Self::Output(value) }
 }
 
-/// Only artifact generation retains MIR and target decisions after validation.
+/// Only artifact generation retains Skyrim IR and target decisions after validation.
 struct TargetPlan {
     project: ProjectPlan,
-    scripts: BTreeMap<String, (FileId, folio_mir::ValidatedScript)>,
+    scripts: BTreeMap<String, (FileId, folio_skyrim_ir::ValidatedScript)>,
     diagnostics: Vec<Diagnostic>,
 }
 
 impl TargetPlan {
-    fn decision_keys(&self) -> Vec<DecisionKey<'_>> {
-        self.scripts
-            .iter()
-            .flat_map(|(name, (_, mir))| {
-                mir.decisions
-                    .iter()
-                    .map(move |decision| DecisionKey::new(name, decision))
-            })
-            .collect()
+    fn decision_keys<'a>(
+        &'a self,
+        view: &'a ProjectAnalysisView,
+    ) -> Result<Vec<DecisionKey<'a>>, BuildError> {
+        let mut decisions = Vec::new();
+        for (name, (_, ir)) in &self.scripts {
+            for decision in &ir.decisions {
+                let source = view.sources.get(&decision.source.file).ok_or_else(|| {
+                    BuildError::InvalidSelection(format!(
+                        "target decision in {name} has no project source"
+                    ))
+                })?;
+                decisions.push(DecisionKey::new(name, &source.display_path, decision));
+            }
+        }
+        Ok(decisions)
     }
 
     fn matches_output(&self, previous: &SuccessRecord, command_key: &str) -> bool {
@@ -101,11 +108,10 @@ impl TargetPlan {
                 .all(|(record, planned)| {
                     record.unit_id == planned.id
                         && record.fingerprint == unit_fingerprint(command_key, planned)
-                        && record
-                            .artifacts
-                            .iter()
-                            .map(|artifact| &artifact.path)
-                            .eq(planned.scripts.iter().map(|script| &script.artifact_path))
+                        && record.artifacts.len() == planned.scripts.len()
+                        && record.artifacts.iter().zip(&planned.scripts).all(
+                            |(artifact, script)| artifact.matches_script(script, &planned.format),
+                        )
                 })
     }
 }
@@ -115,8 +121,8 @@ fn target_plan(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<TargetPlan, BuildError> {
     let mut scripts = BTreeMap::new();
-    let (project, diagnostics) = check::analyze(snapshot, cancelled, |script, file, mir| {
-        scripts.insert(script.to_owned(), (file, mir));
+    let (project, diagnostics) = check::analyze(snapshot, cancelled, |script, file, ir| {
+        scripts.insert(script.to_owned(), (file, ir));
     })?;
     if diagnostics
         .iter()
@@ -220,14 +226,7 @@ pub fn prepare_success(
             )));
         }
         for (script, artifact) in planned.scripts.iter().zip(&completed.artifacts) {
-            if artifact.kind != "pex"
-                || artifact.format != planned.format
-                || artifact.path != script.artifact_path
-                || artifact.script != script.script
-                || artifact.source_package != script.package.name
-                || artifact.source_path != script.source_path
-                || artifact.digest.is_empty()
-            {
+            if !artifact.matches_script(script, &planned.format) {
                 return Err(BuildError::InvalidSelection(format!(
                     "artifact {} differs from plan",
                     script.artifact_path
@@ -282,7 +281,7 @@ pub fn build_project(
     if cancelled.load(Ordering::Relaxed) {
         return Err(BuildError::Cancelled);
     }
-    let decisions = target.decision_keys();
+    let decisions = target.decision_keys(snapshot.view())?;
     let command_key = command_fingerprint(project, compiler_identity, &decisions);
     let (build_root, cache_root) = output::managed_paths(project_root)?;
     let pex_inputs = pex_roots(project).collect::<Vec<_>>();
@@ -391,14 +390,10 @@ impl BuildContext<'_> {
                 },
             };
         if matches!(cache_decision, CacheDecision::Hit)
-            && !cached.iter().zip(&unit.scripts).all(|(payload, script)| {
-                let artifact = payload.record();
-                artifact.kind == "pex"
-                    && artifact.format == unit.format
-                    && artifact.script == script.script
-                    && artifact.source_package == script.package.name
-                    && artifact.source_path == script.source_path
-            })
+            && !cached
+                .iter()
+                .zip(&unit.scripts)
+                .all(|(payload, script)| payload.record().matches_script(script, &unit.format))
         {
             cache_decision = CacheDecision::Invalid("artifact provenance");
             cached.clear();
@@ -450,32 +445,38 @@ impl BuildContext<'_> {
         Ok((record, cache_decision))
     }
 
-    /// Encode root scripts from their already validated MIR with deterministic metadata.
+    /// Encode root scripts from validated Skyrim IR with deterministic metadata.
     fn generate_artifacts(
         &self,
         unit: &plan::BuildUnit,
     ) -> Result<Vec<PreparedArtifact>, BuildError> {
-        let mut generated = Vec::new();
+        let mut generated = Vec::with_capacity(unit.scripts.len());
+        // Inline bodies and impl fragments can point into any source in this
+        // revision. Share their text across all artifacts of the same unit.
+        let mut options = folio_backend_pex::EmissionOptions {
+            debug_info: self.debug_info,
+            source_text: self
+                .view
+                .sources
+                .iter()
+                .map(|(&file, input)| (file, std::sync::Arc::clone(&input.text)))
+                .collect(),
+            ..Default::default()
+        };
         for script in &unit.scripts {
             if self.cancelled.load(Ordering::Relaxed) {
                 return Err(BuildError::Cancelled);
             }
-            let (file, mir) = self
+            let (file, ir) = self
                 .target
                 .scripts
                 .get(&script.script)
                 .ok_or_else(|| BuildError::MissingSemantic(script.script.clone()))?;
-            let input = &self.view.sources[file];
-            let options = folio_backend_pex::EmissionOptions {
-                source_file_name: script.source_path.clone(),
-                user_name: String::new(),
-                computer_name: String::new(),
-                compilation_time: 0,
-                debug_info: self.debug_info,
-                source_text: BTreeMap::from([(*file, std::sync::Arc::clone(&input.text))]),
-            };
-            let bytes = folio_backend_pex::emit_validated(mir, &options)
-                .map_err(BuildError::Diagnostics)?;
+            options
+                .source_file_name
+                .clone_from(&self.view.sources[file].display_path);
+            let bytes =
+                folio_backend_pex::emit_validated(ir, &options).map_err(BuildError::Diagnostics)?;
             generated.push(PreparedArtifact::pex(script, &unit.format, bytes));
         }
         Ok(generated)
