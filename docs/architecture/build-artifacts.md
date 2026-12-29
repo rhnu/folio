@@ -56,11 +56,15 @@ The [writer](../../modules/formats/pex/src/writer.rs) rejects both mapping issue
 
 The output layout is flat. The [build plan](../../modules/project/build/src/plan.rs) uses the selected root source's filename stem and the lowercase `.pex` extension. With the default output directory, `MyQuest.psc` produces `Scripts/MyQuest.pex` even if the header reads `ScriptName myquest`. [Provider selection](project-model.md) and duplicate detection compare script names without regard to ASCII case.
 
-The project-local `.folio` directory stores caches, staged generations, the concurrent publication guard, and the latest successful build index.
+The project-local `.folio` directory holds caches, private generations, the publication guard and the [last successful index](../../modules/project/build/src/output/index.rs). A build holds the exclusive guard through publication and cleanup. `folio inspect` holds a shared guard while checking the generation and visible files.
 
-Folio does not rewrite unchanged artifacts when both inputs and published files are unchanged. Missing outputs can be restored from a valid cache. It replaces a file only when the previous successful index records Folio ownership and the current digest still matches. A foreign file with the same name, or a modified old artifact, causes publication to fail.
+A valid index records the previous output directory, root identity, artifact names and digests. Missing or damaged private copies require regeneration. The index still identifies which visible files Folio may replace. A malformed index stops publication until a valid index is restored or the old index and conflicting outputs have been set aside. A foreign file with matching bytes has no recorded owner. A modified owned file also blocks replacement.
 
-A successful build removes previously owned artifacts that are no longer part of the result. Ordinary I/O failures trigger an attempt to restore old files. Replacing several PEX files is not atomic across a process or machine crash. `folio inspect` uses the successful index and content digests to detect inconsistent output.
+[Publication](../../modules/project/build/src/output/publication.rs) checks each previously owned file once during preflight. It distinguishes spelling changes on a case-insensitive volume from distinct names on a case-sensitive volume. Unchanged files with the requested spelling stay in place. Missing outputs can be restored from a valid cache. A successful build removes obsolete owned outputs.
+
+Installation and restoration require hard links within each affected output volume. Folio probes support before moving any visible file, checks displaced files in adjacent staging directories and refuses to overwrite a concurrent save. If rollback encounters another version, it preserves the file and reports any recovery copy. The guard coordinates Folio processes. Other writers and process or machine crashes can still interrupt a multi-file publication.
+
+[Retention](../../modules/project/build/src/output/retention.rs) removes failed staging attempts on ordinary errors and retires obsolete private generations after the new index succeeds. The cache keeps the latest eight entries by directory modification time, prioritizing the current success. Cleanup skips unrecognized files, links and unexpected directories. Abandoned entries without a trustworthy manifest can require manual recovery.
 
 Builds write within the project's managed locations and never deploy automatically to a game directory. `folio inspect --pex <path>` uses the independent codec to read an arbitrary PEX file without project context; it does not compile source files.
 

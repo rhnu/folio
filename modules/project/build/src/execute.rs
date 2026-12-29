@@ -271,7 +271,7 @@ pub fn build_project(
     let decisions = target.decision_keys();
     let command_key = command_fingerprint(project, compiler_identity, &decisions);
     let (build_root, cache_root) = output::managed_paths(project_root)?;
-    let _lock = output::BuildLock::acquire(&build_root)?;
+    let lock = output::BuildLock::acquire(&build_root)?;
     let prior = output::read_index(&build_root)?;
     if let output::IndexRead::Complete(previous) = &prior
         && target.matches_output(previous, &command_key)
@@ -315,6 +315,7 @@ pub fn build_project(
             Some(record)
         },
     };
+    let mut generations = output::Generations::new(&lock, &build_root, &cache_root, previous);
     let context = BuildContext {
         view: snapshot.view(),
         debug_info: project.context().build.debug_info,
@@ -326,7 +327,7 @@ pub fn build_project(
     let mut units = Vec::new();
     let mut cache_decisions = Vec::new();
     for unit in &target.project.units {
-        let (record, decision) = context.stage_unit(unit, &build_root)?;
+        let (record, decision) = context.stage_unit(unit, &mut generations)?;
         units.push(record);
         cache_decisions.push((unit.id.clone(), decision));
     }
@@ -342,6 +343,7 @@ pub fn build_project(
         return Err(BuildError::Cancelled);
     }
     output::publish_project(project_root, &build_root, previous, &success)?;
+    generations.committed(&success);
     Ok(BuildOutcome {
         success,
         cache_decisions,
@@ -365,7 +367,7 @@ impl BuildContext<'_> {
     fn stage_unit(
         &self,
         unit: &plan::BuildUnit,
-        build_root: &Path,
+        generations: &mut output::Generations<'_>,
     ) -> Result<(UnitRecord, CacheDecision), BuildError> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(BuildError::Cancelled);
@@ -401,7 +403,7 @@ impl BuildContext<'_> {
         }
         debug!(package = %unit.package.name, target = %unit.target, fingerprint, decision = ?cache_decision, "cache decision");
         if matches!(cache_decision, CacheDecision::Invalid(_))
-            && let Err(cause) = output::discard_cache(self.cache_root, &fingerprint)
+            && let Err(cause) = output::discard_cache(self.cache_root, &fingerprint, &expected)
         {
             warn!(package = %unit.package.name, %cause, "cache discard failed; continuing without cache");
         }
@@ -414,19 +416,8 @@ impl BuildContext<'_> {
             }
             generated
         };
-        let (generation, dir) = output::create_generation(build_root, &unit.id)?;
-        let mut artifacts = Vec::new();
-        for (artifact, bytes) in generated {
-            let digest = output::write_artifact(&dir, &artifact.path, &bytes)?;
-            if digest != artifact.digest {
-                return Err(BuildError::Output(OutputError {
-                    operation: "verify staged artifact",
-                    path: dir.join(&artifact.path),
-                    cause: "digest mismatch".into(),
-                }));
-            }
-            artifacts.push(artifact);
-        }
+        let (generation, dir) = generations.create(&unit.id, expected)?;
+        let (artifacts, contents): (Vec<_>, Vec<_>) = generated.into_iter().unzip();
         let record = UnitRecord {
             unit_id: unit.id.clone(),
             package: unit.package.name.clone(),
@@ -444,6 +435,19 @@ impl BuildContext<'_> {
             artifacts,
         };
         output::write_generation_manifest(&dir, &record)?;
+        for (artifact, bytes) in record.artifacts.iter().zip(contents) {
+            if self.cancelled.load(Ordering::Relaxed) {
+                return Err(BuildError::Cancelled);
+            }
+            let digest = output::write_artifact(&dir, &artifact.path, &bytes)?;
+            if digest != artifact.digest {
+                return Err(BuildError::Output(OutputError {
+                    operation: "verify staged artifact",
+                    path: dir.join(&artifact.path),
+                    cause: "digest mismatch".into(),
+                }));
+            }
+        }
         info!(package = %unit.package.name, target = %unit.target, artifacts = record.artifacts.len(), generation = %record.generation, "staged build unit");
         Ok((record, cache_decision))
     }

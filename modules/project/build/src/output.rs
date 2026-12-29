@@ -13,8 +13,11 @@ use tracing::{debug, info};
 
 mod index;
 mod publication;
+mod retention;
+
 pub use index::{IndexRead, read_index, verify_success};
 pub use publication::publish_project;
+pub(crate) use retention::Generations;
 
 /// Persisted provenance for one generated PEX.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,27 +426,18 @@ fn safe_hex(value: &str) -> bool {
 ///
 /// # Errors
 /// Returns an error for invalid cache keys, unsafe directory entries, or cache removal failures.
-pub fn discard_cache(cache: &Path, fingerprint: &str) -> Result<(), OutputError> {
+pub(crate) fn discard_cache(
+    cache: &Path,
+    fingerprint: &str,
+    expected: &[String],
+) -> Result<(), OutputError> {
     if !safe_hex(fingerprint) {
         return Err(error("discard cache", cache, "invalid fingerprint"));
     }
-    let dir = cache.join(fingerprint);
-    let canonical_cache =
-        fs::canonicalize(cache).map_err(|cause| error("resolve cache root", cache, cause))?;
-    if dir.parent() != Some(cache) || !canonical_cache.is_dir() {
-        return Err(error("discard cache", &dir, "outside cache root"));
-    }
-    match fs::symlink_metadata(&dir) {
-        Ok(metadata) if is_link(&metadata) => {
-            fs::remove_file(&dir).map_err(|cause| error("discard cache symlink", &dir, cause))
-        },
-        Ok(metadata) if metadata.is_dir() => {
-            fs::remove_dir_all(&dir).map_err(|cause| error("discard cache entry", &dir, cause))
-        },
-        Ok(_) => fs::remove_file(&dir).map_err(|cause| error("discard cache entry", &dir, cause)),
-        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(cause) => Err(error("inspect cache entry", &dir, cause)),
-    }
+    retention::remove_entry(
+        &cache.join(fingerprint),
+        expected.iter().map(String::as_str),
+    )
 }
 
 /// Cache entries are immutable; concurrent or abandoned partial entries are misses.
@@ -464,9 +458,23 @@ pub fn write_cache(
         Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
         Err(cause) => return Err(error("create cache entry", &dir, cause)),
     }
-    for (artifact, bytes) in artifacts {
-        write_artifact(&dir, &artifact.path, bytes)?;
+    if let Err(cause) = populate_cache(&dir, fingerprint, artifacts) {
+        if let Err(cleanup) =
+            retention::remove_entry(&dir, artifacts.iter().map(|(a, _)| a.path.as_str()))
+        {
+            tracing::warn!(%cleanup, "retained incomplete artifact cache");
+        }
+        return Err(cause);
     }
+    Ok(())
+}
+
+fn populate_cache(
+    dir: &Path,
+    fingerprint: &str,
+    artifacts: &[CachedArtifact],
+) -> Result<(), OutputError> {
+    // An interrupted write is a miss. Its manifest still identifies the permitted files.
     let entry = CacheEntry {
         schema: 1,
         fingerprint: fingerprint.to_owned(),
@@ -476,7 +484,7 @@ pub fn write_cache(
             .collect(),
     };
     let bytes =
-        serde_json::to_vec(&entry).map_err(|cause| error("encode cache manifest", &dir, cause))?;
+        serde_json::to_vec(&entry).map_err(|cause| error("encode cache manifest", dir, cause))?;
     let path = dir.join("manifest.json");
     let mut file = OpenOptions::new()
         .write(true)
@@ -487,6 +495,9 @@ pub fn write_cache(
         .map_err(|cause| error("write cache manifest", &path, cause))?;
     file.sync_all()
         .map_err(|cause| error("sync cache manifest", &path, cause))?;
+    for (artifact, bytes) in artifacts {
+        write_artifact(dir, &artifact.path, bytes)?;
+    }
     Ok(())
 }
 
