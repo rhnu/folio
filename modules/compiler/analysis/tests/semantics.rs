@@ -252,11 +252,9 @@ fn preserves_compiler_intrinsics_and_elseif_structure() {
         .iter()
         .find(|body| matches!(&script.members[body.member.0].symbol, Symbol::Member { name, .. } if name == "Go"))
         .expect("synthetic test input is valid");
-    assert!(
-        go.statements().any(
-            |statement| matches!(statement, Statement::If { else_if, .. } if else_if.len() == 1)
-        )
-    );
+    assert!(go.nodes.expressions().any(
+        |value| matches!(&value.kind, ExpressionKind::If { else_if, .. } if else_if.len() == 1)
+    ));
 }
 
 #[test]
@@ -274,9 +272,12 @@ fn coerces_skyrim_truthy_values_at_boolean_uses() {
     );
     let script = view.hir(FileId(14)).expect("synthetic test input is valid");
     let body = &script.bodies[0];
-    let Statement::If {
+    let Statement::Expression(id) = body[body.entry[0]] else {
+        panic!("expected expression");
+    };
+    let ExpressionKind::If {
         condition, else_if, ..
-    } = &body[body.entry[0]]
+    } = &body[id].kind
     else {
         panic!("expected If");
     };
@@ -289,11 +290,14 @@ fn coerces_skyrim_truthy_values_at_boolean_uses() {
     };
     assert_eq!(body[condition].ty, Type::String);
     assert_eq!(body[condition].conversion, Some(Type::Bool));
-    let Statement::If {
+    let Statement::Expression(id) = body[body.entry[2]] else {
+        panic!("expected expression");
+    };
+    let ExpressionKind::If {
         condition,
         then_branch,
         ..
-    } = &body[body.entry[2]]
+    } = &body[id].kind
     else {
         panic!("expected If");
     };
@@ -302,9 +306,12 @@ fn coerces_skyrim_truthy_values_at_boolean_uses() {
     };
     assert_eq!(body[left].conversion, Some(Type::Bool));
     assert_eq!(body[right].conversion, Some(Type::Bool));
+    let ExpressionKind::Block { statements, .. } = &body[*then_branch].kind else {
+        panic!("expected branch block");
+    };
     let Statement::Return {
         value: Some(value), ..
-    } = body[then_branch[0]]
+    } = body[statements[0]]
     else {
         panic!("expected Return");
     };

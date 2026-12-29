@@ -39,27 +39,35 @@ impl BodyNodes {
         self.expressions.iter()
     }
 
-    pub fn statements(&self) -> impl ExactSizeIterator<Item = &Statement> { self.statements.iter() }
+    pub fn statements(&self) -> impl ExactSizeIterator<Item = &Statement> {
+        self.statements.iter()
+    }
 }
 
 impl Index<ExprId> for BodyNodes {
     type Output = ExpressionFact;
 
-    fn index(&self, id: ExprId) -> &Self::Output { &self.expressions[id.0] }
+    fn index(&self, id: ExprId) -> &Self::Output {
+        &self.expressions[id.0]
+    }
 }
 
 impl IndexMut<ExprId> for BodyNodes {
-    fn index_mut(&mut self, id: ExprId) -> &mut Self::Output { &mut self.expressions[id.0] }
+    fn index_mut(&mut self, id: ExprId) -> &mut Self::Output {
+        &mut self.expressions[id.0]
+    }
 }
 
 impl Index<StmtId> for BodyNodes {
     type Output = Statement;
 
-    fn index(&self, id: StmtId) -> &Self::Output { &self.statements[id.0] }
+    fn index(&self, id: StmtId) -> &Self::Output {
+        &self.statements[id.0]
+    }
 }
 
 /// Position of a callable in the owning script's declarations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MemberId(pub usize);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,13 +86,17 @@ impl Body {
 impl Index<ExprId> for Body {
     type Output = ExpressionFact;
 
-    fn index(&self, id: ExprId) -> &Self::Output { &self.nodes[id] }
+    fn index(&self, id: ExprId) -> &Self::Output {
+        &self.nodes[id]
+    }
 }
 
 impl Index<StmtId> for Body {
     type Output = Statement;
 
-    fn index(&self, id: StmtId) -> &Self::Output { &self.nodes[id] }
+    fn index(&self, id: StmtId) -> &Self::Output {
+        &self.nodes[id]
+    }
 }
 
 /// A semantic use. Retain the original type for IDE queries after conversion.
@@ -98,7 +110,9 @@ pub struct ExpressionFact {
 }
 
 impl ExpressionFact {
-    pub fn result_type(&self) -> &Type { self.conversion.as_ref().unwrap_or(&self.ty) }
+    pub fn result_type(&self) -> &Type {
+        self.conversion.as_ref().unwrap_or(&self.ty)
+    }
 
     /// A receiver keeps its binding through parentheses. Two expressions of
     /// the same script type need not have access to the same storage.
@@ -114,7 +128,7 @@ impl ExpressionFact {
                 } else {
                     ReceiverKind::Script
                 }
-            },
+            }
             Some(Binding {
                 symbol: Symbol::ParentReceiver { .. },
                 ..
@@ -206,6 +220,18 @@ impl BinaryOperator {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExpressionKind {
     Missing,
+    Block {
+        statements: Block,
+        tail: Option<ExprId>,
+    },
+    If {
+        condition: ExprId,
+        then_branch: ExprId,
+        else_if: Vec<(ExprId, ExprId)>,
+        else_branch: Option<ExprId>,
+    },
+    /// An already evaluated reference narrowed by the surrounding guard.
+    AssumeSome(ExprId),
     Literal(crate::Constant),
     /// A type, receiver or callable name. Ordinary reads have a resolved place.
     Reference(NameRef),
@@ -262,13 +288,6 @@ pub enum Statement {
         compound: Option<BinaryOperatorToken>,
     },
     Expression(ExprId),
-    If {
-        span: SourceSpan,
-        condition: ExprId,
-        then_branch: Block,
-        else_if: Vec<(ExprId, Block)>,
-        else_branch: Block,
-    },
     While {
         span: SourceSpan,
         condition: ExprId,

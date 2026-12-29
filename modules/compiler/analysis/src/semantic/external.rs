@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use folio_format_declarations::DeclarationBundle;
 
 use super::{
-    AnalysisCancelled, Arc, BTreeMap, Diagnostic, ExternalScript, FileId, ScriptInfo, World,
+    AnalysisCancelled, Arc, BTreeMap, Diagnostic, ExternalScript, OwnerId, ScriptInfo, World,
     cancellation::Cancellation, key, script_from_external, validate_external_defaults,
     validate_external_initializers, validate_external_world,
 };
@@ -85,7 +85,7 @@ impl ExternalDeclarations {
     pub(super) fn validate_world(
         &self,
         world: &World,
-        roots: &BTreeMap<FileId, String>,
+        roots: &BTreeMap<OwnerId, String>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Arc<Vec<Diagnostic>>, AnalysisCancelled> {
         if cancelled() {

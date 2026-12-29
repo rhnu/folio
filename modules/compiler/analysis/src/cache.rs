@@ -25,7 +25,9 @@ impl<T> Default for SingleFlight<T> {
 }
 
 impl<T> SingleFlight<T> {
-    pub fn get(&self) -> Option<&T> { self.value.get() }
+    pub fn get(&self) -> Option<&T> {
+        self.value.get()
+    }
 
     /// Only one caller computes. Cancellation releases ownership for a later retry.
     /// The computation must not recursively wait for this cell.

@@ -2,8 +2,8 @@
 use std::collections::HashMap;
 
 use super::{
-    AnalysisCancelled, Arc, BTreeMap, Diagnostic, FileId, HashSet, HirMemberKind, MemberFact,
-    MemberInfo, MemberKind, Severity, SourceSpan, Symbol, TextRange, WorkingAnalysis, World,
+    AnalysisCancelled, Arc, BTreeMap, Diagnostic, HashSet, HirMemberKind, MemberFact, MemberInfo,
+    MemberKind, OwnerId, Severity, SourceSpan, Symbol, TextRange, WorkingAnalysis, World,
     cancellation::Cancellation, key, pipeline::parameter_facts,
 };
 
@@ -11,12 +11,12 @@ use super::{
 pub(super) fn export_inherited_members(
     analysis: &mut WorkingAnalysis,
     world: &World,
-    file_scripts: &BTreeMap<FileId, String>,
+    roots: &BTreeMap<OwnerId, String>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), AnalysisCancelled> {
     let mut checks = Cancellation::new(cancelled);
     // Export the resolved ancestor layout once, so lowering never reopens source or external declarations.
-    for (&file, script_key) in file_scripts {
+    for (&unit, script_key) in roots {
         checks.check()?;
         let mut inherited = Vec::new();
         let mut seen = HashSet::new();
@@ -36,14 +36,14 @@ pub(super) fn export_inherited_members(
                 break;
             };
             current = parent.parent.as_deref();
-            if let Some(at) = parent.definition {
+            if let Some(parent_id) = analysis.index.scripts.get(&parent_key) {
                 inherited.push(Arc::clone(
-                    &analysis.files[&at.file].source_script().members,
+                    &analysis.units[parent_id].source_script().members,
                 ));
                 continue;
             }
             // Only external declarations can have an unknown callable kind.
-            for member in analysis.files[&file].script.members.iter() {
+            for member in analysis.units[&unit].script.members.iter() {
                 checks.check()?;
                 if !matches!(member.kind, HirMemberKind::Function { .. }) {
                     continue;
@@ -51,7 +51,7 @@ pub(super) fn export_inherited_members(
                 let (identity, inherited_member) = match &member.symbol {
                     Symbol::Member { name, .. } => {
                         (key(name), parent.members.callables.get(&key(name)))
-                    },
+                    }
                     Symbol::StateMember { state, name, .. } => (
                         format!("{}:{}", key(state), key(name)),
                         parent
@@ -74,9 +74,9 @@ pub(super) fn export_inherited_members(
                     );
                 }
             }
-            let at = analysis.files[&file].script.parent.as_ref().map_or(
+            let at = analysis.units[&unit].script.parent.as_ref().map_or(
                 SourceSpan {
-                    file,
+                    file: unit.file,
                     range: TextRange { start: 0, end: 0 },
                 },
                 |name| name.span,
@@ -97,15 +97,15 @@ pub(super) fn export_inherited_members(
             inherited.push(Arc::new(members));
         }
         analysis
-            .files
-            .get_mut(&file)
-            .expect("file_scripts only contains initialized source files")
+            .units
+            .get_mut(&unit)
+            .expect("roots only contains initialized source files")
             .script
             .ancestor_members = inherited;
         analysis
-            .files
-            .get_mut(&file)
-            .expect("file_scripts only contains initialized source files")
+            .units
+            .get_mut(&unit)
+            .expect("roots only contains initialized source files")
             .diagnostics
             .extend(override_diagnostics);
     }
@@ -116,7 +116,7 @@ pub(super) fn export_inherited_members(
 pub(super) fn export_referenced_members(
     analysis: &mut WorkingAnalysis,
     world: &World,
-    file_scripts: &BTreeMap<FileId, String>,
+    roots: &BTreeMap<OwnerId, String>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), AnalysisCancelled> {
     use std::collections::hash_map::Entry;
@@ -125,9 +125,9 @@ pub(super) fn export_referenced_members(
     let mut checks = Cancellation::new(cancelled);
     let mut source_members = HashMap::new();
     let mut exports = Vec::new();
-    for (&file, script_key) in file_scripts {
+    for (&unit, script_key) in roots {
         checks.check()?;
-        let script = &analysis.files[&file].script;
+        let script = &analysis.units[&unit].script;
         let mut seen = HashSet::new();
         let mut referenced = Vec::new();
         for (_, fact) in script.expressions() {
@@ -166,18 +166,18 @@ pub(super) fn export_referenced_members(
             let Some(owner) = world.scripts.get(&key(owner)) else {
                 continue;
             };
-            if let Some(at) = owner.definition {
+            if let Some(&source_id) = analysis.index.scripts.get(&key(&owner.name)) {
                 // Index only the source owners actually referenced by changed callers.
-                let members = match source_members.entry(at.file) {
+                let members = match source_members.entry(source_id) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
                         let mut index = HashMap::new();
-                        for member in analysis.files[&at.file].source_script().members.iter() {
+                        for member in analysis.units[&source_id].source_script().members.iter() {
                             checks.check()?;
                             index.insert(SymbolKey::new(&member.symbol), member);
                         }
                         entry.insert(index)
-                    },
+                    }
                 };
                 if let Some(source) = members.get(&identity) {
                     referenced.push((*source).clone());
@@ -191,7 +191,7 @@ pub(super) fn export_referenced_members(
                         continue;
                     };
                     members
-                },
+                }
                 _ => continue,
             };
             if let Some(member) = members.get(&key(name)) {
@@ -202,12 +202,12 @@ pub(super) fn export_referenced_members(
                 ));
             }
         }
-        exports.push((file, referenced));
+        exports.push((unit, referenced));
     }
-    for (file, referenced) in exports {
+    for (unit, referenced) in exports {
         analysis
-            .files
-            .get_mut(&file)
+            .units
+            .get_mut(&unit)
             .expect("initialized script")
             .script
             .referenced_members = referenced;

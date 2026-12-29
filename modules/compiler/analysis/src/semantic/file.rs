@@ -2,8 +2,8 @@
 use folio_hir::{BodyNodes, MemberId, MemberKind};
 
 use super::{
-    AnalysisCancelled, AnalysisView, BTreeMap, Body, Declaration, FileAnalysis, FileId, Scope,
-    SourceSpan, Symbol, SyntaxKind, SyntaxNode, World, diagnostic, key,
+    AnalysisCancelled, AnalysisView, BTreeMap, Body, Declaration, FileId, Scope, SourceSpan,
+    Symbol, SyntaxKind, SyntaxNode, UnitAnalysis, World, diagnostic, key,
 };
 
 pub(super) fn analyze_file(
@@ -12,18 +12,18 @@ pub(super) fn analyze_file(
     file: FileId,
     script_key: &str,
     root: &SyntaxNode,
-    result: &mut FileAnalysis,
+    result: &mut UnitAnalysis,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), AnalysisCancelled> {
     let Some(script) = world.scripts.get(script_key) else {
         return Ok(());
     };
-    if let Some(input) = view.files.get(&file) {
-        for issue in folio_papyrus::validate_located(
-            &input.parse,
-            &input.located,
-            Some(view.user_flags.as_ref()),
-        ) {
+    if let Some(input) = view.files.get(&file)
+        && let crate::Syntax::Papyrus(parse) = &input.syntax
+    {
+        for issue in
+            folio_papyrus::validate_located(parse, &input.located, Some(view.user_flags.as_ref()))
+        {
             result.diagnostics.push(diagnostic(
                 issue.code,
                 issue.message,
@@ -107,7 +107,7 @@ fn collect_imports(
     view: &AnalysisView,
     world: &World,
     file: FileId,
-    result: &mut FileAnalysis,
+    result: &mut UnitAnalysis,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<String>, AnalysisCancelled> {
     let mut imports = Vec::new();

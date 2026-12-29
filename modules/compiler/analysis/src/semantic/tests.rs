@@ -517,7 +517,7 @@ fn reopened_states_share_a_name_and_keep_all_members() {
         .filter_map(|member| match &member.symbol {
             Symbol::StateMember { state, name, .. } if state.eq_ignore_ascii_case("Busy") => {
                 Some(name.as_str())
-            },
+            }
             _ => None,
         })
         .collect();

@@ -8,6 +8,40 @@ pub use capabilities::{Feature, Implementation, Rewrite, Selection, Unsupported}
 pub use flags::{FlagScope, StandardFlag, UserFlag, UserFlagError};
 pub use papyrus::PapyrusDialect;
 
+/// Syntax is selected per input. Both frontends target the project's Papyrus ABI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SourceLanguage {
+    Papyrus(PapyrusDialect),
+    Folio,
+}
+
+impl Default for SourceLanguage {
+    fn default() -> Self {
+        Self::Papyrus(PapyrusDialect::default())
+    }
+}
+
+impl SourceLanguage {
+    /// Source discovery has already applied the manifest's opt-in extension list.
+    pub fn for_path(path: &std::path::Path, dialect: PapyrusDialect) -> Self {
+        if path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("folio"))
+        {
+            Self::Folio
+        } else {
+            Self::Papyrus(dialect)
+        }
+    }
+
+    pub const fn dialect(self) -> PapyrusDialect {
+        match self {
+            Self::Papyrus(dialect) => dialect,
+            Self::Folio => PapyrusDialect::Skyrim,
+        }
+    }
+}
+
 /// Members in different namespaces may share the same case-insensitive name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MemberNamespace {
@@ -39,7 +73,7 @@ impl TargetAbi {
                 let (name, suffix) = slot.strip_prefix("::")?.rsplit_once('_')?;
                 (suffix.eq_ignore_ascii_case("var") && PapyrusDialect::Skyrim.is_identifier(name))
                     .then_some(name)
-            },
+            }
         }
     }
 

@@ -367,7 +367,7 @@ pub fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover> {
             result.symbol = Some(occurrence.symbol);
         }
         if let Some(script) = view.analysis.hir(file)
-            && let Some((_, fact)) = script.expression_at(byte)
+            && let Some((_, fact)) = script.expression_at(file, byte)
             && fact.ty != Type::Error
         {
             result.declaration = format!("{} {}", display_type(&fact.ty), result.declaration);
@@ -390,7 +390,7 @@ pub fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover> {
     }
     if let Some((mut result, range)) = language {
         if let Some(script) = view.analysis.hir(file)
-            && let Some((body, fact)) = script.expression_at(byte)
+            && let Some((body, fact)) = script.expression_at(file, byte)
             && let folio_hir::ExpressionKind::ArrayLength { array, name } = &fact.kind
             && name.span.range.start <= byte
             && byte < name.span.range.end
@@ -475,7 +475,7 @@ fn semantic_hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover
     if let Some(hover) = state_hover(view, file, byte, &script) {
         return Some(hover);
     }
-    let (body, fact) = script.expression_at(byte)?;
+    let (body, fact) = script.expression_at(file, byte)?;
     if fact.ty == Type::Error {
         return None;
     }
@@ -555,6 +555,8 @@ fn state_hover(
 pub(crate) fn display_type(ty: &Type) -> String {
     match ty {
         Type::Void | Type::None => "None".into(),
+        Type::Never => "Never".into(),
+        Type::Nullable(inner) => format!("{}?", display_type(inner)),
         Type::Int => "Int".into(),
         Type::Float => "Float".into(),
         Type::Bool => "Bool".into(),

@@ -316,7 +316,9 @@ fn malformed_named_calls_keep_argument_identity_and_conversion_on_the_same_node(
         [None, Some(1), Some(0)]
     );
     let original = &body[args[2].value];
-    let (_, at_use) = hir.expression_at(script.find("4)").unwrap()).unwrap();
+    let (_, at_use) = hir
+        .expression_at(FileId(0), script.find("4)").unwrap())
+        .unwrap();
     assert!(std::ptr::eq(original, at_use));
     assert_eq!(at_use.ty, Type::Int);
     assert_eq!(at_use.conversion, Some(Type::Float));

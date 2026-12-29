@@ -2,7 +2,7 @@
 use folio_hir::{ExpressionFact, MemberNamespace, ReceiverKind};
 
 use super::{
-    AnalysisCancelled, AnalysisView, AnalyzedFile, BTreeMap, BTreeSet, Declaration, FileId,
+    AnalysisCancelled, AnalysisView, AnalyzedUnit, BTreeMap, BTreeSet, Declaration, FileId,
     HirMemberKind, MemberFact, MemberInfo, ScriptInfo, Symbol, SyntaxKind, SyntaxNode, Type, World,
     cancellation::{Cancellation, checkpoint},
     enclosing_name, key, lookup_callable_member, lookup_member, lookup_state_member, span,
@@ -19,7 +19,7 @@ pub(crate) fn completion_candidates(
     view.try_warm_semantics(cancelled)?;
     checkpoint(cancelled)?;
     let analysis = view.semantic();
-    let Some(facts) = analysis.file(file) else {
+    let Some(facts) = analysis.single(file) else {
         return Ok(Vec::new());
     };
     let Some(name) = &facts.script.name else {
@@ -147,7 +147,7 @@ impl<'a> CandidateCollector<'a> {
     fn collect_locals(
         &mut self,
         file: FileId,
-        facts: &AnalyzedFile,
+        facts: &AnalyzedUnit,
         root: &SyntaxNode,
         owner: Option<&MemberFact>,
         byte: usize,

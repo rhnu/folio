@@ -69,13 +69,25 @@ fn conditions(inputs: impl IntoIterator<Item = (Type, bool, usize)>) -> Script {
         .into_iter()
         .map(|(ty, reversed, start)| {
             let condition = comparison(&mut nodes, ty, reversed, start);
-            nodes.push_stmt(Statement::If {
-                span: at(start),
-                condition,
-                then_branch: vec![],
-                else_if: vec![],
-                else_branch: vec![],
-            })
+            let then_branch = nodes.push_expr(value(
+                Type::Void,
+                ExpressionKind::Block {
+                    statements: vec![],
+                    tail: None,
+                },
+                start,
+            ));
+            let id = nodes.push_expr(value(
+                Type::Void,
+                ExpressionKind::If {
+                    condition,
+                    then_branch,
+                    else_if: vec![],
+                    else_branch: None,
+                },
+                start,
+            ));
+            nodes.push_stmt(Statement::Expression(id))
         })
         .collect();
     script(nodes, entry)
@@ -132,13 +144,33 @@ fn visits_else_if_and_nested_while_but_skips_invalid_conditions() {
         condition: nested,
         body: vec![],
     });
-    let outer = nodes.push_stmt(Statement::If {
-        span: at(0),
-        condition: invalid,
-        then_branch: vec![],
-        else_if: vec![(valid, vec![inner])],
-        else_branch: vec![],
-    });
+    let then_branch = nodes.push_expr(value(
+        Type::Void,
+        ExpressionKind::Block {
+            statements: vec![],
+            tail: None,
+        },
+        0,
+    ));
+    let branch = nodes.push_expr(value(
+        Type::Void,
+        ExpressionKind::Block {
+            statements: vec![inner],
+            tail: None,
+        },
+        20,
+    ));
+    let id = nodes.push_expr(value(
+        Type::Void,
+        ExpressionKind::If {
+            condition: invalid,
+            then_branch,
+            else_if: vec![(valid, branch)],
+            else_branch: None,
+        },
+        0,
+    ));
+    let outer = nodes.push_stmt(Statement::Expression(id));
     let input = script(nodes, vec![outer]);
     let diagnostics = lint_script(&input, &LintConfig::default());
     assert_eq!(diagnostics.len(), 2);

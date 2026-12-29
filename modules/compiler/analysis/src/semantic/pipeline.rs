@@ -3,10 +3,10 @@ use folio_papyrus::LocatedDeclaration;
 
 use super::{
     AnalysisCancelled, AnalysisView, Arc, BTreeMap, Declaration, DeclarationFact, Diagnostic,
-    FileAnalysis, FileId, HirMemberKind, MemberFact, MemberInfo, NameRef, ParameterFact,
-    RelatedLocation, Script, ScriptInfo, Severity, SourceSpan, StateFact, Symbol, SyntaxKind,
-    SyntaxNode, WorkingAnalysis, World, diagnostic, enclosing_name, key, member_from_source,
-    name_token, source_declaration_node, token_span,
+    HirMemberKind, MemberFact, MemberInfo, NameRef, ParameterFact, RelatedLocation, Script,
+    ScriptInfo, Severity, SourceSpan, StateFact, Symbol, SyntaxKind, SyntaxNode, UnitAnalysis,
+    WorkingAnalysis, World, diagnostic, enclosing_name, key, member_from_source, name_token,
+    source_declaration_node, token_span,
 };
 
 /// Collect source scripts before the next analysis phase.
@@ -15,13 +15,27 @@ pub(super) fn collect_source_scripts(
     cancelled: &dyn Fn() -> bool,
     analysis: &mut WorkingAnalysis,
     world: &mut World,
-    file_scripts: &mut BTreeMap<FileId, String>,
+    roots: &mut BTreeMap<super::OwnerId, String>,
 ) -> Result<(), AnalysisCancelled> {
     for file in view.file_ids() {
         if cancelled() {
             return Err(AnalysisCancelled);
         }
-        let mut file_analysis = FileAnalysis {
+        if view.language(file) == Some(crate::SourceLanguage::Folio) {
+            continue;
+        }
+        let owner = super::OwnerId::papyrus(file);
+        analysis.index.link(
+            owner,
+            SourceSpan {
+                file,
+                range: folio_source::TextRange {
+                    start: 0,
+                    end: view.text(file).map_or(0, str::len),
+                },
+            },
+        );
+        let mut file_analysis = UnitAnalysis {
             prior: None,
             script: Script {
                 dialect: view.dialect(file).expect("source file has a dialect"),
@@ -29,8 +43,8 @@ pub(super) fn collect_source_scripts(
             },
             diagnostics: Vec::new(),
         };
-        if super::reuse::attach(view, file, &mut file_analysis, world, file_scripts) {
-            analysis.files.insert(file, file_analysis);
+        if super::reuse::attach(view, owner, &mut file_analysis, world, roots) {
+            analysis.units.insert(owner, file_analysis);
             continue;
         }
         if let Some(parse) = view.parse(file) {
@@ -78,7 +92,7 @@ pub(super) fn collect_source_scripts(
                         }
                         file_analysis.diagnostics.push(error);
                     } else {
-                        file_scripts.insert(file, key(name));
+                        roots.insert(owner, key(name));
                         world.scripts.insert(
                             key(name),
                             Arc::new(ScriptInfo {
@@ -95,7 +109,7 @@ pub(super) fn collect_source_scripts(
                 }
             }
         }
-        analysis.files.insert(file, file_analysis);
+        analysis.units.insert(owner, file_analysis);
     }
     Ok(())
 }
@@ -157,17 +171,18 @@ pub(super) fn collect_source_members(
     cancelled: &dyn Fn() -> bool,
     analysis: &mut WorkingAnalysis,
     world: &mut World,
-    file_scripts: &BTreeMap<FileId, String>,
+    roots: &BTreeMap<super::OwnerId, String>,
 ) -> Result<(), AnalysisCancelled> {
     // Source member signatures are collected before bodies to support mutual calls.
-    for (&file, script_key) in file_scripts {
+    for (&owner, script_key) in roots {
+        let file = owner.file;
         if cancelled() {
             return Err(AnalysisCancelled);
         }
         let file_analysis = analysis
-            .files
-            .get_mut(&file)
-            .expect("file_scripts only contains initialized source files");
+            .units
+            .get_mut(&owner)
+            .expect("roots only contains initialized source files");
         if file_analysis.prior.is_some() {
             continue;
         }
@@ -195,9 +210,9 @@ pub(super) fn collect_source_members(
                         },
                     );
                     continue;
-                },
+                }
                 Declaration::Script { .. } | Declaration::Import { .. } => continue,
-                _ => {},
+                _ => {}
             }
             let Some(node) = source_declaration_node(view, file, item.range) else {
                 continue;
@@ -224,7 +239,7 @@ pub(super) fn collect_source_members(
 
 fn register_source_member(
     script: &mut ScriptInfo,
-    file_analysis: &mut FileAnalysis,
+    file_analysis: &mut UnitAnalysis,
     node: &SyntaxNode,
     declaration: &LocatedDeclaration,
     member: MemberInfo,
@@ -292,8 +307,10 @@ fn register_source_member(
     }
 }
 
-impl FileAnalysis {
-    pub(super) fn source_script(&self) -> &Script { self.prior.as_deref().unwrap_or(&self.script) }
+impl UnitAnalysis {
+    pub(super) fn source_script(&self) -> &Script {
+        self.prior.as_deref().unwrap_or(&self.script)
+    }
 
     /// Use the same declaration node for header documentation and both name locations.
     fn collect_header(
@@ -392,7 +409,7 @@ fn source_member_shape(declaration: &Declaration) -> (HirMemberKind, Vec<String>
                 },
                 flags.clone(),
             )
-        },
+        }
         Declaration::Function { modifiers, .. } | Declaration::Event { modifiers, .. } => (
             HirMemberKind::Function {
                 event: matches!(declaration, Declaration::Event { .. }),

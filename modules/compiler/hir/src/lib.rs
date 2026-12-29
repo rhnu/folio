@@ -1,9 +1,34 @@
 //! Owned, source mapped semantic input and typed facts shared by analysis clients.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
 
 pub use folio_papyrus::{Constant, ConstantValue, MemberNamespace};
-use folio_source::SourceSpan;
+pub use folio_profiles::SourceLanguage;
+use folio_source::{FileId, SourceSpan};
+
+/// A script's main declaration or a compile-time module, scoped to one view.
+/// Implementations refer to this owner but never allocate a new script.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct OwnerId {
+    pub file: FileId,
+    pub ordinal: usize,
+}
+
+impl OwnerId {
+    pub const fn papyrus(file: FileId) -> Self {
+        Self { file, ordinal: 0 }
+    }
+}
+
+/// Lookup key for a signature and its optional body, independent of the file of use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DefId {
+    pub owner: OwnerId,
+    pub member: MemberId,
+}
 
 /// A name and its original source range, before name binding.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +41,10 @@ pub struct NameRef {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Void,
+    /// A diverging expression has no successor (e.g. a block ending in return).
+    Never,
+    /// Nullable references are distinct until presence has been proven.
+    Nullable(Box<Self>),
     Int,
     Float,
     Bool,
@@ -45,7 +74,7 @@ impl Type {
                 } else {
                     Self::Int
                 }
-            },
+            }
         }
     }
 
@@ -72,7 +101,8 @@ impl Type {
     pub fn same_type(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Script(left), Self::Script(right)) => left.eq_ignore_ascii_case(right),
-            (Self::Array(left), Self::Array(right)) => left.same_type(right),
+            (Self::Array(left), Self::Array(right))
+            | (Self::Nullable(left), Self::Nullable(right)) => left.same_type(right),
             _ => self == other,
         }
     }
@@ -131,7 +161,7 @@ impl SymbolKey {
                 Symbol::Member { script, name, .. } => {
                     script.make_ascii_lowercase();
                     name.make_ascii_lowercase();
-                },
+                }
                 Symbol::StateMember {
                     script,
                     state,
@@ -140,7 +170,7 @@ impl SymbolKey {
                     script.make_ascii_lowercase();
                     state.make_ascii_lowercase();
                     name.make_ascii_lowercase();
-                },
+                }
                 Symbol::PropertyAccessor {
                     script,
                     property,
@@ -149,11 +179,11 @@ impl SymbolKey {
                     script.make_ascii_lowercase();
                     property.make_ascii_lowercase();
                     name.make_ascii_lowercase();
-                },
+                }
                 Symbol::Parameter { owner, name } | Symbol::Local { owner, name, .. } => {
                     normalize(owner);
                     name.make_ascii_lowercase();
-                },
+                }
             }
         }
         let mut symbol = symbol.clone();
@@ -256,9 +286,17 @@ pub struct DeclarationFact {
     pub span: SourceSpan,
 }
 
+/// Inlining is evaluated after binding, with the actual argument order intact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlinePolicy {
+    Prefer,
+    Always,
+}
+
 /// Owned partial semantic model. Error facts coexist with valid sibling facts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Script {
+    pub language: SourceLanguage,
     pub dialect: folio_papyrus::PapyrusDialect,
     pub name: Option<NameRef>,
     pub documentation: Option<Arc<str>>,
@@ -276,11 +314,16 @@ pub struct Script {
     pub states: Vec<StateFact>,
     pub declarations: Vec<DeclarationFact>,
     pub bodies: Vec<Body>,
+    pub inline: BTreeMap<MemberId, InlinePolicy>,
+    /// Compile-time module definitions materialized for this script only.
+    pub module_helpers: BTreeSet<MemberId>,
 }
 
 impl Script {
     /// Editing an owned model must leave published ancestors and descendants intact.
-    pub fn members_mut(&mut self) -> &mut Vec<MemberFact> { Arc::make_mut(&mut self.members) }
+    pub fn members_mut(&mut self) -> &mut Vec<MemberFact> {
+        Arc::make_mut(&mut self.members)
+    }
 
     pub fn inherited_members(&self) -> impl Iterator<Item = &MemberFact> {
         self.ancestor_members.iter().flat_map(|group| group.iter())
@@ -294,9 +337,13 @@ impl Script {
     }
 
     /// Finds the innermost typed expression covering a source byte offset.
-    pub fn expression_at(&self, offset: usize) -> Option<(&Body, &ExpressionFact)> {
+    pub fn expression_at(&self, file: FileId, offset: usize) -> Option<(&Body, &ExpressionFact)> {
         self.expressions()
-            .filter(|(_, fact)| fact.span.range.start <= offset && offset < fact.span.range.end)
+            .filter(|(_, fact)| {
+                fact.span.file == file
+                    && fact.span.range.start <= offset
+                    && offset < fact.span.range.end
+            })
             .min_by_key(|(_, fact)| fact.span.range.end - fact.span.range.start)
     }
 }

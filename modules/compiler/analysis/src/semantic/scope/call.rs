@@ -29,7 +29,7 @@ impl Scope<'_> {
                     fact.span,
                 );
                 return None;
-            },
+            }
         };
         let Some(binding) = &fact.binding else {
             if fact.ty != Type::Error {
@@ -73,7 +73,7 @@ impl Scope<'_> {
                 let signature =
                     crate::intrinsic_signature(name, receiver.map(|owner| &self.nodes[owner].ty))?;
                 return Some(self.bind_intrinsic(signature, receiver, dispatch, args, location));
-            },
+            }
             _ => None,
         };
         let Some((owner, member)) = member else {

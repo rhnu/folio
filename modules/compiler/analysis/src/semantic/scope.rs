@@ -112,7 +112,7 @@ impl Scope<'_> {
                     span: span(self.file, &node),
                     value,
                 })
-            },
+            }
             SyntaxKind::VariableDecl => self.local_variable(&node),
             SyntaxKind::AssignmentStmt => Some(self.assignment_statement(&node)),
             SyntaxKind::IfStmt => self.conditional_statement(&node),
@@ -128,7 +128,7 @@ impl Scope<'_> {
                     condition,
                     body,
                 })
-            },
+            }
             kind if is_expression(kind) => Some(Statement::Expression(self.expr(&node))),
             _ => Some(Statement::Error(span(self.file, &node))),
         }
@@ -202,8 +202,9 @@ impl Scope<'_> {
             .children()
             .find(|child| child.kind() == SyntaxKind::Block)
             .map_or_default(|block| self.block(&block));
+        let then_branch = self.statement_block(node, then_branch);
         let mut else_if = Vec::new();
-        let mut else_branch = Vec::new();
+        let mut else_branch = None;
         for clause in node.children().filter(|child| {
             matches!(
                 child.kind(),
@@ -219,22 +220,42 @@ impl Scope<'_> {
                     .children()
                     .find(|child| child.kind() == SyntaxKind::Block)
                     .map_or_default(|block| self.block(&block));
-                else_if.push((test, branch));
+                else_if.push((test, self.statement_block(&clause, branch)));
                 continue;
             }
             if let Some(block) = clause
                 .children()
                 .find(|child| child.kind() == SyntaxKind::Block)
             {
-                else_branch.extend(self.block(&block));
+                let statements = self.block(&block);
+                else_branch = Some(self.statement_block(&block, statements));
             }
         }
-        Some(Statement::If {
+        let id = self.nodes.push_expr(ExpressionFact {
             span: span(self.file, node),
-            condition,
-            then_branch,
-            else_if,
-            else_branch,
+            ty: Type::Void,
+            binding: None,
+            conversion: None,
+            kind: ExpressionKind::If {
+                condition,
+                then_branch,
+                else_if,
+                else_branch,
+            },
+        });
+        Some(Statement::Expression(id))
+    }
+
+    fn statement_block(&mut self, node: &SyntaxNode, statements: Block) -> ExprId {
+        self.nodes.push_expr(ExpressionFact {
+            span: span(self.file, node),
+            ty: Type::Void,
+            binding: None,
+            conversion: None,
+            kind: ExpressionKind::Block {
+                statements,
+                tail: None,
+            },
         })
     }
 

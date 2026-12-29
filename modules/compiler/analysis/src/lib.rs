@@ -9,6 +9,7 @@ use folio_diagnostics::Diagnostic;
 use folio_format_declarations::DeclarationBundle;
 use folio_hir::{Script, Type};
 use folio_papyrus::{Declaration, LocatedDeclaration, PapyrusDialect, Parse};
+pub use folio_profiles::SourceLanguage;
 use folio_source::{FileId, LineIndex, Revision, SourceSpan};
 use salsa::Setter as _;
 
@@ -35,18 +36,36 @@ struct SourceInput {
     #[returns(clone)]
     text: Arc<str>,
     #[returns(copy)]
-    dialect: PapyrusDialect,
+    language: SourceLanguage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Syntax {
+    Papyrus(Arc<Parse>),
+    Folio(Arc<folio_dialect::Parse>),
+}
+
+impl Syntax {
+    fn new(text: &str, language: SourceLanguage) -> Self {
+        match language {
+            SourceLanguage::Papyrus(dialect) => {
+                Self::Papyrus(Arc::new(folio_papyrus::parse(text, dialect)))
+            }
+            SourceLanguage::Folio => Self::Folio(Arc::new(folio_dialect::parse(text))),
+        }
+    }
+
+    fn located(&self) -> Arc<Vec<LocatedDeclaration>> {
+        match self {
+            Self::Papyrus(parse) => Arc::new(folio_papyrus::declarations(parse)),
+            Self::Folio(_) => Arc::default(),
+        }
+    }
 }
 
 #[salsa::tracked]
-fn parsed(db: &dyn salsa::Database, input: SourceInput) -> Arc<Parse> {
-    let text = input.text(db);
-    let parsed = folio_papyrus::parse(&text, input.dialect(db));
-    tracing::trace!(
-        errors = parsed.errors.len(),
-        "analysis parse query executed"
-    );
-    Arc::new(parsed)
+fn parsed(db: &dyn salsa::Database, input: SourceInput) -> Syntax {
+    Syntax::new(&input.text(db), input.language(db))
 }
 
 #[salsa::tracked]
@@ -54,8 +73,7 @@ fn located_declarations(
     db: &dyn salsa::Database,
     input: SourceInput,
 ) -> Arc<Vec<LocatedDeclaration>> {
-    let parse = parsed(db, input);
-    Arc::new(folio_papyrus::declarations(parse))
+    parsed(db, input).located()
 }
 
 struct ActiveFile {
@@ -73,7 +91,7 @@ pub enum InputEdit {
         file: FileId,
         revision: Revision,
         text: Arc<str>,
-        dialect: PapyrusDialect,
+        language: SourceLanguage,
     },
     Remove {
         file: FileId,
@@ -124,7 +142,9 @@ pub struct AnalysisHost {
 }
 
 impl AnalysisHost {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// Replaces the selected external API snapshots independently of editable files.
     pub fn set_external_declarations(&mut self, bundles: Vec<DeclarationBundle>) {
@@ -184,7 +204,7 @@ impl AnalysisHost {
             file,
             revision,
             text,
-            dialect,
+            language: SourceLanguage::Papyrus(dialect),
         }])
     }
 
@@ -224,11 +244,11 @@ impl AnalysisHost {
             match edit {
                 InputEdit::Remove { .. } if !self.active.contains_key(&file) => {
                     return Err(InputError::UnknownFile(file));
-                },
+                }
                 InputEdit::Upsert { text, .. } if text.len() > u32::MAX as usize => {
                     return Err(InputError::TextTooLarge(file));
-                },
-                _ => {},
+                }
+                _ => {}
             }
         }
         if edits.is_empty() {
@@ -241,7 +261,7 @@ impl AnalysisHost {
                 file,
                 revision,
                 text,
-                dialect,
+                language,
             } = edit
             else {
                 continue;
@@ -255,12 +275,12 @@ impl AnalysisHost {
                 if input.text(&self.db).as_ref() != text.as_ref() {
                     input.set_text(&mut self.db).to(text);
                 }
-                if input.dialect(&self.db) != dialect {
-                    input.set_dialect(&mut self.db).to(dialect);
+                if input.language(&self.db) != language {
+                    input.set_language(&mut self.db).to(language);
                 }
                 input
             } else {
-                SourceInput::new(&self.db, text, dialect)
+                SourceInput::new(&self.db, text, language)
             };
             self.active.insert(
                 file,
@@ -325,7 +345,9 @@ impl AnalysisHost {
 
     /// Materializes one coherent result set; it can outlive later host edits.
     #[tracing::instrument(skip(self), fields(generation = self.generation, phase = "analysis.query"))]
-    pub fn view(&self) -> AnalysisView { self.view.get_or_init(|| self.materialize_view()).clone() }
+    pub fn view(&self) -> AnalysisView {
+        self.view.get_or_init(|| self.materialize_view()).clone()
+    }
 
     /// Retains complete semantic facts until an actual host input changes.
     fn materialize_view(&self) -> AnalysisView {
@@ -336,9 +358,9 @@ impl AnalysisHost {
                 let syntax = active.view.get_or_init(|| {
                     Arc::new(ViewFile {
                         revision: active.revision,
-                        dialect: active.input.dialect(&self.db),
+                        language: active.input.language(&self.db),
                         text: active.input.text(&self.db),
-                        parse: Arc::clone(parsed(&self.db, active.input)),
+                        syntax: parsed(&self.db, active.input).clone(),
                         lines: OnceLock::new(),
                         declarations: OnceLock::new(),
                         located: Arc::clone(located_declarations(&self.db, active.input)),
@@ -366,9 +388,9 @@ impl AnalysisHost {
 
 struct ViewFile {
     revision: Revision,
-    dialect: PapyrusDialect,
+    language: SourceLanguage,
     text: Arc<str>,
-    parse: Arc<Parse>,
+    syntax: Syntax,
     lines: OnceLock<Arc<LineIndex>>,
     declarations: OnceLock<Arc<Vec<Declaration>>>,
     located: Arc<Vec<LocatedDeclaration>>,
@@ -397,9 +419,13 @@ impl AnalysisView {
         self.external_declarations.script(name)
     }
 
-    pub fn user_flags(&self) -> &[folio_profiles::UserFlag] { &self.user_flags }
+    pub fn user_flags(&self) -> &[folio_profiles::UserFlag] {
+        &self.user_flags
+    }
 
-    pub fn fill_missing_arguments(&self) -> bool { self.fill_missing_arguments }
+    pub fn fill_missing_arguments(&self) -> bool {
+        self.fill_missing_arguments
+    }
 
     /// Enumerates matching names through the checker's selected world and lookup precedence.
     /// The prefix is ASCII case insensitive; cancellation never returns partial candidates.
@@ -458,15 +484,15 @@ impl AnalysisView {
                 return None;
             }
             let input = files.get_mut(&file)?;
-            let dialect = input.dialect;
+            let language = input.language;
             let revision = Revision(input.revision.0.checked_add(1)?);
-            let parse = Arc::new(folio_papyrus::parse(&text, dialect));
-            let located = Arc::new(folio_papyrus::declarations(&parse));
+            let syntax = Syntax::new(&text, language);
+            let located = syntax.located();
             *input = Arc::new(ViewFile {
                 revision,
-                dialect,
+                language,
                 text,
-                parse,
+                syntax,
                 located,
                 lines: OnceLock::new(),
                 declarations: OnceLock::new(),
@@ -483,16 +509,24 @@ impl AnalysisView {
         })
     }
 
-    pub fn generation(&self) -> u64 { self.generation }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
 
-    pub fn file_ids(&self) -> impl Iterator<Item = FileId> + '_ { self.files.keys().copied() }
+    pub fn file_ids(&self) -> impl Iterator<Item = FileId> + '_ {
+        self.files.keys().copied()
+    }
 
     pub fn revision(&self, file: FileId) -> Option<Revision> {
         self.files.get(&file).map(|item| item.revision)
     }
 
     pub fn dialect(&self, file: FileId) -> Option<PapyrusDialect> {
-        self.files.get(&file).map(|item| item.dialect)
+        self.language(file).map(SourceLanguage::dialect)
+    }
+
+    pub fn language(&self, file: FileId) -> Option<SourceLanguage> {
+        self.files.get(&file).map(|input| input.language)
     }
 
     pub fn text(&self, file: FileId) -> Option<&str> {
@@ -513,7 +547,17 @@ impl AnalysisView {
     }
 
     pub fn parse(&self, file: FileId) -> Option<Arc<Parse>> {
-        self.files.get(&file).map(|item| Arc::clone(&item.parse))
+        match &self.files.get(&file)?.syntax {
+            Syntax::Papyrus(parse) => Some(Arc::clone(parse)),
+            Syntax::Folio(_) => None,
+        }
+    }
+
+    pub fn folio_parse(&self, file: FileId) -> Option<Arc<folio_dialect::Parse>> {
+        match &self.files.get(&file)?.syntax {
+            Syntax::Folio(parse) => Some(Arc::clone(parse)),
+            Syntax::Papyrus(_) => None,
+        }
     }
 
     /// Materialize a location-free summary only for clients that need an owned list.
@@ -536,12 +580,20 @@ impl AnalysisView {
     }
 
     /// Check the complete diagnostic set without copying it into an adapter.
-    pub fn has_errors(&self) -> bool { self.semantic().has_errors() }
+    pub fn has_errors(&self) -> bool {
+        self.semantic().has_errors()
+    }
 
     /// Reports syntax and semantic problems for one editable source file.
     pub fn diagnostics(&self, file: FileId) -> Option<Vec<Diagnostic>> {
         self.files.get(&file)?;
-        Some(self.semantic().file(file)?.diagnostics.clone())
+        Some(
+            self.semantic()
+                .diagnostics
+                .get(&file)
+                .cloned()
+                .unwrap_or_default(),
+        )
     }
 
     /// Reports errors in external declarations without pretending they have a source `FileId`.
@@ -549,35 +601,95 @@ impl AnalysisView {
         self.semantic().project_diagnostics.clone()
     }
 
-    /// Inspect completed bindings without triggering semantic work on a cold view.
+    /// A file-wide query is only unambiguous when all its fragments have the same owner.
     pub fn cached_hir(&self, file: FileId) -> Option<&Arc<Script>> {
-        Some(&self.semantic.get()?.file(file)?.script)
+        Some(&self.semantic.get()?.single(file)?.script)
     }
 
-    /// Returns a partial typed model even when sibling syntax or names are invalid.
     pub fn hir(&self, file: FileId) -> Option<Arc<Script>> {
-        Some(Arc::clone(&self.semantic().file(file)?.script))
+        Some(Arc::clone(&self.semantic().single(file)?.script))
+    }
+
+    /// Select an output unit by its runtime identity, never by the file stem.
+    pub fn script(&self, name: &str) -> Option<Arc<Script>> {
+        let analysis = self.semantic();
+        let id = analysis.index.scripts.get(&name.to_ascii_lowercase())?;
+        Some(Arc::clone(&analysis.units.get(id)?.script))
+    }
+
+    pub fn script_files(&self, name: &str) -> Vec<FileId> {
+        let index = &self.semantic().index;
+        index
+            .scripts
+            .get(&name.to_ascii_lowercase())
+            .and_then(|owner| index.sources.get(owner))
+            .map(|files| files.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn script_at(&self, file: FileId, offset: usize) -> Option<Arc<Script>> {
+        let analysis = self.semantic();
+        let id = analysis.index.at(file, offset)?;
+        Some(Arc::clone(&analysis.units.get(&id)?.script))
+    }
+
+    /// Returns each logical owner once, even if the file reopens it several times.
+    pub fn owners_in_file(&self, file: FileId) -> Vec<Arc<Script>> {
+        let analysis = self.semantic();
+        let mut seen = BTreeSet::new();
+        analysis
+            .index
+            .parts
+            .get(&file)
+            .into_iter()
+            .flatten()
+            .filter(|part| seen.insert(part.owner))
+            .filter_map(|part| analysis.units.get(&part.owner))
+            .map(|unit| Arc::clone(&unit.script))
+            .collect()
+    }
+
+    /// Definition IDs are only valid within the view that produced them.
+    pub fn definition_id(&self, span: SourceSpan) -> Option<folio_hir::DefId> {
+        self.semantic().index.definition(span)
+    }
+
+    pub fn member(&self, id: folio_hir::DefId) -> Option<&folio_hir::MemberFact> {
+        self.semantic()
+            .units
+            .get(&id.owner)?
+            .script
+            .members
+            .get(id.member.0)
+    }
+
+    pub fn body(&self, id: folio_hir::DefId) -> Option<&folio_hir::Body> {
+        let analysis = self.semantic();
+        analysis
+            .units
+            .get(&id.owner)?
+            .script
+            .bodies
+            .get(analysis.index.body(id)?)
     }
 
     /// Finds the type of the smallest expression covering a UTF-8 byte offset.
     pub fn type_at(&self, file: FileId, offset: usize) -> Option<Type> {
-        let analysis = self.semantic();
-        analysis
-            .file(file)?
-            .script
-            .expression_at(offset)
+        self.script_at(file, offset)?
+            .expression_at(file, offset)
             .map(|(_, fact)| fact.ty.clone())
     }
 
     /// Finds a source definition for a bound name; external declarations have no local span.
     pub fn definition(&self, file: FileId, offset: usize) -> Option<SourceSpan> {
-        let analysis = self.semantic();
-        let script = &analysis.file(file)?.script;
+        let script = self.script_at(file, offset)?;
         script
             .expressions()
             .filter_map(|(_, fact)| fact.binding.as_ref())
             .find(|binding| {
-                binding.name.span.range.start <= offset && offset < binding.name.span.range.end
+                binding.name.span.file == file
+                    && binding.name.span.range.start <= offset
+                    && offset < binding.name.span.range.end
             })
             .and_then(|binding| binding.definition)
     }

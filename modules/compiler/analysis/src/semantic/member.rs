@@ -4,8 +4,8 @@ use folio_papyrus::PapyrusDialect;
 use folio_source::Revision;
 
 use super::{
-    AnalysisView, Arc, Diagnostic, ExpressionKind, ExternalScript, FileAnalysis, FileId, HashSet,
-    HirMemberKind, MemberInfo, MemberKind, Script, ScriptInfo, Severity, Symbol, Type, World,
+    AnalysisView, Arc, Diagnostic, ExpressionKind, ExternalScript, FileId, HashSet, HirMemberKind,
+    MemberInfo, MemberKind, Script, ScriptInfo, Severity, Symbol, Type, UnitAnalysis, World,
     analyze_file, collect_signatures, diagnostic, exports::external_member_fact, key, known_type,
     script_from_external,
 };
@@ -39,8 +39,8 @@ impl AnalysisView {
             .expect("unconditional signature collection cannot be cancelled");
         let mut result = inputs
             .analysis
-            .files
-            .remove(&file)
+            .units
+            .remove(&super::OwnerId::papyrus(file))
             .expect("the isolated view contains one file");
         if has_errors(&result) {
             return Err(result.diagnostics);
@@ -110,7 +110,7 @@ fn failure(message: impl Into<String>) -> Vec<Diagnostic> {
     )]
 }
 
-fn has_errors(result: &FileAnalysis) -> bool {
+fn has_errors(result: &UnitAnalysis) -> bool {
     result
         .diagnostics
         .iter()
@@ -161,7 +161,7 @@ fn restore_signatures(host: &mut ScriptInfo, declared: &ScriptInfo, dialect: Pap
     }
 }
 
-fn inspect_host(world: &World, host: &ScriptInfo, result: &mut FileAnalysis) {
+fn inspect_host(world: &World, host: &ScriptInfo, result: &mut UnitAnalysis) {
     let script = &mut result.script;
     let at = script
         .name
@@ -240,7 +240,7 @@ fn inspect_host(world: &World, host: &ScriptInfo, result: &mut FileAnalysis) {
 
 /// Unrelated host methods can refer to absent SDKs. Only types actually used by
 /// this signature, expressions or call operands need to be available here.
-fn validate_referenced_types(world: &World, result: &mut FileAnalysis) {
+fn validate_referenced_types(world: &World, result: &mut UnitAnalysis) {
     let mut seen = HashSet::new();
     let mut check = |ty: &Type, at| {
         if !matches!(ty, Type::None) && !known_type(world, ty) && seen.insert(ty.clone()) {

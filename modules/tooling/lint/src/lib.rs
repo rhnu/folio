@@ -37,7 +37,7 @@ impl std::fmt::Display for ConfigError {
             Self::UnknownRule(rule) => write!(formatter, "unknown lint rule {rule}"),
             Self::InvalidLevel { rule, level } => {
                 write!(formatter, "invalid lint level {level} for {rule}")
-            },
+            }
         }
     }
 }
@@ -65,7 +65,7 @@ impl LintConfig {
                         rule: rule.clone(),
                         level: level.clone(),
                     });
-                },
+                }
             };
         }
         Ok(config)
@@ -76,22 +76,25 @@ impl LintConfig {
 #[tracing::instrument(skip(script, config), fields(bodies = script.bodies.len()))]
 pub fn lint_script(script: &Script, config: &LintConfig) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
+    // Implicit truthiness belongs to Papyrus; the dialect requires a Bool.
+    if script.language == folio_hir::SourceLanguage::Folio {
+        return diagnostics;
+    }
     for body in &script.bodies {
-        // The arena contains every statement once, including nested blocks.
+        for expr in body.nodes.expressions() {
+            if let ExpressionKind::If {
+                condition, else_if, ..
+            } = &expr.kind
+            {
+                visit_condition(body, *condition, config, &mut diagnostics);
+                for (condition, _) in else_if {
+                    visit_condition(body, *condition, config, &mut diagnostics);
+                }
+            }
+        }
         for statement in body.nodes.statements() {
-            match statement {
-                Statement::If {
-                    condition, else_if, ..
-                } => {
-                    visit_condition(body, *condition, config, &mut diagnostics);
-                    for (condition, _) in else_if {
-                        visit_condition(body, *condition, config, &mut diagnostics);
-                    }
-                },
-                Statement::While { condition, .. } => {
-                    visit_condition(body, *condition, config, &mut diagnostics);
-                },
-                _ => {},
+            if let Statement::While { condition, .. } = statement {
+                visit_condition(body, *condition, config, &mut diagnostics);
             }
         }
     }
@@ -135,15 +138,15 @@ fn visit_condition(body: &Body, id: ExprId, config: &LintConfig, output: &mut Ve
                 visit_condition(body, *left, config, output);
                 visit_condition(body, *right, config, output);
             }
-        },
+        }
         ExpressionKind::Unary {
             operator: UnaryOperator::Not,
             operand,
         }
         | ExpressionKind::Parenthesized(operand) => {
             visit_condition(body, *operand, config, output);
-        },
-        _ => {},
+        }
+        _ => {}
     }
 }
 

@@ -216,7 +216,7 @@ impl Scope<'_> {
         let member = match &owner.ty {
             Type::Script(script) => {
                 self.resolve_script_member(script, &name.text, access, Some(kind))
-            },
+            }
             _ => None,
         };
         if !selects_value(access, member.map(|(_, item)| item.kind))

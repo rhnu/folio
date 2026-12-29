@@ -338,6 +338,7 @@ name = "folio-analysis"
 version = "0.4.0"
 dependencies = [
  "folio-diagnostics",
+ "folio-dialect",
  "folio-format-declarations",
  "folio-hir",
  "folio-papyrus",
@@ -354,8 +355,8 @@ version = "0.4.0"
 dependencies = [
  "folio-diagnostics",
  "folio-format-pex",
- "folio-mir",
  "folio-profiles",
+ "folio-skyrim-ir",
  "folio-source",
  "tracing",
 ]
@@ -373,11 +374,11 @@ dependencies = [
  "folio-format-pex",
  "folio-hir",
  "folio-lowering",
- "folio-mir",
  "folio-papyrus",
  "folio-profiles",
  "folio-project-model",
  "folio-project-resolve",
+ "folio-skyrim-ir",
  "folio-source",
  "serde",
  "serde_json",
@@ -430,6 +431,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "folio-dialect"
+version = "0.4.0"
+dependencies = [
+ "folio-source",
+ "rowan",
+]
+
+[[package]]
 name = "folio-format"
 version = "0.4.0"
 dependencies = [
@@ -464,6 +473,7 @@ name = "folio-hir"
 version = "0.4.0"
 dependencies = [
  "folio-papyrus",
+ "folio-profiles",
  "folio-source",
 ]
 
@@ -501,6 +511,7 @@ dependencies = [
  "folio-hir",
  "folio-mir",
  "folio-profiles",
+ "folio-skyrim-ir",
  "folio-source",
  "tracing",
 ]
@@ -530,9 +541,9 @@ dependencies = [
 name = "folio-mir"
 version = "0.4.0"
 dependencies = [
- "folio-profiles",
+ "folio-diagnostics",
+ "folio-hir",
  "folio-source",
- "tracing",
 ]
 
 [[package]]
@@ -583,11 +594,21 @@ dependencies = [
  "blake3",
  "encoding_rs",
  "folio-declaration-tools",
+ "folio-dialect",
  "folio-format-declarations",
  "folio-profiles",
  "folio-project-model",
  "serde",
  "toml",
+ "tracing",
+]
+
+[[package]]
+name = "folio-skyrim-ir"
+version = "0.4.0"
+dependencies = [
+ "folio-profiles",
+ "folio-source",
  "tracing",
 ]
 

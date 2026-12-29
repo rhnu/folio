@@ -105,11 +105,7 @@ fn context_project(
             source_key: "D:/synthetic/src/folio.toml".into(),
             source_id: SourceId::Project,
             manifest,
-            source_files: vec![SourceFile {
-                path: "Demo.psc".into(),
-                display_path: "Demo.psc".into(),
-                script_candidate: "Demo".into(),
-            }],
+            source_files: vec![SourceFile::papyrus("Demo.psc", "Demo")],
         },
         source_inputs: vec![LoadedSourceInput {
             package_key: "D:/synthetic/src/folio.toml".into(),

@@ -9,8 +9,8 @@ use folio_diagnostics::{Diagnostic, RelatedLocation, Severity};
 use folio_format_declarations::{MemberKind, Script as ExternalScript};
 use folio_hir::{
     Binding, Body, BodyNodes, DeclarationFact, ExpressionFact, ExpressionKind, MemberFact,
-    MemberKind as HirMemberKind, NameRef, ParameterDefault, ParameterFact, Script, StateFact,
-    Statement, Symbol, Type,
+    MemberKind as HirMemberKind, NameRef, OwnerId, ParameterDefault, ParameterFact, Script,
+    StateFact, Statement, Symbol, Type,
 };
 use folio_papyrus::{
     Declaration, PapyrusDialect, SyntaxKind, SyntaxNode, SyntaxToken, is_expression, type_text,
@@ -19,7 +19,7 @@ use folio_source::{FileId, SourceSpan, TextRange};
 
 use super::{AnalysisCancelled, AnalysisView};
 
-pub(super) struct FileAnalysis {
+pub(super) struct UnitAnalysis {
     // Unchanged declarations are borrowed until dependency checks decide
     // whether the body needs new bindings.
     prior: Option<Arc<Script>>,
@@ -27,23 +27,30 @@ pub(super) struct FileAnalysis {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Finished files share their HIR directly with consumers without cloning bodies.
+/// A unit can have many source parts, each retaining its original positions.
 #[derive(Clone)]
-pub(super) struct AnalyzedFile {
+pub(super) struct AnalyzedUnit {
     revision: folio_source::Revision,
     pub script: Arc<Script>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
+mod index;
+use index::DefinitionIndex;
+
 pub(super) struct Analysis {
-    files: BTreeMap<FileId, AnalyzedFile>,
-    roots: BTreeMap<FileId, String>,
+    pub(super) units: BTreeMap<OwnerId, AnalyzedUnit>,
+    pub(super) index: DefinitionIndex,
+    pub(super) diagnostics: BTreeMap<FileId, Vec<Diagnostic>>,
+    roots: BTreeMap<OwnerId, String>,
     pub project_diagnostics: Vec<Diagnostic>,
     world: World,
 }
 
 struct WorkingAnalysis {
-    files: BTreeMap<FileId, FileAnalysis>,
+    units: BTreeMap<OwnerId, UnitAnalysis>,
+    index: DefinitionIndex,
+    diagnostics: BTreeMap<FileId, Vec<Diagnostic>>,
     pub project_diagnostics: Vec<Diagnostic>,
 }
 
@@ -51,11 +58,13 @@ impl Analysis {
     pub(super) fn has_errors(&self) -> bool {
         self.project_diagnostics
             .iter()
-            .chain(self.files.values().flat_map(|file| &file.diagnostics))
+            .chain(self.diagnostics.values().flatten())
             .any(|issue| issue.severity == Severity::Error)
     }
 
-    pub fn file(&self, file: FileId) -> Option<&AnalyzedFile> { self.files.get(&file) }
+    pub fn single(&self, file: FileId) -> Option<&AnalyzedUnit> {
+        self.units.get(&self.index.single(file)?)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,7 +89,9 @@ enum PropertyForm {
 }
 
 impl PropertyForm {
-    fn auto(&self) -> bool { matches!(self, Self::Auto | Self::AutoReadOnly) }
+    fn auto(&self) -> bool {
+        matches!(self, Self::Auto | Self::AutoReadOnly)
+    }
 
     fn readable(&self) -> bool {
         !matches!(
@@ -161,7 +172,9 @@ struct World {
     scripts: BTreeMap<String, Arc<ScriptInfo>>,
 }
 
-fn key(name: &str) -> String { name.to_ascii_lowercase() }
+fn key(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
 
 fn state_runtime_intrinsic_type(name: &str) -> Option<Type> {
     crate::intrinsic_signature(name, None).map(|signature| signature.result)
@@ -233,8 +246,8 @@ fn missing_argument_literal(ty: &Type) -> Option<&'static str> {
         Type::Int => Some("0"),
         Type::Float => Some("0.0"),
         Type::String => Some("\"\""),
-        Type::Script(_) | Type::Array(_) => Some("None"),
-        Type::Void | Type::None | Type::Error => None,
+        Type::Script(_) | Type::Array(_) | Type::Nullable(_) => Some("None"),
+        Type::Void | Type::Never | Type::None | Type::Error => None,
     }
 }
 
@@ -268,7 +281,7 @@ fn source_declaration_node(
 struct Signatures {
     analysis: WorkingAnalysis,
     world: World,
-    file_scripts: BTreeMap<FileId, String>,
+    roots: BTreeMap<OwnerId, String>,
 }
 
 fn collect_signatures(
@@ -279,26 +292,25 @@ fn collect_signatures(
         return Err(AnalysisCancelled);
     }
     let mut analysis = WorkingAnalysis {
-        files: BTreeMap::new(),
+        units: BTreeMap::new(),
+        index: DefinitionIndex::default(),
+        diagnostics: BTreeMap::new(),
         project_diagnostics: Vec::new(),
     };
     let mut world = World {
         scripts: BTreeMap::new(),
     };
-    let mut file_scripts = BTreeMap::new();
-    collect_source_scripts(
-        view,
-        cancelled,
-        &mut analysis,
-        &mut world,
-        &mut file_scripts,
-    )?;
+    let mut roots = BTreeMap::new();
+    collect_source_scripts(view, cancelled, &mut analysis, &mut world, &mut roots)?;
+    for (&owner, name) in &roots {
+        analysis.index.scripts.insert(name.clone(), owner);
+    }
     collect_external_scripts(view, cancelled, &mut analysis, &mut world)?;
-    collect_source_members(view, cancelled, &mut analysis, &mut world, &file_scripts)?;
+    collect_source_members(view, cancelled, &mut analysis, &mut world, &roots)?;
     Ok(Signatures {
         analysis,
         world,
-        file_scripts,
+        roots,
     })
 }
 
@@ -311,22 +323,22 @@ pub(super) fn analyze_with_cancel(
     let Signatures {
         mut analysis,
         mut world,
-        file_scripts,
+        roots,
     } = collect_signatures(view, cancelled)?;
-    let mut reusable =
-        reuse::reusable_files(view, &analysis, &mut world, &file_scripts, cancelled)?;
-    let pending = reuse::pending_files(&file_scripts, &reusable, &mut analysis, cancelled)?;
+    let mut reusable = reuse::reusable_units(view, &analysis, &mut world, &roots, cancelled)?;
+    let pending = reuse::pending_units(&roots, &reusable, &mut analysis, cancelled)?;
     export_inherited_members(&mut analysis, &world, &pending, cancelled)?;
     if !view.external_declarations.entries.is_empty() {
         analysis.project_diagnostics.extend(
             view.external_declarations
-                .validate_world(&world, &file_scripts, cancelled)?
+                .validate_world(&world, &roots, cancelled)?
                 .iter()
                 .cloned(),
         );
     }
     validate_world(&world, &mut analysis, &pending, cancelled)?;
-    for (&file, script_key) in pending.iter() {
+    for (&owner, script_key) in pending.iter() {
+        let file = owner.file;
         if cancelled() {
             return Err(AnalysisCancelled);
         }
@@ -334,9 +346,9 @@ pub(super) fn analyze_with_cancel(
             continue;
         };
         let file_analysis = analysis
-            .files
-            .get_mut(&file)
-            .expect("file_scripts only contains initialized source files");
+            .units
+            .get_mut(&owner)
+            .expect("roots only contains initialized source files");
         analyze_file(
             view,
             &world,
@@ -353,26 +365,35 @@ pub(super) fn analyze_with_cancel(
     }
     tracing::debug!(
         elapsed_us = started.elapsed().as_micros(),
-        files = analysis.files.len(),
-        external_scripts = world.scripts.len() - file_scripts.len(),
+        units = analysis.units.len(),
+        external_scripts = world.scripts.len() - roots.len(),
         "semantic analysis complete"
     );
+    let mut units = BTreeMap::new();
+    for (owner, result) in analysis.units {
+        let unit = reusable.remove(&owner).unwrap_or_else(|| AnalyzedUnit {
+            revision: view
+                .revision(owner.file)
+                .expect("unit has a primary declaration"),
+            script: Arc::new(result.script),
+            diagnostics: result.diagnostics,
+        });
+        analysis.index.register(owner, &unit.script);
+        for issue in &unit.diagnostics {
+            let file = issue.primary.map_or(owner.file, |at| at.file);
+            analysis
+                .diagnostics
+                .entry(file)
+                .or_default()
+                .push(issue.clone());
+        }
+        units.insert(owner, unit);
+    }
     Ok(Analysis {
-        roots: file_scripts,
-        files: analysis
-            .files
-            .into_iter()
-            .map(|(file, result)| {
-                (
-                    file,
-                    reusable.remove(&file).unwrap_or_else(|| AnalyzedFile {
-                        revision: view.revision(file).expect("analyzed files have revisions"),
-                        script: Arc::new(result.script),
-                        diagnostics: result.diagnostics,
-                    }),
-                )
-            })
-            .collect(),
+        roots,
+        units,
+        index: analysis.index,
+        diagnostics: analysis.diagnostics,
         project_diagnostics: analysis.project_diagnostics,
         world,
     })

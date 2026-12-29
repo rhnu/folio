@@ -116,7 +116,7 @@ impl Scope<'_> {
                 } else {
                     Some(Place::Property { receiver })
                 }
-            },
+            }
             Symbol::Intrinsic { .. }
             | Symbol::StateMember { .. }
             | Symbol::Member {
@@ -129,7 +129,7 @@ impl Scope<'_> {
                     at,
                 );
                 None
-            },
+            }
             Symbol::Script(_)
                 if access == Access::Read && !binding.name.text.eq_ignore_ascii_case("self") =>
             {
@@ -139,7 +139,7 @@ impl Scope<'_> {
                     at,
                 );
                 None
-            },
+            }
             _ => None,
         }
     }
@@ -227,10 +227,10 @@ impl Scope<'_> {
             (ty, UnaryOperator::Not) if implicitly_convertible(self.world, ty, &Type::Bool) => {
                 self.expect(operand, &Type::Bool, "semantic.operator-type");
                 Type::Bool
-            },
+            }
             (ty @ (Type::Int | Type::Float), UnaryOperator::Positive | UnaryOperator::Negative) => {
                 ty.clone()
-            },
+            }
             _ => {
                 self.issue(
                     "semantic.operator-type",
@@ -238,7 +238,7 @@ impl Scope<'_> {
                     location,
                 );
                 Type::Error
-            },
+            }
         };
         Some((ty, None, ExpressionKind::Unary { operator, operand }))
     }
@@ -357,7 +357,7 @@ impl Scope<'_> {
                         location,
                     );
                     Type::Error
-                },
+                }
             };
             (
                 ty,
@@ -506,22 +506,22 @@ impl Scope<'_> {
                 || (rhs == &Type::String && matches!(lhs, Type::Int | Type::Float)) =>
             {
                 (Type::String, Some(Type::String))
-            },
+            }
             Add | Subtract | Multiply | Divide | Remainder if numeric => {
                 (wider.clone(), Some(wider))
-            },
+            }
             Less | LessEqual | Greater | GreaterEqual if numeric => (Type::Bool, Some(wider)),
             Equal | NotEqual
                 if assignable(self.world, lhs, rhs) || assignable(self.world, rhs, lhs) =>
             {
                 (Type::Bool, numeric.then_some(wider))
-            },
+            }
             And | Or
                 if implicitly_convertible(self.world, lhs, &Type::Bool)
                     && implicitly_convertible(self.world, rhs, &Type::Bool) =>
             {
                 (Type::Bool, Some(Type::Bool))
-            },
+            }
             _ => {
                 self.issue(
                     "semantic.operator-type",
@@ -529,7 +529,7 @@ impl Scope<'_> {
                     location,
                 );
                 return Type::Error;
-            },
+            }
         };
         if let Some(expected) = coerce {
             for id in [left, right] {

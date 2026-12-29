@@ -1,6 +1,6 @@
 //! Validate type, inheritance and state contracts against the selected script set.
 use super::{
-    AnalysisCancelled, Arc, BTreeMap, Diagnostic, FileId, HashSet, MemberInfo, MemberKind,
+    AnalysisCancelled, Arc, BTreeMap, Diagnostic, HashSet, MemberInfo, MemberKind, OwnerId,
     PapyrusDialect, ParameterDefault, ScriptInfo, Severity, Type, WorkingAnalysis, World,
     cancellation::{Cancellation, checkpoint},
     diagnostic, key, known_type,
@@ -10,16 +10,16 @@ use super::{
 pub(super) fn validate_world(
     world: &World,
     analysis: &mut WorkingAnalysis,
-    file_scripts: &BTreeMap<FileId, String>,
+    roots: &BTreeMap<OwnerId, String>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), AnalysisCancelled> {
     let mut checks = Cancellation::new(cancelled);
-    for (&file, script_key) in file_scripts {
+    for (&owner, script_key) in roots {
         checks.check()?;
         let script = &world.scripts[script_key];
         let file_analysis = analysis
-            .files
-            .get_mut(&file)
+            .units
+            .get_mut(&owner)
             .expect("source file script identities refer to initialized analysis files");
         let diagnostics = &mut file_analysis.diagnostics;
         let ancestry = collect_ancestry(world, script, None, &mut checks)?;
@@ -348,8 +348,9 @@ fn constant_matches_type(text: &folio_hir::Constant, ty: &Type, dialect: Papyrus
             Type::String => "string".into(),
             Type::Script(name) => name.clone(),
             Type::Array(element) => format!("{}[]", spelling(element)),
+            Type::Nullable(element) => spelling(element),
             Type::None => "none".into(),
-            Type::Error => String::new(),
+            Type::Never | Type::Error => String::new(),
         }
     }
     matches!(ty, Type::Error) || text.matches_type(&spelling(ty), dialect)
