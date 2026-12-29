@@ -11,10 +11,17 @@ use crate::{FunctionOrigin, Terminator};
 mod members;
 mod operations;
 
+/// Imported parameter slots are part of the host ABI, not freshly assigned source names.
+pub(super) enum Parameters {
+    Generated,
+    Existing,
+}
+
 pub(super) fn validate(
     script: &Script,
     layout: &Layout<'_>,
     function: &Function,
+    parameters: Parameters,
     errors: &mut Vec<ValidationError>,
 ) {
     let at = function.source;
@@ -34,13 +41,24 @@ pub(super) fn validate(
     let mut frame = BTreeSet::new();
     for parameter in &function.parameters {
         declarations::value_type(&parameter.ty, "parameter", at, errors);
+        match parameters {
+            Parameters::Generated => declarations::storage_name(&parameter.name, at, errors),
+            Parameters::Existing => {
+                let name = &parameter.name;
+                if name.is_empty()
+                    || name.eq_ignore_ascii_case("self")
+                    || name.eq_ignore_ascii_case("::State")
+                {
+                    error(errors, at, Kind::InvalidName(name.clone()));
+                }
+            },
+        }
+        unique(&mut frame, &parameter.name, at, errors);
     }
     for local in &function.locals {
         if local.ty != Type::None {
             declarations::value_type(&local.ty, "local", at, errors);
         }
-    }
-    for local in function.parameters.iter().chain(&function.locals) {
         declarations::storage_name(&local.name, at, errors);
         unique(&mut frame, &local.name, at, errors);
     }

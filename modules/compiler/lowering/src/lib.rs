@@ -134,20 +134,13 @@ pub fn try_lower_script(
         ));
         return Err(LoweringError::Rejected(errors));
     }
-    let definitions = target
-        .abi
-        .flag_dialect()
-        .standard_flags()
-        .iter()
-        .map(|flag| UserFlag {
-            name: flag.name.into(),
-            bit: Some(flag.bit),
-            scopes: flag.scopes.to_vec(),
-        })
-        .chain(user_flags.iter().cloned())
-        .collect::<Vec<_>>();
+    let definitions = flag_definitions(target, user_flags);
     let user_flags = definitions.as_slice();
     let mut script = script_header(source, target, user_flags, &mut errors)?;
+    let methods = select(target.abi, Feature::StateMethods, script.source)
+        .map_err(|issue| LoweringError::Rejected(vec![issue]))?;
+    script.functions = Vec::from(folio_mir::state_methods(target.abi, script.source));
+    script.decisions.push(methods);
     if source.states.iter().filter(|state| state.auto).count() > 1 {
         errors.push(reject(
             "target.multiple-auto-states",
@@ -191,6 +184,21 @@ pub fn try_lower_script(
     }
 }
 
+fn flag_definitions(target: TargetProfile, user_flags: &[UserFlag]) -> Vec<UserFlag> {
+    target
+        .abi
+        .flag_dialect()
+        .standard_flags()
+        .iter()
+        .map(|flag| UserFlag {
+            name: flag.name.into(),
+            bit: Some(flag.bit),
+            scopes: flag.scopes.to_vec(),
+        })
+        .chain(user_flags.iter().cloned())
+        .collect()
+}
+
 fn script_header(
     source: &folio_hir::Script,
     target: TargetProfile,
@@ -215,8 +223,6 @@ fn script_header(
             name.span,
         )]));
     };
-    let methods = select(target.abi, Feature::StateMethods, name.span)
-        .map_err(|issue| LoweringError::Rejected(vec![issue]))?;
     Ok(Script {
         target,
         flag_table,
@@ -242,14 +248,14 @@ fn script_header(
         variables: Vec::new(),
         external_slots: external_slots(source, errors),
         properties: Vec::new(),
-        functions: Vec::from(folio_mir::state_methods(target.abi, name.span)),
+        functions: Vec::new(),
         state_names: source
             .states
             .iter()
             .map(|state| state.name.clone())
             .collect(),
         source: name.span,
-        decisions: vec![methods],
+        decisions: Vec::new(),
     })
 }
 
@@ -298,6 +304,8 @@ fn external_slots(source: &folio_hir::Script, errors: &mut Vec<Diagnostic>) -> V
         .collect()
 }
 
+mod member;
+pub use member::{MemberStorage, lower_member};
 mod script;
 use script::{lower_bodies, lower_members};
 

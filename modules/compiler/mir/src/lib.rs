@@ -191,7 +191,7 @@ pub struct Local {
     pub ty: Type,
 }
 
-/// Parent-owned storage retained for provenance, never emitted locally.
+/// Storage owned by an existing script and never emitted by this compilation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalSlot {
     pub owner: String,
@@ -333,4 +333,6 @@ pub fn state_methods(abi: TargetAbi, source: SourceSpan) -> [Function; 2] {
 
 mod skyrim;
 mod validation;
-pub use validation::{Capacity, ValidatedScript, ValidationError, ValidationErrorKind, validate};
+pub use validation::{
+    Capacity, ValidatedMember, ValidatedScript, ValidationError, ValidationErrorKind, validate,
+};

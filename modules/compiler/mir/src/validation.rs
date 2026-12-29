@@ -280,7 +280,13 @@ pub fn validate(script: &Script) -> Result<(), Vec<ValidationError>> {
         .iter()
         .flat_map(|property| property.getter.iter().chain(&property.setter));
     for function in script.functions.iter().chain(accessors) {
-        function::validate(script, &layout, function, &mut errors);
+        function::validate(
+            script,
+            &layout,
+            function,
+            function::Parameters::Generated,
+            &mut errors,
+        );
     }
     tracing::debug!(phase = "mir.validate", script = %script.name,
         target = script.target.id(), functions = script.functions.len(),
@@ -290,6 +296,70 @@ pub fn validate(script: &Script) -> Result<(), Vec<ValidationError>> {
     } else {
         Err(errors)
     }
+}
+
+/// An isolated function checked against existing storage. No compilation of the
+/// containing object is implied, and this cannot be passed to full-script emission.
+#[derive(Debug)]
+pub struct ValidatedMember {
+    owner: Script,
+    function: Function,
+}
+
+impl ValidatedMember {
+    /// Existing fields precede inherited slots. Name lookup in the VM must reach
+    /// the same field that source binding selected. Calls and accessors were
+    /// resolved against the original signatures before lowering.
+    ///
+    /// # Errors
+    /// Rejects invalid frame layouts, hidden storage, invalid operations and edges.
+    pub fn new(owner: Script, function: Function) -> Result<Self, Vec<ValidationError>> {
+        let mut layout = Layout::default();
+        let mut errors = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (index, slot) in owner.external_slots.iter().enumerate() {
+            unique(
+                &mut seen,
+                &format!("{}/{}", slot.owner, slot.name),
+                owner.source,
+                &mut errors,
+            );
+            layout
+                .fields
+                .entry(slot.name.to_ascii_lowercase())
+                .or_insert(SlotId::Inherited(index));
+        }
+        if function.is_global && !function.state.is_empty() {
+            error(
+                &mut errors,
+                function.source,
+                ValidationErrorKind::GlobalInState(function.state.clone()),
+            );
+        }
+        if function.is_native {
+            error(
+                &mut errors,
+                function.source,
+                ValidationErrorKind::NativeBody,
+            );
+        }
+        function::validate(
+            &owner,
+            &layout,
+            &function,
+            function::Parameters::Existing,
+            &mut errors,
+        );
+        if errors.is_empty() {
+            Ok(Self { owner, function })
+        } else {
+            Err(errors)
+        }
+    }
+
+    pub const fn owner(&self) -> &Script { &self.owner }
+
+    pub const fn function(&self) -> &Function { &self.function }
 }
 
 #[cfg(test)]

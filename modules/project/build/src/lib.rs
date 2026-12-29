@@ -4,6 +4,7 @@ pub mod check;
 pub mod execute;
 pub mod fingerprint;
 pub mod output;
+pub mod patch;
 pub mod plan;
 
 use std::{

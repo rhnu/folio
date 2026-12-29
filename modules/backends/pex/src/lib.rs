@@ -8,11 +8,12 @@ use std::{
 use folio_diagnostics::{Diagnostic, Severity};
 use folio_format_pex::{
     PexDebugFunctionInfo, PexDebugFunctionType, PexDebugInfo, PexFile, PexFunction, PexHeader,
-    PexInstruction, PexLocal, PexObject, PexOpcode, PexParameter, PexProperty, PexState,
-    PexStringId, PexTarget, PexUserFlag, PexValue, PexVariable,
+    PexInstruction, PexLocal, PexMemberId, PexObject, PexOpcode, PexParameter, PexProperty,
+    PexState, PexStringId, PexTarget, PexUserFlag, PexValue, PexVariable,
 };
 use folio_mir::{
-    BinaryOp, Function, FunctionOrigin, Op, Script, SlotId, UnaryOp, ValidatedScript, Value,
+    BinaryOp, Function, FunctionOrigin, Op, Script, SlotId, UnaryOp, ValidatedMember,
+    ValidatedScript, Value,
 };
 use folio_profiles::TargetAbi;
 use folio_source::{FileId, LineIndex, SourceSpan};
@@ -62,6 +63,34 @@ pub fn emit_validated(
     encode(script, options)
 }
 
+/// Encode one verified body directly against the original string table. The
+/// caller checks the target signature and owns source-map reconciliation.
+///
+/// # Errors
+/// Returns an error for missing targets, encoding limits or index exhaustion.
+pub fn emit_member(
+    original: &PexFile,
+    target: PexMemberId,
+    member: &ValidatedMember,
+) -> Result<PexFile, Diagnostic> {
+    let function = member.function();
+    let options = EmissionOptions::default();
+    let mut emitter = Emitter::with_file(member.owner(), &options, original.clone());
+    let locals = emitter.locals(function)?;
+    let instructions = emitter.instructions(function, None)?;
+    let body = emitter.file.function_mut(target).ok_or_else(|| {
+        error(
+            function.source,
+            "pex.member",
+            "replacement target is missing",
+        )
+    })?;
+    body.locals = locals;
+    body.instructions = instructions;
+    emitter.file.clear_member_encoding(target);
+    Ok(emitter.file)
+}
+
 fn encode(script: &Script, options: &EmissionOptions) -> Result<Vec<u8>, Vec<Diagnostic>> {
     let span = tracing::debug_span!("emit_pex", script = %script.name, target = script.target.id());
     let _entered = span.enter();
@@ -104,6 +133,10 @@ impl<'a> Emitter<'a> {
             &options.user_name,
             &options.computer_name,
         ));
+        Self::with_file(script, options, file)
+    }
+
+    fn with_file(script: &'a Script, options: &'a EmissionOptions, file: PexFile) -> Self {
         Self {
             script,
             options,
@@ -312,6 +345,17 @@ impl<'a> Emitter<'a> {
         Ok(properties)
     }
 
+    fn locals(&mut self, function: &Function) -> Result<Vec<PexLocal>, Diagnostic> {
+        let mut locals = Vec::with_capacity(function.locals.len());
+        for local in &function.locals {
+            locals.push(PexLocal {
+                name: self.intern(&local.name, function.source)?,
+                type_name: self.intern(&local.ty.spelling(), function.source)?,
+            });
+        }
+        Ok(locals)
+    }
+
     fn function(
         &mut self,
         function: &Function,
@@ -331,13 +375,7 @@ impl<'a> Emitter<'a> {
                 type_name: self.intern(&parameter.ty.spelling(), source)?,
             });
         }
-        let mut locals = Vec::with_capacity(function.locals.len());
-        for local in &function.locals {
-            locals.push(PexLocal {
-                name: self.intern(&local.name, source)?,
-                type_name: self.intern(&local.ty.spelling(), source)?,
-            });
-        }
+        let locals = self.locals(function)?;
         let debug = self.options.debug_info && function.origin == FunctionOrigin::Source;
         let mut lines = debug.then(Vec::new);
         let instructions = self.instructions(function, lines.as_mut())?;

@@ -264,12 +264,17 @@ fn source_declaration_node(
         .last()
 }
 
-#[tracing::instrument(skip(view, cancelled), fields(generation = view.generation(), phase = "analysis.semantic"))]
-pub(super) fn analyze_with_cancel(
+/// Body binding and isolated replacement compilation share the selected declarations.
+struct Signatures {
+    analysis: WorkingAnalysis,
+    world: World,
+    file_scripts: BTreeMap<FileId, String>,
+}
+
+fn collect_signatures(
     view: &AnalysisView,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Analysis, AnalysisCancelled> {
-    let started = std::time::Instant::now();
+) -> Result<Signatures, AnalysisCancelled> {
     if cancelled() {
         return Err(AnalysisCancelled);
     }
@@ -290,6 +295,24 @@ pub(super) fn analyze_with_cancel(
     )?;
     collect_external_scripts(view, cancelled, &mut analysis, &mut world)?;
     collect_source_members(view, cancelled, &mut analysis, &mut world, &file_scripts)?;
+    Ok(Signatures {
+        analysis,
+        world,
+        file_scripts,
+    })
+}
+
+#[tracing::instrument(skip(view, cancelled), fields(generation = view.generation(), phase = "analysis.semantic"))]
+pub(super) fn analyze_with_cancel(
+    view: &AnalysisView,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Analysis, AnalysisCancelled> {
+    let started = std::time::Instant::now();
+    let Signatures {
+        mut analysis,
+        mut world,
+        file_scripts,
+    } = collect_signatures(view, cancelled)?;
     let mut reusable =
         reuse::reusable_files(view, &analysis, &mut world, &file_scripts, cancelled)?;
     let pending = reuse::pending_files(&file_scripts, &reusable, &mut analysis, cancelled)?;
@@ -357,6 +380,7 @@ pub(super) fn analyze_with_cancel(
 
 mod contracts;
 mod exports;
+mod member;
 mod pipeline;
 mod reuse;
 use exports::{export_inherited_members, export_referenced_members};

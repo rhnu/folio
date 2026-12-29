@@ -216,7 +216,11 @@ pub(super) fn export_referenced_members(
 }
 
 /// Project external declaration facts without reopening API source data.
-fn external_member_fact(member: &MemberInfo, symbol: Symbol, at: SourceSpan) -> MemberFact {
+pub(super) fn external_member_fact(
+    member: &MemberInfo,
+    symbol: Symbol,
+    at: SourceSpan,
+) -> MemberFact {
     MemberFact {
         symbol,
         kind: match member.kind {

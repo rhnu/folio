@@ -21,6 +21,18 @@ pub(super) struct Layout<'a> {
 }
 
 impl<'a> Layout<'a> {
+    /// Existing Auto storage can have a compiler-specific physical name.
+    pub(super) fn bind_existing_auto(&mut self, script: &str, name: &str, field: usize) {
+        self.storage.insert(
+            Symbol::Member {
+                script: script.to_owned(),
+                name: name.to_owned(),
+                namespace: MemberNamespace::Property,
+            },
+            SlotId::Inherited(field),
+        );
+    }
+
     pub(super) fn new(
         source: &'a folio_hir::Script,
         script: &folio_mir::Script,
