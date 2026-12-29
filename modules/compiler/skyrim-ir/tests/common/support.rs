@@ -1,4 +1,4 @@
-//! Minimal source-mapped MIR builders shared by validation tests.
+//! Minimal source-mapped Skyrim IR builders shared by validation tests.
 use folio_profiles::TargetProfile;
 use folio_source::{FileId, SourceSpan, TextRange};
 

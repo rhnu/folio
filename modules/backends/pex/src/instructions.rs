@@ -1,5 +1,5 @@
-//! Opcode and control-flow encoding for validated MIR functions.
-use folio_mir::{BlockId, Instruction, Terminator};
+//! Opcode and control-flow encoding for validated Skyrim IR functions.
+use folio_skyrim_ir::{BlockId, Instruction, Terminator};
 
 use super::{
     Diagnostic, Emitter, Function, Op, PexInstruction, PexOpcode, PexValue, SlotId, SourceSpan,
@@ -127,12 +127,12 @@ impl Emitter<'_> {
                     let instruction =
                         Self::instruction(PexOpcode::Return, vec![value], Vec::new(), source)?;
                     code.push(self, instruction, source)?;
-                },
+                }
                 Terminator::Goto(target) => {
                     if Some(*target) != next {
                         code.jump(self, *target, None, source)?;
                     }
-                },
+                }
                 Terminator::Branch {
                     condition,
                     when_true,
@@ -147,7 +147,7 @@ impl Emitter<'_> {
                             code.jump(self, *when_false, None, source)?;
                         }
                     }
-                },
+                }
             }
         }
         code.finish()
@@ -182,7 +182,7 @@ impl Emitter<'_> {
                     UnaryOp::NegFloat => PexOpcode::FNeg,
                 };
                 (opcode, vec![slot(self, dest)?, value(self, input)?])
-            },
+            }
             Op::Binary {
                 operator,
                 dest,
@@ -272,14 +272,14 @@ impl Emitter<'_> {
                         slot(self, dest)?,
                     ],
                 )
-            },
+            }
             Op::CallParent { name, dest, args } => {
                 extra = args;
                 (
                     PexOpcode::CallParent,
                     vec![identifier(self, name)?, slot(self, dest)?],
                 )
-            },
+            }
             Op::CallStatic {
                 script,
                 name,
@@ -295,7 +295,7 @@ impl Emitter<'_> {
                         slot(self, dest)?,
                     ],
                 )
-            },
+            }
             Op::PropertyGet {
                 name,
                 receiver,

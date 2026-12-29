@@ -1,4 +1,4 @@
-//! Compiler-provided methods of the Skyrim object ABI, assembled as ordinary MIR.
+//! Compiler-provided methods of the Skyrim object ABI, assembled as ordinary Skyrim IR.
 use crate::{
     BasicBlock, Function, FunctionOrigin, Instruction, Local, Op, SlotId, SourceSpan, Terminator,
     Type, Value,

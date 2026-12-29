@@ -1,15 +1,14 @@
-//! Shared function lowering state, lifecycle, and MIR allocation.
-use folio_hir::{BinaryOperator, BinaryOperatorToken, ExprId, MemberNamespace};
-use folio_mir::{FunctionOrigin, Terminator};
+//! Shared function lowering state, lifecycle, and Skyrim IR allocation.
+use folio_hir::{BinaryOperator, BinaryOperatorToken, MemberNamespace};
+use folio_mir::{Body, LocalId, Operand, Storage};
+use folio_skyrim_ir::{BasicBlock, BlockId, FunctionOrigin, Instruction, Terminator};
 
 use super::{
-    BTreeSet, BinaryOp, Decision, Diagnostic, ExpressionFact, ExpressionKind, Feature, FlagScope,
-    Function, HashMap, Local, LoweringError, MemberFact, MemberKind, MirType, Op, SlotId,
-    SourceSpan, Statement, Symbol, TargetProfile, Type, UnaryOp, UserFlag, Value, constant,
-    flag_bits, member_name, reject, target_type,
+    BTreeSet, BinaryOp, Decision, Diagnostic, Feature, FlagScope, Function, HashMap, Local,
+    LoweringError, MemberFact, MemberKind, MirType, Op, SlotId, SourceSpan, Symbol, TargetProfile,
+    Type, UserFlag, Value, constant, flag_bits, member_name, reject, target_type,
 };
-mod flow;
-use flow::Flow;
+mod operation;
 
 /// Select the physical slots once in script scope. Owner identity remains intact
 /// even when a child and two ancestors declare equally named private fields.
@@ -35,7 +34,7 @@ impl<'a> Layout<'a> {
 
     pub(super) fn new(
         source: &'a folio_hir::Script,
-        script: &folio_mir::Script,
+        script: &folio_skyrim_ir::Script,
         cancelled: &'a dyn Fn() -> bool,
     ) -> Self {
         let mut fields = BTreeSet::new();
@@ -97,32 +96,27 @@ impl<'a> Layout<'a> {
     }
 }
 
-/// Owns one function's MIR, diagnostics, and allocation counters across lowering phases.
+/// Owns one function's Skyrim IR, diagnostics, and allocation counters across lowering phases.
 pub(super) struct FunctionLowerer<'a> {
     layout: &'a Layout<'a>,
     member: &'a MemberFact,
-    body: &'a folio_hir::Body,
+    body: &'a Body,
     target: TargetProfile,
     function: Function,
-    slots: HashMap<Symbol, SlotId>,
+    slots: Vec<Option<SlotId>>,
     shadowing_parameters: HashMap<String, usize>,
     used_names: BTreeSet<String>,
-    flow: Flow,
-    interrupted: bool,
+    instructions: Vec<Instruction>,
     errors: Vec<Diagnostic>,
     decisions: Vec<Decision>,
     user_flags: &'a [UserFlag],
 }
 
-mod call;
-mod expression;
-mod statement;
-
 impl<'a> FunctionLowerer<'a> {
     pub(super) fn new(
         layout: &'a Layout<'a>,
         member: &'a MemberFact,
-        body: &'a folio_hir::Body,
+        body: &'a Body,
         target: TargetProfile,
         user_flags: &'a [UserFlag],
     ) -> Result<Self, Diagnostic> {
@@ -138,7 +132,7 @@ impl<'a> FunctionLowerer<'a> {
                     "expected a callable signature",
                     member.span,
                 ));
-            },
+            }
         };
         let name = member_name(&member.symbol)
             .ok_or_else(|| {
@@ -167,7 +161,7 @@ impl<'a> FunctionLowerer<'a> {
             is_event: event,
             source: member.span,
         };
-        let mut slots = HashMap::new();
+
         // Only a field actually accessed in this body can conflict with a parameter.
         let mut shadowing_parameters = HashMap::new();
         let mut used_names = BTreeSet::new();
@@ -182,13 +176,6 @@ impl<'a> FunctionLowerer<'a> {
                 name: parameter_name.clone(),
                 ty: required_type(&parameter.ty, parameter.span)?,
             });
-            slots.insert(
-                Symbol::Parameter {
-                    owner: Box::new(member.symbol.clone()),
-                    name: parameter_name,
-                },
-                SlotId::Parameter(index),
-            );
         }
         Ok(Self {
             layout,
@@ -196,11 +183,10 @@ impl<'a> FunctionLowerer<'a> {
             body,
             target,
             function,
-            slots,
+            slots: vec![None; body.locals.len()],
             shadowing_parameters,
             used_names,
-            flow: Flow::default(),
-            interrupted: false,
+            instructions: Vec::new(),
             errors: Vec::new(),
             decisions: Vec::new(),
             user_flags,
@@ -224,7 +210,7 @@ impl<'a> FunctionLowerer<'a> {
             match ty {
                 Type::Int => self.select(Feature::IntegerRemainder, operator.span)?,
                 Type::Float => self.select(Feature::FloatRemainder, operator.span)?,
-                _ => {},
+                _ => {}
             }
         }
         binary_op(operator.kind, ty).or_else(|| {
@@ -237,7 +223,9 @@ impl<'a> FunctionLowerer<'a> {
         })
     }
 
-    fn emit(&mut self, op: Op, source: SourceSpan) { self.flow.emit(op, source); }
+    fn emit(&mut self, op: Op, source: SourceSpan) {
+        self.instructions.push(Instruction { op, source });
+    }
 
     fn temp(&mut self, ty: &Type, span: SourceSpan) -> Option<SlotId> {
         let ty = required_type(ty, span)
@@ -252,63 +240,111 @@ impl<'a> FunctionLowerer<'a> {
         Some(SlotId::Local(index))
     }
 
-    fn capture(&mut self, value: Value, ty: &Type, span: SourceSpan) -> Option<Value> {
-        // Re-entrant calls can mutate object state. Frame slots are private to this call.
-        if !matches!(
-            value,
-            Value::Slot(SlotId::Field(_) | SlotId::Inherited(_) | SlotId::State)
-        ) {
-            return Some(value);
-        }
-        let dest = self.temp(ty, span)?;
-        self.emit(Op::Assign(dest, value), span);
-        Some(Value::Slot(dest))
-    }
-
     pub(super) fn lower(&mut self) -> Result<(), LoweringError> {
-        let span = self.member.span;
         self.function.flags = flag_bits(
             &self.member.flags,
             self.user_flags,
             FlagScope::Function,
-            span,
+            self.member.span,
             &mut self.errors,
         );
         if self.function.is_native {
-            if !self.body.entry.is_empty() {
-                self.issue(
-                    "target.native-body",
-                    "native function cannot contain a body",
-                    span,
-                );
-            }
             return Ok(());
         }
-        let entry = self.flow.reserve();
-        self.flow.enter(entry);
-        self.statements(&self.body.entry);
-        if self.interrupted {
-            return Err(LoweringError::Cancelled);
+        let live = self.body.reachable();
+        let mut indices = Vec::with_capacity(live.len());
+        let mut count = 0;
+        for &used in &live {
+            indices.push(BlockId(count));
+            count += usize::from(used);
         }
-        if self.flow.is_open() && self.errors.is_empty() {
-            if self.member.ty == Type::Void {
-                self.flow.terminate(Terminator::Return(Value::None), span);
-            } else {
-                self.issue(
-                    "target.missing-return",
-                    "non-void function may complete without a return value",
-                    span,
-                );
+        for (index, block) in self.body.blocks.iter().enumerate() {
+            if !live[index] {
+                continue;
+            }
+            self.instructions(block)?;
+            if let Some(terminator) = self.terminator(block, &indices) {
+                self.function.blocks.push(BasicBlock {
+                    instructions: std::mem::take(&mut self.instructions),
+                    terminator,
+                    source: block.source,
+                });
             }
         }
-        if self.errors.is_empty() {
-            if let Some(blocks) = std::mem::take(&mut self.flow).finish() {
-                self.function.blocks = blocks;
-            } else {
-                self.issue("lowering.open-block", "unresolved control-flow edge", span);
+
+        // Check discarded source against the same target rules without
+        // publishing unreachable operations, frame slots or feature uses.
+        if count != live.len() {
+            let locals = self.function.locals.len();
+            let decisions = self.decisions.len();
+            self.shadowing_parameters.clear();
+            for (index, block) in self.body.blocks.iter().enumerate() {
+                if live[index] {
+                    continue;
+                }
+                self.instructions(block)?;
+                if !matches!(block.terminator, folio_mir::Terminator::Unreachable) {
+                    self.terminator(block, &indices);
+                }
+                self.instructions.clear();
+            }
+            self.function.locals.truncate(locals);
+            self.decisions.truncate(decisions);
+        }
+        Ok(())
+    }
+
+    fn instructions(&mut self, block: &folio_mir::BasicBlock) -> Result<(), LoweringError> {
+        if (self.layout.cancelled)() {
+            return Err(LoweringError::Cancelled);
+        }
+        for instruction in &block.instructions {
+            if (self.layout.cancelled)() {
+                return Err(LoweringError::Cancelled);
+            }
+            let before = self.errors.len();
+            if self
+                .operation(&instruction.op, instruction.source)
+                .is_none()
+                && self.errors.len() == before
+            {
+                self.issue(
+                    "lowering.invalid-place",
+                    "unable to bind symbolic storage to the target",
+                    instruction.source,
+                );
             }
         }
         Ok(())
+    }
+
+    fn terminator(
+        &mut self,
+        block: &folio_mir::BasicBlock,
+        indices: &[BlockId],
+    ) -> Option<Terminator> {
+        use folio_mir::Terminator as End;
+        Some(match &block.terminator {
+            End::Goto(id) => Terminator::Goto(indices[id.0]),
+            End::Return(value) => Terminator::Return(self.value(value, block.source)?),
+            End::Branch {
+                condition,
+                when_true,
+                when_false,
+            } => Terminator::Branch {
+                condition: self.value(condition, block.source)?,
+                when_true: indices[when_true.0],
+                when_false: indices[when_false.0],
+            },
+            End::Unreachable => {
+                self.issue(
+                    "lowering.open-block",
+                    "unreachable terminator in live code",
+                    block.source,
+                );
+                return None;
+            }
+        })
     }
 
     pub(super) fn finish(self) -> (Option<Function>, Vec<Diagnostic>, Vec<Decision>) {
@@ -316,39 +352,112 @@ impl<'a> FunctionLowerer<'a> {
         (function, self.errors, self.decisions)
     }
 
-    fn declare_local(&mut self, symbol: &Symbol, ty: &Type, span: SourceSpan) -> Option<SlotId> {
-        let Symbol::Local { name, .. } = symbol else {
-            self.issue(
-                "lowering.invalid-local",
-                "expected a local variable declaration",
-                span,
-            );
-            return None;
-        };
-        let index = self.function.locals.len();
-        let slot = SlotId::Local(index);
-        let name = if self.layout.fields.contains(&name.to_ascii_lowercase())
-            || !self.used_names.insert(name.to_ascii_lowercase())
-        {
-            format!("::folio_local{index}")
-        } else {
-            name.clone()
-        };
-        self.function.locals.push(Local {
-            name,
-            ty: required_type(ty, span)
-                .map_err(|error| self.errors.push(error))
-                .ok()?,
-        });
-        if self.slots.insert(symbol.clone(), slot).is_some() {
-            self.issue(
-                "lowering.duplicate-local",
-                "local storage was already assigned",
-                span,
-            );
-            return None;
+    fn local(&mut self, id: LocalId) -> Option<SlotId> {
+        if let Some(slot) = self.slots[id.0] {
+            return Some(slot);
         }
+        let local = &self.body.locals[id.0];
+        let slot = if let Some(name) = &local.name {
+            let index = self.function.locals.len();
+            let key = name.to_ascii_lowercase();
+            let name = if self.layout.fields.contains(&key) || !self.used_names.insert(key) {
+                format!("::folio_local{index}")
+            } else {
+                name.clone()
+            };
+            self.function.locals.push(Local {
+                name,
+                ty: required_type(&local.ty, local.span)
+                    .map_err(|e| self.errors.push(e))
+                    .ok()?,
+            });
+            SlotId::Local(index)
+        } else {
+            self.temp(&local.ty, local.span)?
+        };
+        self.slots[id.0] = Some(slot);
         Some(slot)
+    }
+
+    fn slot(&mut self, storage: &Storage, at: SourceSpan) -> Option<SlotId> {
+        match storage {
+            Storage::Parameter(index) => Some(SlotId::Parameter(*index)),
+            Storage::Local(id) => self.local(*id),
+            Storage::Field(symbol) => {
+                let Some(slot) = self.layout.storage.get(symbol.as_ref()).copied() else {
+                    self.issue(
+                        "lowering.invalid-place",
+                        "missing field or automatic property storage",
+                        at,
+                    );
+                    return None;
+                };
+                // PEX puts parameters and fields in one namespace. Rename a
+                // shadowing parameter only if this function uses the field.
+                if let Symbol::Member {
+                    name,
+                    namespace: MemberNamespace::Variable,
+                    ..
+                } = symbol.as_ref()
+                    && let Some(index) =
+                        self.shadowing_parameters.remove(&name.to_ascii_lowercase())
+                {
+                    let parameter = &mut self.function.parameters[index];
+                    parameter.name = self.target.abi.shadowing_parameter(index, &parameter.name);
+                }
+                Some(slot)
+            }
+        }
+    }
+
+    fn value(&mut self, operand: &Operand, at: SourceSpan) -> Option<Value> {
+        match operand {
+            Operand::Unit => Some(Value::None),
+            Operand::SelfRef => Some(Value::Slot(SlotId::SelfRef)),
+            Operand::Storage(storage) => self.slot(storage, at).map(Value::Slot),
+            Operand::SignedInt(value) => Some(Value::Int(*value)),
+            Operand::Default(ty) => Some(super::default_value(ty)),
+            Operand::Constant { literal, ty } => constant(literal, ty).or_else(|| {
+                self.issue(
+                    "target.invalid-literal",
+                    "literal cannot be represented by target",
+                    at,
+                );
+                None
+            }),
+            Operand::ReadOnly(symbol) => {
+                let Some(member) = self.layout.constants.get(symbol.as_ref()) else {
+                    self.issue("lowering.invalid-place", "missing read-only property", at);
+                    return None;
+                };
+                let Some(value) = member
+                    .initial_literal
+                    .as_ref()
+                    .and_then(|c| constant(c, &member.ty))
+                else {
+                    self.issue(
+                        "target.property-initializer",
+                        "missing read-only property constant",
+                        at,
+                    );
+                    return None;
+                };
+                // None has no receiver type. Retain the declaration's object
+                // or array type through a typed temporary for target validation.
+                if value == Value::None
+                    && matches!(
+                        member.ty,
+                        Type::Array(_) | Type::Script(_) | Type::Nullable(_)
+                    )
+                {
+                    let dest = self.temp(&member.ty, at)?;
+                    self.emit(Op::Assign(dest, Value::None), at);
+                    Some(Value::Slot(dest))
+                } else {
+                    Some(value)
+                }
+            }
+        }
     }
 }
 

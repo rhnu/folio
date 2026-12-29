@@ -1,8 +1,8 @@
 use folio_hir::{
-    BinaryOperator, CallTarget, Dispatch, MemberNamespace, ParameterDefault, Place, StateFact,
-    UnaryOperator,
+    BinaryOperator, CallTarget, Dispatch, ExpressionKind, MemberNamespace, ParameterDefault, Place,
+    StateFact, Statement, UnaryOperator,
 };
-use folio_mir::{SlotId, Terminator, Type as MirType};
+use folio_skyrim_ir::{SlotId, Terminator, Type as MirType, UnaryOp};
 
 use super::*;
 #[path = "../tests/common/hir.rs"]
@@ -98,7 +98,7 @@ fn property(read_only: bool) -> MemberFact {
     }
 }
 
-fn assert_literal_return(function: &folio_mir::Function, value: Value) {
+fn assert_literal_return(function: &folio_skyrim_ir::Function, value: Value) {
     let [block] = function.blocks.as_slice() else {
         panic!("expected a direct return in {}", function.name);
     };
@@ -181,7 +181,7 @@ fn read_only_property_has_a_literal_getter_without_persistent_storage() {
         }],
     );
     let output = lower_script(&source, TargetProfile::skyrim_se(), &[]).unwrap();
-    assert_eq!(output.variables, [] as [folio_mir::Variable; 0]);
+    assert_eq!(output.variables, [] as [folio_skyrim_ir::Variable; 0]);
     assert!(output.properties[0].auto_var.is_none());
     assert_literal_return(
         output.properties[0].getter.as_ref().unwrap(),
@@ -215,7 +215,7 @@ fn read_only_property_rejects_flags_that_require_absent_storage() {
         scopes: vec![FlagScope::Property, FlagScope::Variable],
     }];
     let output = lower_script(&script(vec![member]), TargetProfile::skyrim_se(), &flags).unwrap();
-    assert_eq!(output.variables, [] as [folio_mir::Variable; 0]);
+    assert_eq!(output.variables, [] as [folio_skyrim_ir::Variable; 0]);
     assert_eq!(output.properties[0].flags, 1 << 12);
 }
 
@@ -312,15 +312,10 @@ fn sibling_local_identities_have_independent_slots_and_uninitialized_loop_locals
     });
     let branch = body.literal(Type::Bool, false);
     let repeat = body.literal(Type::Bool, false);
+    let conditional = body.conditional(branch, then_local, Some(else_local));
     let input = body.program(
         vec![
-            Statement::If {
-                span: span(),
-                condition: branch,
-                then_branch: vec![then_local],
-                else_if: vec![],
-                else_branch: vec![else_local],
-            },
+            conditional,
             Statement::While {
                 span: span(),
                 condition: repeat,
@@ -638,3 +633,5 @@ fn named_state_signature_ignores_ancestor_global_functions() {
     validate_function_shapes(&source, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
+
+mod expressions;

@@ -2,7 +2,7 @@
 #[path = "common/support.rs"]
 mod common;
 use common::{function, script, source};
-use folio_mir::{
+use folio_skyrim_ir::{
     BasicBlock, ExternalSlot, Function, FunctionOrigin, Instruction, Local, Op, Property, Script,
     SlotId, Terminator, Type, ValidationErrorKind, Value, state_methods, validate,
 };

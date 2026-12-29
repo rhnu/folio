@@ -1,4 +1,4 @@
-//! Lowering behavior observed through public HIR inputs and MIR outputs.
+//! Lowering behavior observed through public HIR inputs and Skyrim IR outputs.
 #[path = "common/support.rs"]
 mod common;
 #[path = "common/hir.rs"]
@@ -11,8 +11,8 @@ use folio_hir::{
     ParameterFact, Place, Statement, Symbol, Type,
 };
 use folio_lowering::lower_script;
-use folio_mir::{BinaryOp, Local, Op, Script, SlotId, Terminator, Type as MirType, Value};
 use folio_profiles::TargetProfile;
+use folio_skyrim_ir::{BinaryOp, Local, Op, Script, SlotId, Terminator, Type as MirType, Value};
 use hir::*;
 use mir::{operations, source_function};
 
@@ -113,16 +113,8 @@ fn omits_unreachable_return_after_both_branches_return() {
         span: at(),
         value: Some(second),
     });
-    let source = body.program(
-        vec![Statement::If {
-            span: at(),
-            condition,
-            then_branch: vec![then_return],
-            else_if: vec![],
-            else_branch: vec![else_return],
-        }],
-        Type::Int,
-    );
+    let conditional = body.conditional(condition, then_return, Some(else_return));
+    let source = body.program(vec![conditional], Type::Int);
     let lowered = lower(&source);
     assert_eq!(
         source_function(&lowered, "Use")
@@ -236,15 +228,10 @@ fn truthy_condition_casts_before_branching() {
         span: at(),
         value: Some(yes),
     });
+    let conditional = body.conditional(condition, then_return, None);
     let source = body.program(
         vec![
-            Statement::If {
-                span: at(),
-                condition,
-                then_branch: vec![then_return],
-                else_if: vec![],
-                else_branch: vec![],
-            },
+            conditional,
             Statement::Return {
                 span: at(),
                 value: Some(no),

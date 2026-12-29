@@ -1,5 +1,5 @@
 //! Script declaration, storage, and body assembly for target legalization.
-use folio_mir::{BasicBlock, FunctionOrigin, Terminator};
+use folio_skyrim_ir::{BasicBlock, FunctionOrigin, Terminator};
 
 use super::{
     Diagnostic, Feature, FlagScope, Function, FunctionLowerer, LoweringError, MemberKind, MirType,
@@ -69,7 +69,7 @@ pub(super) fn lower_members(
                     ),
                     source: member.span,
                 });
-            },
+            }
             MemberKind::Property { auto, read_only } => lower_property(
                 member,
                 member_name,
@@ -79,7 +79,7 @@ pub(super) fn lower_members(
                 script,
                 errors,
             ),
-            MemberKind::Function { .. } => {},
+            MemberKind::Function { .. } => {}
             MemberKind::UnknownCallable { .. } => errors.push(reject(
                 "lowering.unknown-callable",
                 "source callable must be identified as an event or function",
@@ -90,31 +90,16 @@ pub(super) fn lower_members(
     Ok(())
 }
 
-/// Attach analyzed bodies to their already-created MIR declarations.
+/// Attach analyzed bodies to their already-created Skyrim IR declarations.
 pub(super) fn lower_bodies(
     source: &folio_hir::Script,
+    program: &folio_mir::Program,
     target: TargetProfile,
     user_flags: &[UserFlag],
     script: &mut Script,
     errors: &mut Vec<Diagnostic>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), LoweringError> {
-    let mut bodies = vec![None; source.members.len()];
-    for body in &source.bodies {
-        let index = body.member.0;
-        if !source
-            .members
-            .get(index)
-            .is_some_and(|member| matches!(member.kind, MemberKind::Function { .. }))
-            || bodies[index].replace(body).is_some()
-        {
-            errors.push(reject(
-                "lowering.missing-member",
-                "body requires a unique callable declaration",
-                script.source,
-            ));
-        }
-    }
     let layout = super::function::Layout::new(source, script, cancelled);
     let mut properties = script
         .properties
@@ -128,32 +113,18 @@ pub(super) fn lower_bodies(
         let MemberKind::Function { native, .. } = member.kind else {
             continue;
         };
-        let empty;
-        let body = match bodies[index] {
+        let empty = folio_mir::Body::default();
+        let body = match program.bodies.get(&folio_hir::MemberId(index)) {
             Some(body) => body,
-            None if native => {
-                empty = folio_hir::Body {
-                    member: folio_hir::MemberId(index),
-                    nodes: folio_hir::BodyNodes::default(),
-                    entry: Vec::new(),
-                };
-                &empty
-            },
-            None => {
-                errors.push(reject(
-                    "lowering.missing-body",
-                    "non-native callable requires an analyzed body",
-                    member.span,
-                ));
-                continue;
-            },
+            None if native => &empty,
+            None => continue, // A module helper was fully expanded.
         };
         let mut function = match FunctionLowerer::new(&layout, member, body, target, user_flags) {
             Ok(function) => function,
             Err(error) => {
                 errors.push(error);
                 continue;
-            },
+            }
         };
         function.lower()?;
         let (function, mut function_errors, decisions) = function.finish();

@@ -28,7 +28,7 @@ impl std::fmt::Display for Capacity {
             Self::GlobalFunctions => f.write_str("global functions"),
             Self::EmptyStateMembers => {
                 f.write_str("empty-state instance functions including GetState and GotoState")
-            },
+            }
             Self::NamedStateMembers(name) => write!(f, "instance functions in state {name}"),
             Self::FrameSlots => f.write_str("parameters and locals including temporaries"),
             Self::CallArguments => f.write_str("call arguments after filling defaults"),
@@ -88,35 +88,43 @@ pub enum ValidationErrorKind {
 impl std::fmt::Display for ValidationErrorKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidName(name) => write!(f, "invalid MIR name {name:?}"),
-            Self::DuplicateName(name) => write!(f, "duplicate MIR name {name}"),
-            Self::UnknownSlot(slot) => write!(f, "unknown MIR storage slot {slot:?}"),
+            Self::InvalidName(name) => write!(f, "invalid Skyrim IR name {name:?}"),
+            Self::DuplicateName(name) => write!(f, "duplicate Skyrim IR name {name}"),
+            Self::UnknownSlot(slot) => write!(f, "unknown Skyrim IR storage slot {slot:?}"),
             Self::ShadowedSlot { slot, name } => {
                 write!(
                     f,
                     "PEX name {name} addresses different storage than {slot:?}"
                 )
-            },
-            Self::InvalidDestination => write!(f, "MIR destination is not writable storage"),
-            Self::InstanceInGlobal => write!(f, "global MIR function accesses instance storage"),
+            }
+            Self::InvalidDestination => write!(f, "Skyrim IR destination is not writable storage"),
+            Self::InstanceInGlobal => {
+                write!(f, "global Skyrim IR function accesses instance storage")
+            }
             Self::MissingParent => write!(f, "inherited storage or parent call requires a parent"),
             Self::InvalidStateAccess => write!(f, "only compiler state methods may access ::State"),
             Self::InvalidStateMethod(name) => {
                 write!(f, "missing or invalid compiler state method {name}")
-            },
-            Self::MissingBlock(block) => write!(f, "MIR block {} is missing", block.0),
-            Self::NativeBody => write!(f, "native MIR function contains executable operations"),
-            Self::InvalidEvent => write!(f, "MIR event must be an instance method returning None"),
+            }
+            Self::MissingBlock(block) => write!(f, "Skyrim IR block {} is missing", block.0),
+            Self::NativeBody => write!(
+                f,
+                "native Skyrim IR function contains executable operations"
+            ),
+            Self::InvalidEvent => write!(
+                f,
+                "Skyrim IR event must be an instance method returning None"
+            ),
             Self::InvalidFlags => write!(f, "invalid flag table, scope or unallocated flag bit"),
             Self::InvalidProperty => write!(
                 f,
-                "invalid MIR property access, signature or backing storage"
+                "invalid Skyrim IR property access, signature or backing storage"
             ),
-            Self::InvalidState(state) => write!(f, "undefined MIR state {state}"),
+            Self::InvalidState(state) => write!(f, "undefined Skyrim IR state {state}"),
             Self::GlobalInState(state) => write!(f, "global function in named state {state}"),
             Self::InvalidType { role, actual } => {
                 write!(f, "invalid {role} type {}", actual.spelling())
-            },
+            }
             Self::TypeMismatch {
                 role,
                 expected,
@@ -128,10 +136,10 @@ impl std::fmt::Display for ValidationErrorKind {
                     expected.spelling(),
                     actual.spelling()
                 )
-            },
+            }
             Self::InvalidArrayLength { limit } => {
                 write!(f, "array length must be an integer literal in 1..={limit}")
-            },
+            }
             Self::InvalidCall(name) => write!(f, "invalid dispatch or argument count for {name}"),
             Self::Capacity {
                 resource,
@@ -139,9 +147,11 @@ impl std::fmt::Display for ValidationErrorKind {
                 limit,
             } => {
                 write!(f, "{actual} {resource} exceed the target limit of {limit}")
-            },
-            Self::NonConstantInitializer => write!(f, "MIR field initializer is not constant"),
-            Self::NonFiniteFloat => write!(f, "a MIR float literal must be finite"),
+            }
+            Self::NonConstantInitializer => {
+                write!(f, "Skyrim IR field initializer is not constant")
+            }
+            Self::NonFiniteFloat => write!(f, "a Skyrim IR float literal must be finite"),
         }
     }
 }
@@ -170,7 +180,7 @@ fn check_capacity(
     }
 }
 
-/// MIR names follow Papyrus's case-insensitive identity, independent of spelling.
+/// Skyrim IR names follow Papyrus's case-insensitive identity, independent of spelling.
 fn unique(
     names: &mut BTreeSet<String>,
     name: &str,
@@ -186,7 +196,7 @@ fn unique(
     }
 }
 
-/// References to installed SDK types carry no ancestry graph in MIR. HIR has
+/// References to installed SDK types carry no ancestry graph in Skyrim IR. HIR has
 /// already proved nominal conversions. Arrays are invariant even for objects.
 fn assignable(actual: &Type, expected: &Type) -> bool {
     actual.same_type(expected)
@@ -231,7 +241,7 @@ fn literal_type(
                 error(errors, source, ValidationErrorKind::NonFiniteFloat);
             }
             &Type::Float
-        },
+        }
         Value::String(_) => &Type::String,
         Value::Slot(_) => return None,
     })
@@ -247,7 +257,7 @@ struct Layout<'a> {
     properties: BTreeMap<String, &'a Property>,
 }
 
-/// An owned script that passed the complete MIR verifier. Only shared access
+/// An owned script that passed the complete Skyrim IR verifier. Only shared access
 /// is exposed so that the same proof remains valid through target emission.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValidatedScript(Script);
@@ -264,7 +274,9 @@ impl TryFrom<Script> for ValidatedScript {
 impl std::ops::Deref for ValidatedScript {
     type Target = Script;
 
-    fn deref(&self) -> &Self::Target { &self.0 }
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 /// Validate all functions, including property accessors and unreachable blocks.
@@ -290,7 +302,7 @@ pub fn validate(script: &Script) -> Result<(), Vec<ValidationError>> {
     }
     tracing::debug!(phase = "mir.validate", script = %script.name,
         target = script.target.id(), functions = script.functions.len(),
-        errors = errors.len(), "validated MIR storage and control flow");
+        errors = errors.len(), "validated Skyrim IR storage and control flow");
     if errors.is_empty() {
         Ok(())
     } else {
@@ -357,9 +369,13 @@ impl ValidatedMember {
         }
     }
 
-    pub const fn owner(&self) -> &Script { &self.owner }
+    pub const fn owner(&self) -> &Script {
+        &self.owner
+    }
 
-    pub const fn function(&self) -> &Function { &self.function }
+    pub const fn function(&self) -> &Function {
+        &self.function
+    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,6 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+folio-hir = { path = "../hir" }
+folio-diagnostics = { path = "../../foundation/diagnostics" }
 folio-source = { path = "../../foundation/source" }
-folio-profiles = { path = "../../foundation/profiles" }
-tracing.workspace = true

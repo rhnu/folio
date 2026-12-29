@@ -1,4 +1,4 @@
-//! Skyrim PEX emission from validated, target-legal MIR.
+//! Skyrim PEX emission from validated, target-legal Skyrim IR.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -11,11 +11,11 @@ use folio_format_pex::{
     PexInstruction, PexLocal, PexMemberId, PexObject, PexOpcode, PexParameter, PexProperty,
     PexState, PexStringId, PexTarget, PexUserFlag, PexValue, PexVariable,
 };
-use folio_mir::{
+use folio_profiles::TargetAbi;
+use folio_skyrim_ir::{
     BinaryOp, Function, FunctionOrigin, Op, Script, SlotId, UnaryOp, ValidatedMember,
     ValidatedScript, Value,
 };
-use folio_profiles::TargetAbi;
 use folio_source::{FileId, LineIndex, SourceSpan};
 
 mod instructions;
@@ -38,12 +38,12 @@ pub const fn format_for(abi: TargetAbi) -> PexTarget {
     }
 }
 
-/// Validate and encode a standalone, potentially edited MIR script.
+/// Validate and encode a standalone, potentially edited Skyrim IR script.
 ///
 /// # Errors
-/// Returns diagnostics for invalid MIR or PEX layout limits.
+/// Returns diagnostics for invalid Skyrim IR or PEX layout limits.
 pub fn emit(script: &Script, options: &EmissionOptions) -> Result<Vec<u8>, Vec<Diagnostic>> {
-    if let Err(errors) = folio_mir::validate(script) {
+    if let Err(errors) = folio_skyrim_ir::validate(script) {
         return Err(errors
             .into_iter()
             .map(|entry| error(entry.source, "pex.mir", entry.kind.to_string()))
@@ -52,7 +52,7 @@ pub fn emit(script: &Script, options: &EmissionOptions) -> Result<Vec<u8>, Vec<D
     encode(script, options)
 }
 
-/// Encode the immutable result of lowering without repeating MIR validation.
+/// Encode the immutable result of lowering without repeating Skyrim IR validation.
 ///
 /// # Errors
 /// Returns diagnostics for PEX layout, encoding or debug mapping failures.
@@ -162,7 +162,7 @@ impl<'a> Emitter<'a> {
             error(
                 source,
                 "pex.slot",
-                format!("unknown MIR storage slot {id:?}"),
+                format!("unknown Skyrim IR storage slot {id:?}"),
             )
         })?;
         Ok(PexValue::Identifier(self.intern(name, source)?))
@@ -189,7 +189,7 @@ impl<'a> Emitter<'a> {
                     )
                 })?;
                 self.slot(function, *id, source)?
-            },
+            }
         })
     }
 
@@ -309,14 +309,14 @@ impl<'a> Emitter<'a> {
                         )
                     })?;
                     Some(variable.name)
-                },
+                }
                 Some(_) => {
                     return Err(error(
                         prop.source,
                         "pex.property",
                         "an auto property must use its own field",
                     ));
-                },
+                }
                 None => None,
             };
             let is_auto = auto_var.is_some();
@@ -376,7 +376,20 @@ impl<'a> Emitter<'a> {
             });
         }
         let locals = self.locals(function)?;
-        let debug = self.options.debug_info && function.origin == FunctionOrigin::Source;
+        // A PEX debug record names a single source file. Emitting line
+        // numbers from another implementation file would silently point
+        // debuggers at unrelated text in the primary declaration.
+        let primary = self.script.source.file;
+        let debug = self.options.debug_info
+            && function.origin == FunctionOrigin::Source
+            && function.source.file == primary
+            && function.blocks.iter().all(|block| {
+                block.source.file == primary
+                    && block
+                        .instructions
+                        .iter()
+                        .all(|instruction| instruction.source.file == primary)
+            });
         let mut lines = debug.then(Vec::new);
         let instructions = self.instructions(function, lines.as_mut())?;
         if let Some(instruction_line_map) = lines {

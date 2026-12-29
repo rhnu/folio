@@ -1,4 +1,4 @@
-use folio_mir::BlockId;
+use folio_skyrim_ir::BlockId;
 use folio_source::{FileId, SourceSpan, TextRange};
 
 use super::branch_offset;

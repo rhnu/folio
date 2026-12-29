@@ -1,338 +1,305 @@
-//! Target-legalized, source-mapped operations with typed storage and explicit control flow.
+//! Source-language control flow. All expressions become ordered operations on
+//! symbolic storage. No VM slot names, opcodes or target limits occur here.
+use std::collections::BTreeMap;
 
-use std::{collections::HashMap, sync::Arc};
-
-use folio_profiles::{MemberNamespace, Selection, TargetAbi, TargetProfile};
+use folio_diagnostics::{Diagnostic, Severity};
+use folio_hir::{
+    BinaryOperatorToken, Constant, MemberId, MemberKind, Script, Symbol, Type, UnaryOperator,
+};
 use folio_source::SourceSpan;
 
-/// ABI type selected by target lowering. A semantic error cannot be represented.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Type {
-    None,
-    Bool,
-    Int,
-    Float,
-    String,
-    Object(String),
-    Array(Box<Self>),
+mod build;
+mod expand;
+
+/// A function body is keyed by its definition, not by a file or a spelling.
+/// Native declarations have no graph. Removed helpers have no residual calls.
+#[derive(Debug)]
+pub struct Program {
+    pub bodies: BTreeMap<MemberId, Body>,
 }
 
-impl Type {
-    pub fn same_type(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Object(left), Self::Object(right)) => left.eq_ignore_ascii_case(right),
-            (Self::Array(left), Self::Array(right)) => left.same_type(right),
-            _ => self == other,
+#[derive(Debug)]
+pub enum Error {
+    Cancelled,
+    Rejected(Vec<Diagnostic>),
+}
+
+fn issue(code: &str, message: impl Into<String>, at: SourceSpan) -> Diagnostic {
+    Diagnostic::new(code, Severity::Error, message).at(at)
+}
+
+/// Construct the complete set of executable bodies before deciding which calls
+/// can be expanded. A cancelled or invalid graph is never returned.
+///
+/// # Errors
+/// Returns cancellation or diagnostics for invalid bindings and control flow.
+pub fn build(source: &Script, cancelled: &dyn Fn() -> bool) -> Result<Program, Error> {
+    let mut bodies = BTreeMap::new();
+    let mut errors = Vec::new();
+    for body in &source.bodies {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let Some(member) = source.members.get(body.member.0) else {
+            errors.push(Diagnostic::new(
+                "lowering.missing-member",
+                Severity::Error,
+                "body requires a callable declaration",
+            ));
+            continue;
+        };
+        if !matches!(member.kind, MemberKind::Function { .. }) || bodies.contains_key(&body.member)
+        {
+            errors.push(issue(
+                "lowering.missing-member",
+                "body requires a unique callable declaration",
+                member.span,
+            ));
+            continue;
+        }
+        if matches!(member.kind, MemberKind::Function { native: true, .. }) {
+            if !body.entry.is_empty() {
+                errors.push(issue(
+                    "target.native-body",
+                    "native function cannot contain a body",
+                    member.span,
+                ));
+            }
+            continue;
+        }
+        match build_body(source, body, cancelled) {
+            Ok(graph) => {
+                bodies.insert(body.member, graph);
+            }
+            Err(Error::Rejected(issues)) => errors.extend(issues),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
         }
     }
-
-    pub fn spelling(&self) -> std::borrow::Cow<'_, str> {
-        match self {
-            Self::None => "None".into(),
-            Self::Bool => "Bool".into(),
-            Self::Int => "Int".into(),
-            Self::Float => "Float".into(),
-            Self::String => "String".into(),
-            Self::Object(name) => name.as_str().into(),
-            Self::Array(item) => format!("{}[]", item.spelling()).into(),
+    if !errors.is_empty() {
+        return Err(Error::Rejected(errors));
+    }
+    for (index, member) in source.members.iter().enumerate() {
+        if matches!(member.kind, MemberKind::Function { native: false, .. })
+            && !bodies.contains_key(&MemberId(index))
+        {
+            errors.push(issue(
+                "lowering.missing-body",
+                "non-native callable requires an analyzed body",
+                member.span,
+            ));
         }
     }
+    if !errors.is_empty() {
+        return Err(Error::Rejected(errors));
+    }
+    expand::inline(source, &mut bodies, cancelled)?;
+    Ok(Program { bodies })
 }
 
-/// Storage identity stays independent of the final PEX spelling. Each index
-/// belongs to exactly one of the script's or the current function's tables.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SlotId {
-    SelfRef,
-    State,
-    Parameter(usize),
-    Local(usize),
-    Field(usize),
-    Inherited(usize),
+/// Compile one isolated body with the same expression and statement rules used
+/// by a whole script. The surrounding declarations need not supply bodies.
+///
+/// # Errors
+/// Returns cancellation or diagnostics for an invalid callable or body.
+pub fn build_body(
+    source: &Script,
+    body: &folio_hir::Body,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Body, Error> {
+    let member = source
+        .members
+        .get(body.member.0)
+        .filter(|member| matches!(member.kind, MemberKind::Function { native: false, .. }))
+        .ok_or_else(|| {
+            Error::Rejected(vec![Diagnostic::new(
+                "lowering.missing-member",
+                Severity::Error,
+                "expected a non-native callable",
+            )])
+        })?;
+    build::lower(
+        member,
+        body,
+        source.language == folio_hir::SourceLanguage::Folio,
+        cancelled,
+    )
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Value {
-    None,
-    Bool(bool),
-    Int(i32),
-    Float(f32),
-    String(std::sync::Arc<str>),
-    Slot(SlotId),
+/// A graph starts at block zero. Disconnected blocks retain unreachable source
+/// for diagnostics. They do not occupy storage or emit code in the target.
+#[derive(Clone, Debug, Default)]
+pub struct Body {
+    pub blocks: Vec<BasicBlock>,
+    pub locals: Vec<Local>,
+    pub expansions: Vec<Expansion>,
 }
 
-/// Operations have already passed target capability selection.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Op {
-    Assign(SlotId, Value),
-    Cast(SlotId, Value),
-    Unary {
-        operator: UnaryOp,
-        dest: SlotId,
-        value: Value,
-    },
-    Binary {
-        operator: BinaryOp,
-        dest: SlotId,
-        left: Value,
-        right: Value,
-    },
-    CallMethod {
-        name: String,
-        receiver: Value,
-        dest: SlotId,
-        args: Vec<Value>,
-    },
-    CallParent {
-        name: String,
-        dest: SlotId,
-        args: Vec<Value>,
-    },
-    CallStatic {
-        script: String,
-        name: String,
-        dest: SlotId,
-        args: Vec<Value>,
-    },
-    PropertyGet {
-        name: String,
-        receiver: Value,
-        dest: SlotId,
-    },
-    PropertySet {
-        name: String,
-        receiver: Value,
-        value: Value,
-    },
-    ArrayCreate {
-        dest: SlotId,
-        length: Value,
-    },
-    ArrayLength {
-        dest: SlotId,
-        array: Value,
-    },
-    ArrayGet {
-        dest: SlotId,
-        array: Value,
-        index: Value,
-    },
-    ArraySet {
-        array: Value,
-        index: Value,
-        value: Value,
-    },
-    ArrayFind {
-        reverse: bool,
-        dest: SlotId,
-        array: Value,
-        value: Value,
-        start: Value,
-    },
+impl Body {
+    pub fn reachable(&self) -> Vec<bool> {
+        let mut reachable = vec![false; self.blocks.len()];
+        if self.blocks.is_empty() {
+            return reachable;
+        }
+        let mut pending = vec![BlockId(0)];
+        while let Some(block) = pending.pop() {
+            if std::mem::replace(&mut reachable[block.0], true) {
+                continue;
+            }
+            match self.blocks[block.0].terminator {
+                Terminator::Goto(next) => pending.push(next),
+                Terminator::Branch {
+                    when_true,
+                    when_false,
+                    ..
+                } => pending.extend([when_true, when_false]),
+                Terminator::Return(_) | Terminator::Unreachable => {}
+            }
+        }
+        reachable
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnaryOp {
-    NegInt,
-    NegFloat,
-    Not,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BinaryOp {
-    AddInt,
-    AddFloat,
-    AddString,
-    SubInt,
-    SubFloat,
-    MulInt,
-    MulFloat,
-    DivInt,
-    DivFloat,
-    ModInt,
-    Eq,
-    Lt,
-    Lte,
-    Gt,
-    Gte,
-}
-
-/// Every emitted operation retains the source use that required it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Instruction {
-    pub op: Op,
-    pub source: SourceSpan,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Variable {
-    pub name: String,
-    pub ty: Type,
-    pub initial: Value,
-    pub flags: u32,
-    pub source: SourceSpan,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Property {
-    pub name: String,
-    pub ty: Type,
-    pub auto_var: Option<SlotId>,
-    pub read_only: bool,
-    pub getter: Option<Function>,
-    pub setter: Option<Function>,
-    pub flags: u32,
-    pub source: SourceSpan,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Local {
-    pub name: String,
-    pub ty: Type,
-}
-
-/// Storage owned by an existing script and never emitted by this compilation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExternalSlot {
-    pub owner: String,
-    pub name: String,
-    pub ty: Type,
-}
-
-/// Index into a function's block table. The entry block is always zero.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockId(pub usize);
 
-/// All control transfers are explicit, including void returns and loop back edges.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Terminator {
-    Return(Value),
-    Goto(BlockId),
-    Branch {
-        condition: Value,
-        when_true: BlockId,
-        when_false: BlockId,
-    },
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalId(pub usize);
+
+/// Nested inline calls retain both the source of an operation and the path of
+/// call sites through which it entered the current body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExpansionId(pub usize);
+
+#[derive(Clone, Debug)]
+pub struct Expansion {
+    pub member: MemberId,
+    pub call_site: SourceSpan,
+    pub parent: Option<ExpansionId>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
+pub struct Local {
+    pub name: Option<String>,
+    pub ty: Type,
+    pub span: SourceSpan,
+    /// A declaration without an initializer relies on a fresh invocation's
+    /// default value. Inlining inside a loop must restore it once per call.
+    pub needs_default: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct BasicBlock {
     pub instructions: Vec<Instruction>,
     pub terminator: Terminator,
-    /// Span of the terminating statement or condition, including generated transfers.
     pub source: SourceSpan,
+    pub expansion: Option<ExpansionId>,
 }
 
-/// Synthetic runtime methods retain a script origin but have no user debug lines.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FunctionOrigin {
-    Source,
-    Generated { documentation: &'static str },
+#[derive(Clone, Debug)]
+pub enum Terminator {
+    Return(Operand),
+    Goto(BlockId),
+    Branch {
+        condition: Operand,
+        when_true: BlockId,
+        when_false: BlockId,
+    },
+    Unreachable,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Function {
-    pub name: String,
-    pub state: String,
-    pub return_type: Type,
-    pub parameters: Vec<Local>,
-    pub locals: Vec<Local>,
-    pub blocks: Vec<BasicBlock>,
-    pub origin: FunctionOrigin,
-    pub flags: u32,
-    pub is_global: bool,
-    pub is_native: bool,
-    pub is_event: bool,
+#[derive(Clone, Debug)]
+pub struct Instruction {
+    pub op: Op,
     pub source: SourceSpan,
+    pub expansion: Option<ExpansionId>,
 }
 
-/// A single selected source script after target legalization.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Script {
-    pub target: TargetProfile,
-    /// Complete metadata table, including the dialect's built-in flags.
-    pub flag_table: Vec<(String, u8)>,
-    pub name: String,
-    pub documentation: Option<Arc<str>>,
-    /// A synthesized getter shares the property's span but has no callable declaration.
-    pub member_documentation: Arc<HashMap<(SourceSpan, MemberNamespace), String>>,
-    pub parent: String,
-    pub flags: u32,
-    pub auto_state: String,
-    pub variables: Vec<Variable>,
-    /// Parent-owned fields in nearest-ancestor-first order. Only the first visible name can be addressed.
-    pub external_slots: Vec<ExternalSlot>,
-    pub properties: Vec<Property>,
-    pub functions: Vec<Function>,
-    pub state_names: Vec<String>,
-    pub source: SourceSpan,
-    pub decisions: Vec<Decision>,
+/// Field and Auto storage stay symbolic until a concrete object layout is known.
+#[derive(Clone, Debug)]
+pub enum Storage {
+    Local(LocalId),
+    Parameter(usize),
+    Field(Box<Symbol>),
 }
 
-impl Script {
-    pub fn property_documentation(&self, property: &Property) -> &str {
-        self.member_documentation
-            .get(&(property.source, MemberNamespace::Property))
-            .map_or("", String::as_str)
-    }
-
-    pub fn function_documentation(&self, function: &Function) -> &str {
-        match function.origin {
-            FunctionOrigin::Source => self
-                .member_documentation
-                .get(&(function.source, MemberNamespace::Callable))
-                .map_or("", String::as_str),
-            FunctionOrigin::Generated { documentation } => documentation,
-        }
-    }
-
-    /// A checked lookup for MIR validation and final identifier allocation.
-    pub fn slot<'a>(
-        &'a self,
-        function: &'a Function,
-        id: SlotId,
-    ) -> Option<(&'a str, std::borrow::Cow<'a, Type>)> {
-        use std::borrow::Cow;
-        Some(match id {
-            SlotId::SelfRef => ("self", Cow::Owned(Type::Object(self.name.clone()))),
-            SlotId::State => ("::State", Cow::Borrowed(&Type::String)),
-            SlotId::Field(index) => {
-                let slot = self.variables.get(index)?;
-                (slot.name.as_str(), Cow::Borrowed(&slot.ty))
-            },
-            SlotId::Inherited(index) => {
-                let slot = self.external_slots.get(index)?;
-                (slot.name.as_str(), Cow::Borrowed(&slot.ty))
-            },
-            SlotId::Parameter(index) | SlotId::Local(index) => {
-                let slots = if matches!(id, SlotId::Parameter(_)) {
-                    &function.parameters
-                } else {
-                    &function.locals
-                };
-                let slot = slots.get(index)?;
-                (slot.name.as_str(), Cow::Borrowed(&slot.ty))
-            },
-        })
-    }
+#[derive(Clone, Debug)]
+pub enum Operand {
+    Unit,
+    SelfRef,
+    Storage(Storage),
+    Constant {
+        literal: Constant,
+        ty: Type,
+    },
+    /// A leading sign can make a magnitude representable only as a pair.
+    SignedInt(i32),
+    ReadOnly(Box<Symbol>),
+    Default(Type),
 }
 
-/// Per-use target selection for explainable build plans.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Decision {
-    pub selection: Selection,
-    pub source: SourceSpan,
+#[derive(Clone, Debug)]
+pub enum Place {
+    Storage(Storage),
+    Property { name: String, receiver: Operand },
+    Element { array: Operand, index: Operand },
 }
 
-/// Runtime declarations shared by lowering and the MIR verifier.
-pub fn state_methods(abi: TargetAbi, source: SourceSpan) -> [Function; 2] {
-    match abi {
-        TargetAbi::SkyrimSe => skyrim::state_methods(source),
-    }
+/// Control-flow rewrites with no remaining operation still participate in
+/// target support checks, including when they occurred in unreachable source.
+#[derive(Clone, Copy, Debug)]
+pub enum Rewrite {
+    UnaryPlus,
+    ShortCircuit,
 }
 
-mod skyrim;
-mod validation;
-pub use validation::{
-    Capacity, ValidatedMember, ValidatedScript, ValidationError, ValidationErrorKind, validate,
-};
+#[derive(Clone, Debug)]
+pub enum Op {
+    Declare(LocalId),
+    Store { place: Place, value: Operand },
+    Compute { dest: LocalId, value: Rvalue },
+    Rewrite(Rewrite),
+}
+
+#[derive(Clone, Debug)]
+pub enum Rvalue {
+    Load(Place),
+    Unary {
+        operator: UnaryOperator,
+        operand: Operand,
+    },
+    Binary {
+        operator: BinaryOperatorToken,
+        operand_type: Type,
+        left: Operand,
+        right: Operand,
+        compound: bool,
+    },
+    Cast {
+        value: Operand,
+        implicit: bool,
+    },
+    ArrayLength(Operand),
+    NewArray {
+        element: Type,
+        length: Operand,
+        /// Keep the source form even when a computation forwards a constant.
+        literal: bool,
+        length_span: SourceSpan,
+    },
+    Call {
+        name: String,
+        dispatch: Dispatch,
+        arguments: Vec<Operand>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum Dispatch {
+    Global { script: String },
+    Method { receiver: Operand },
+    Parent,
+    ArrayFind { array: Operand, reverse: bool },
+}
+
+#[cfg(test)]
+mod tests;

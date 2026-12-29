@@ -2,7 +2,7 @@
 //! including the exact names of Auto property backing fields.
 use std::collections::HashSet;
 
-use folio_mir::ValidatedMember;
+use folio_skyrim_ir::ValidatedMember;
 
 use super::{
     Diagnostic, ExternalSlot, FunctionLowerer, LoweringError, MemberKind, Severity, TargetProfile,
@@ -96,8 +96,9 @@ pub fn lower_member(
     if !issues.is_empty() {
         return Err(issues);
     }
-    let mut lowerer =
-        FunctionLowerer::new(&layout, member, body, target, &flags).map_err(|issue| vec![issue])?;
+    let graph = folio_mir::build_body(source, body, &|| false).map_err(diagnostics)?;
+    let mut lowerer = FunctionLowerer::new(&layout, member, &graph, target, &flags)
+        .map_err(|issue| vec![issue])?;
     lowerer.lower().map_err(diagnostics)?;
     let (function, errors, decisions) = lowerer.finish();
     let Some(mut function) = function else {
@@ -107,7 +108,7 @@ pub fn lower_member(
     for (parameter, name) in function.parameters.iter_mut().zip(storage.parameters) {
         parameter.name = name;
     }
-    // External compilers may also use Folio's reserved names. MIR uses ordinal
+    // External compilers may also use Folio's reserved names. Skyrim IR uses ordinal
     // slots throughout, so allocating fresh VM names here is safe for all uses.
     let mut occupied: HashSet<_> = owner
         .external_slots

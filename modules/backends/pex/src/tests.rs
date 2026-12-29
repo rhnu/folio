@@ -1,5 +1,7 @@
-use folio_mir::{BasicBlock, BlockId, Instruction, Local, Property, Terminator, Type, Variable};
 use folio_profiles::TargetProfile;
+use folio_skyrim_ir::{
+    BasicBlock, BlockId, Instruction, Local, Property, Terminator, Type, Variable,
+};
 use folio_source::TextRange;
 
 use super::*;
@@ -24,7 +26,10 @@ fn script() -> Script {
         variables: vec![],
         external_slots: vec![],
         properties: vec![],
-        functions: Vec::from(folio_mir::state_methods(TargetAbi::SkyrimSe, source())),
+        functions: Vec::from(folio_skyrim_ir::state_methods(
+            TargetAbi::SkyrimSe,
+            source(),
+        )),
         state_names: vec![],
         source: source(),
         decisions: vec![],
@@ -331,7 +336,7 @@ fn relative_transfers_and_debug_lines_follow_emitted_program_counters() {
 fn inherited_fields_use_the_parent_slot_without_creating_local_storage() {
     let mut input = script();
     input.parent = "Base".into();
-    input.external_slots.push(folio_mir::ExternalSlot {
+    input.external_slots.push(folio_skyrim_ir::ExternalSlot {
         owner: "Base".into(),
         name: "::Count_var".into(),
         ty: Type::Int,
@@ -348,4 +353,36 @@ fn inherited_fields_use_the_parent_slot_without_creating_local_storage() {
         panic!("expected inherited field reference")
     };
     assert_eq!(emitter.file.resolve_string(id), Some("::Count_var"));
+}
+
+#[test]
+fn a_foreign_source_omits_only_the_affected_debug_record() {
+    let mut input = script();
+    let local = getter(Value::Int(7));
+    let mut expanded = getter(Value::Int(9));
+    expanded.name = "Expanded".into();
+    expanded.blocks[0].source.file = FileId(2);
+    input.functions.extend([local, expanded]);
+    let options = EmissionOptions {
+        debug_info: true,
+        source_text: BTreeMap::from([(FileId(1), "a".into()), (FileId(2), "b".into())]),
+        ..Default::default()
+    };
+    let mut emitter = Emitter::new(&input, &options);
+    let object = emitter.object().unwrap();
+    let functions = &object.states[0].functions;
+    let names = emitter
+        .debug_functions
+        .iter()
+        .map(|item| emitter.file.resolve_string(item.function_name).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["Get"]);
+    assert!(
+        functions
+            .iter()
+            .any(
+                |function| emitter.file.resolve_string(function.name) == Some("Expanded")
+                    && !function.instructions.is_empty()
+            )
+    );
 }

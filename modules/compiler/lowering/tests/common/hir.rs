@@ -141,6 +141,34 @@ impl TestBody {
         )
     }
 
+    pub(super) fn conditional(
+        &mut self,
+        condition: ExprId,
+        yes: folio_hir::StmtId,
+        no: Option<folio_hir::StmtId>,
+    ) -> Statement {
+        let mut block = |id| {
+            self.expr(
+                Type::Void,
+                ExpressionKind::Block {
+                    statements: vec![id],
+                    tail: None,
+                },
+            )
+        };
+        let then_branch = block(yes);
+        let else_branch = no.map(block);
+        Statement::Expression(self.expr(
+            Type::Void,
+            ExpressionKind::If {
+                condition,
+                then_branch,
+                else_if: vec![],
+                else_branch,
+            },
+        ))
+    }
+
     pub(super) fn define(
         mut self,
         source: &mut Script,

@@ -1,14 +1,14 @@
-//! Pure target legalization from typed HIR to source-mapped MIR.
+//! Pure target legalization from typed HIR to source-mapped Skyrim IR.
 
 use std::collections::{BTreeSet, HashMap};
 
 use folio_diagnostics::{Diagnostic, Severity};
-use folio_hir::{ExpressionFact, ExpressionKind, MemberFact, MemberKind, Statement, Symbol, Type};
-use folio_mir::{
-    BinaryOp, Decision, ExternalSlot, Function, Local, Op, Property, Script, SlotId,
-    Type as MirType, UnaryOp, ValidatedScript, Value, Variable,
-};
+use folio_hir::{MemberFact, MemberKind, Symbol, Type};
 use folio_profiles::{Feature, FlagScope, TargetAbi, TargetProfile, Unsupported, UserFlag};
+use folio_skyrim_ir::{
+    BinaryOp, Decision, ExternalSlot, Function, Local, Op, Property, Script, SlotId,
+    Type as MirType, ValidatedScript, Value, Variable,
+};
 use folio_source::SourceSpan;
 
 fn reject(code: &str, message: impl Into<String>, source: SourceSpan) -> Diagnostic {
@@ -34,6 +34,9 @@ fn target_type(ty: &Type) -> Option<MirType> {
         Type::Bool => MirType::Bool,
         Type::String => MirType::String,
         Type::Script(name) => MirType::Object(name.clone()),
+        Type::Nullable(item) if matches!(**item, Type::Script(_) | Type::Array(_)) => {
+            target_type(item)?
+        }
         Type::Array(item)
             if !matches!(
                 **item,
@@ -41,7 +44,7 @@ fn target_type(ty: &Type) -> Option<MirType> {
             ) =>
         {
             MirType::Array(Box::new(target_type(item)?))
-        },
+        }
         _ => return None,
     })
 }
@@ -51,7 +54,9 @@ fn target_type(ty: &Type) -> Option<MirType> {
     clippy::cast_precision_loss,
     reason = "Papyrus Int-to-Float conversion uses VM single-precision rounding"
 )]
-fn papyrus_float(value: i32) -> f32 { value as f32 }
+fn papyrus_float(value: i32) -> f32 {
+    value as f32
+}
 
 fn constant(literal: &folio_hir::Constant, ty: &Type) -> Option<Value> {
     use folio_hir::ConstantValue;
@@ -61,7 +66,10 @@ fn constant(literal: &folio_hir::Constant, ty: &Type) -> Option<Value> {
         (ConstantValue::Int(v), Type::Float) => Some(Value::Float(papyrus_float(*v))),
         (ConstantValue::FloatBits(bits), Type::Float) => Some(Value::Float(f32::from_bits(*bits))),
         (ConstantValue::String(v), Type::String) => Some(Value::String(std::sync::Arc::clone(v))),
-        (ConstantValue::None, Type::None | Type::Array(_) | Type::Script(_)) => Some(Value::None),
+        (
+            ConstantValue::None,
+            Type::None | Type::Array(_) | Type::Script(_) | Type::Nullable(_),
+        ) => Some(Value::None),
         _ => None,
     }
 }
@@ -85,17 +93,12 @@ fn member_name(symbol: &Symbol) -> Option<&str> {
     }
 }
 
-/// A cancellation never publishes a partial result or becomes a script diagnostic.
-#[derive(Debug)]
-pub enum LoweringError {
-    Cancelled,
-    Rejected(Vec<Diagnostic>),
-}
+pub use folio_mir::Error as LoweringError;
 
 /// Legalize one source script using the project's stable custom flag bit allocation.
 ///
 /// # Errors
-/// Returns diagnostics for invalid declarations, unsupported target features, or invalid MIR.
+/// Returns diagnostics for invalid declarations, unsupported target features, or invalid Skyrim IR.
 pub fn lower_script(
     source: &folio_hir::Script,
     target: TargetProfile,
@@ -139,7 +142,7 @@ pub fn try_lower_script(
     let mut script = script_header(source, target, user_flags, &mut errors)?;
     let methods = select(target.abi, Feature::StateMethods, script.source)
         .map_err(|issue| LoweringError::Rejected(vec![issue]))?;
-    script.functions = Vec::from(folio_mir::state_methods(target.abi, script.source));
+    script.functions = Vec::from(folio_skyrim_ir::state_methods(target.abi, script.source));
     script.decisions.push(methods);
     if source.states.iter().filter(|state| state.auto).count() > 1 {
         errors.push(reject(
@@ -150,8 +153,10 @@ pub fn try_lower_script(
     }
     validate_function_shapes(source, &mut errors);
     lower_members(source, user_flags, &mut script, &mut errors, cancelled)?;
+    let program = folio_mir::build(source, cancelled)?;
     lower_bodies(
         source,
+        &program,
         target,
         user_flags,
         &mut script,
@@ -260,8 +265,8 @@ fn script_header(
 }
 
 /// Report target representation limits separately from malformed compiler output.
-fn mir_diagnostic(error: &folio_mir::ValidationError) -> Diagnostic {
-    use folio_mir::{Capacity, ValidationErrorKind};
+fn mir_diagnostic(error: &folio_skyrim_ir::ValidationError) -> Diagnostic {
+    use folio_skyrim_ir::{Capacity, ValidationErrorKind};
     let code = match &error.kind {
         ValidationErrorKind::Capacity { resource, .. } => match resource {
             Capacity::States => "target.state-capacity",

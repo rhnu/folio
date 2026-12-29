@@ -1,0 +1,344 @@
+//! Values, short-circuit paths and joins of expression-valued blocks.
+use folio_hir::{
+    BinaryOperator, BinaryOperatorToken, ExprId, ExpressionFact, ExpressionKind, MemberNamespace,
+    ReceiverKind, Symbol, Type, UnaryOperator,
+};
+
+use super::{Builder, Effect};
+use crate::{BlockId, LocalId, Op, Operand, Rewrite, Rvalue, Storage, Terminator};
+
+impl Builder<'_> {
+    /// None means that evaluation diverged or diagnostics have been recorded.
+    /// Unit is an ordinary result of a block and still has a successor.
+    pub(super) fn expr(&mut self, id: ExprId) -> Option<Operand> {
+        if self.stop() {
+            return None;
+        }
+        let expr = &self.body[id];
+        let value = match &expr.kind {
+            ExpressionKind::Missing => {
+                self.issue(
+                    "lowering.invalid-expression",
+                    "cannot lower an erroneous expression",
+                    expr.span,
+                );
+                return None;
+            }
+            ExpressionKind::Literal(literal) => {
+                if literal.value().is_none() {
+                    self.issue("target.invalid-literal", "invalid literal", expr.span);
+                    return None;
+                }
+                if matches!(literal.value(), Some(folio_hir::ConstantValue::None)) {
+                    self.check_presence(&Type::None, &expr.ty, expr.span);
+                }
+                Operand::Constant {
+                    literal: literal.clone(),
+                    ty: expr.ty.clone(),
+                }
+            }
+            ExpressionKind::Reference(_) | ExpressionKind::Member { .. } => self.reference(expr)?,
+            ExpressionKind::Place(_) => self.read(expr)?,
+            ExpressionKind::Parenthesized(inner) => {
+                self.check_presence(self.body[*inner].result_type(), &expr.ty, expr.span);
+                self.expr(*inner)?
+            }
+            ExpressionKind::AssumeSome(inner) => {
+                if !matches!(self.body[*inner].result_type(),Type::Nullable(ty) if ty.same_type(&expr.ty))
+                {
+                    self.issue(
+                        "lowering.invalid-presence",
+                        "presence proof does not match the reference type",
+                        expr.span,
+                    );
+                    return None;
+                }
+                self.expr(*inner)?
+            }
+            ExpressionKind::Block { statements, tail } => {
+                self.statements(statements);
+                if !self.flow.is_open() {
+                    if let Some(tail) = tail {
+                        self.begin();
+                        self.expr(*tail);
+                        self.end_detached(expr.span);
+                    }
+                    return None;
+                }
+                if let Some(tail) = tail {
+                    self.check_presence(self.body[*tail].result_type(), &expr.ty, expr.span);
+                    self.expr(*tail)?
+                } else if expr.ty == Type::Void {
+                    Operand::Unit
+                } else {
+                    self.issue(
+                        "lowering.missing-value",
+                        "a continuing block needs a tail value",
+                        expr.span,
+                    );
+                    return None;
+                }
+            }
+            ExpressionKind::If {
+                condition,
+                then_branch,
+                else_if,
+                else_branch,
+            } => self.conditional(expr, *condition, *then_branch, else_if, *else_branch)?,
+            ExpressionKind::Unary { operator, operand } => self.unary(expr, *operator, *operand)?,
+            ExpressionKind::Binary {
+                operator,
+                left,
+                right,
+            } if matches!(operator.kind, BinaryOperator::And | BinaryOperator::Or) => {
+                self.short_circuit(expr, *operator, *left, *right)?
+            }
+            ExpressionKind::Binary {
+                operator,
+                left,
+                right,
+            } => {
+                let operand_type = self.body[*left].result_type().clone();
+                let left = self.operand(*left, self.effects(*right).max(Effect::Call))?;
+                let right = self.expr(*right)?;
+                self.compute(
+                    &expr.ty,
+                    Rvalue::Binary {
+                        operator: *operator,
+                        operand_type,
+                        left,
+                        right,
+                        compound: false,
+                    },
+                    expr.span,
+                )
+            }
+            ExpressionKind::Cast { value, target } => {
+                self.check_presence(self.body[*value].result_type(), target, expr.span);
+                let value = self.expr(*value)?;
+                self.compute(
+                    target,
+                    Rvalue::Cast {
+                        value,
+                        implicit: false,
+                    },
+                    expr.span,
+                )
+            }
+            ExpressionKind::ArrayLength { array, .. } => {
+                self.check_receiver(*array);
+                let array = self.expr(*array)?;
+                self.compute(&Type::Int, Rvalue::ArrayLength(array), expr.span)
+            }
+            ExpressionKind::NewArray {
+                element_type,
+                length,
+            } => {
+                let bound = &self.body[*length];
+                let length = self.expr(*length)?;
+                self.compute(
+                    &expr.ty,
+                    Rvalue::NewArray {
+                        element: element_type.clone(),
+                        length_span: bound.span,
+                        length,
+                        literal: matches!(bound.kind, ExpressionKind::Literal(_)),
+                    },
+                    expr.span,
+                )
+            }
+            ExpressionKind::Call {
+                target,
+                arguments,
+                parameter_defaults,
+                ..
+            } => {
+                let Some(target) = target else {
+                    self.issue("lowering.unbound-call", "call target is unbound", expr.span);
+                    return None;
+                };
+                self.call(expr, target, arguments, parameter_defaults)?
+            }
+        };
+        if expr.ty == Type::Never {
+            self.issue(
+                "lowering.invalid-divergence",
+                "diverging expression has a reachable successor",
+                expr.span,
+            );
+            return None;
+        }
+        if let Some(target) = &expr.conversion {
+            self.check_presence(&expr.ty, target, expr.span);
+            Some(self.compute(
+                target,
+                Rvalue::Cast {
+                    value,
+                    implicit: true,
+                },
+                expr.span,
+            ))
+        } else if expr.ty == Type::Void {
+            // A backend call still needs a result sink. No caller may read it.
+            Some(Operand::Unit)
+        } else {
+            Some(value)
+        }
+    }
+
+    fn unary(
+        &mut self,
+        expr: &ExpressionFact,
+        operator: UnaryOperator,
+        operand: ExprId,
+    ) -> Option<Operand> {
+        // Use the signed magnitude as one literal. Negating a separately
+        // accepted full-width unsigned hex pattern changes overflow behavior.
+        if operator == UnaryOperator::Negative
+            && expr.ty == Type::Int
+            && let ExpressionKind::Literal(literal) = &self.body[operand].kind
+        {
+            let Some(value) = literal.negated_integer() else {
+                self.issue(
+                    "target.invalid-literal",
+                    "signed integer literal cannot be represented",
+                    expr.span,
+                );
+                return None;
+            };
+            return Some(Operand::SignedInt(value));
+        }
+        let operand = self.expr(operand)?;
+        if operator == UnaryOperator::Positive {
+            self.flow.emit(Op::Rewrite(Rewrite::UnaryPlus), expr.span);
+            return Some(operand);
+        }
+        Some(self.compute(&expr.ty, Rvalue::Unary { operator, operand }, expr.span))
+    }
+
+    fn short_circuit(
+        &mut self,
+        expr: &ExpressionFact,
+        operator: BinaryOperatorToken,
+        left: ExprId,
+        right: ExprId,
+    ) -> Option<Operand> {
+        let dest = self.temp(&Type::Bool, expr.span);
+        let left_value = self.expr(left)?;
+        self.assign(dest, left_value, self.body[left].span);
+        let rhs = self.flow.reserve();
+        let end = self.flow.reserve();
+        let (when_true, when_false) = if operator.kind == BinaryOperator::Or {
+            (end, rhs)
+        } else {
+            (rhs, end)
+        };
+        self.flow.terminate(
+            Terminator::Branch {
+                condition: Operand::Storage(Storage::Local(dest)),
+                when_true,
+                when_false,
+            },
+            expr.span,
+        );
+        self.flow.enter(rhs);
+        if let Some(value) = self.expr(right) {
+            self.assign(dest, value, self.body[right].span);
+            self.flow.terminate(Terminator::Goto(end), expr.span);
+        }
+        if self.flow.is_open() {
+            self.end_detached(expr.span);
+        }
+        self.flow.enter(end);
+        self.flow
+            .emit(Op::Rewrite(Rewrite::ShortCircuit), operator.span);
+        Some(Operand::Storage(Storage::Local(dest)))
+    }
+
+    /// Each arm that reaches the join initializes the same result local.
+    /// A return in an arm terminates the enclosing callable directly.
+    fn conditional(
+        &mut self,
+        expr: &ExpressionFact,
+        condition: ExprId,
+        then_branch: ExprId,
+        else_if: &[(ExprId, ExprId)],
+        else_branch: Option<ExprId>,
+    ) -> Option<Operand> {
+        let (yes, mut no) = self.fork(condition)?;
+        let result =
+            (!matches!(expr.ty, Type::Void | Type::Never)).then(|| self.temp(&expr.ty, expr.span));
+        let mut merge = None;
+        self.arm(yes, Some(then_branch), expr, result, &mut merge);
+        for &(test, branch) in else_if {
+            self.flow.enter(no);
+            let Some((selected, otherwise)) = self.fork(test) else {
+                self.end_detached(expr.span);
+                self.flow.enter(merge?);
+                return Some(
+                    result.map_or(Operand::Unit, |dest| Operand::Storage(Storage::Local(dest))),
+                );
+            };
+            self.arm(selected, Some(branch), expr, result, &mut merge);
+            no = otherwise;
+        }
+        self.arm(no, else_branch, expr, result, &mut merge);
+        self.flow.enter(merge?);
+        Some(result.map_or(Operand::Unit, |dest| Operand::Storage(Storage::Local(dest))))
+    }
+
+    fn arm(
+        &mut self,
+        block: BlockId,
+        arm: Option<ExprId>,
+        expr: &ExpressionFact,
+        result: Option<LocalId>,
+        merge: &mut Option<BlockId>,
+    ) {
+        self.flow.enter(block);
+        if let Some(id) = arm {
+            if let Some(value) = self.expr(id)
+                && let Some(dest) = result
+            {
+                self.check_presence(self.body[id].result_type(), &expr.ty, self.body[id].span);
+                self.assign(dest, value, self.body[id].span);
+            }
+        } else if result.is_some() {
+            self.issue(
+                "lowering.missing-else",
+                "a value-producing conditional needs an else branch",
+                expr.span,
+            );
+        }
+        self.join(merge, expr.span);
+    }
+
+    fn reference(&mut self, expr: &ExpressionFact) -> Option<Operand> {
+        let (code, message) = match expr.binding.as_ref().map(|binding| &binding.symbol) {
+            Some(Symbol::Script(_)) if expr.receiver_kind() == ReceiverKind::SelfRef => {
+                return Some(Operand::SelfRef);
+            }
+            Some(Symbol::ParentReceiver { .. }) => (
+                "lowering.parent-value",
+                "Parent is only a function call receiver",
+            ),
+            Some(
+                Symbol::Member {
+                    namespace: MemberNamespace::Callable,
+                    ..
+                }
+                | Symbol::StateMember { .. }
+                | Symbol::Intrinsic { .. },
+            ) => (
+                "lowering.function-value",
+                "function is not a first-class value",
+            ),
+            _ => (
+                "lowering.unbound-reference",
+                "reference must name a resolved value",
+            ),
+        };
+        self.issue(code, message, expr.span);
+        None
+    }
+}

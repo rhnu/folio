@@ -1,7 +1,7 @@
 //! Public crate behavior over in-memory inputs.
 use folio_backend_pex::{EmissionOptions, emit};
 use folio_format_pex::{PexFile, PexOpcode, PexStringId, PexValue};
-use folio_mir::{
+use folio_skyrim_ir::{
     BasicBlock, BlockId, Function, FunctionOrigin, Instruction, Local, Op, Script, SlotId,
     Terminator, Type, Value, Variable,
 };
@@ -27,7 +27,7 @@ fn script(ops: Vec<Op>) -> Script {
         variables: vec![],
         properties: vec![],
         functions: {
-            let mut functions = Vec::from(folio_mir::state_methods(
+            let mut functions = Vec::from(folio_skyrim_ir::state_methods(
                 folio_profiles::TargetAbi::SkyrimSe,
                 source(0),
             ));
@@ -152,7 +152,7 @@ fn preserves_auto_property_and_declared_flag_table() {
         flags: 0,
         source: source(0),
     });
-    script.properties.push(folio_mir::Property {
+    script.properties.push(folio_skyrim_ir::Property {
         name: "Count".into(),
         ty: Type::Int,
         auto_var: Some(SlotId::Field(0)),
@@ -214,7 +214,7 @@ fn array_find_uses_array_before_destination() {
 #[test]
 fn readonly_constant_property_uses_literal_getter_without_auto_write_flag() {
     let mut script = script(vec![]);
-    script.properties.push(folio_mir::Property {
+    script.properties.push(folio_skyrim_ir::Property {
         name: "Answer".into(),
         ty: Type::Int,
         auto_var: None,

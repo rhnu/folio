@@ -1,5 +1,5 @@
 //! Look up fixture functions independently of generated runtime methods.
-use folio_mir::{Function, FunctionOrigin, Op, Script};
+use folio_skyrim_ir::{Function, FunctionOrigin, Op, Script};
 
 pub(super) fn source_function<'a>(script: &'a Script, name: &str) -> &'a Function {
     script
