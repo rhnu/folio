@@ -104,7 +104,7 @@ impl QueryContext {
         let response_started = Instant::now();
         let completion_id = self
             .completions
-            .insert(self.generation, Arc::clone(&candidates));
+            .insert(self.generation, file, Arc::clone(&candidates));
         let mut items = Vec::with_capacity(candidates.len());
         let mut cached_range: Option<(TextRange, Option<folio_ide::Range>)> = None;
         for (index, item) in candidates.iter().enumerate() {

@@ -18,24 +18,27 @@ fn candidates() -> Arc<Vec<folio_ide::CompletionItem>> {
 #[test]
 fn resolve_uses_the_original_list_and_rejects_expired_generations() {
     let cache = CompletionCache::default();
-    let id = cache.insert(3, candidates());
+    let id = cache.insert(3, FileId(9), candidates());
+    assert_eq!(cache.file(id, 3), Some(FileId(9)));
+    assert_eq!(cache.file(id, 4), None);
     assert_eq!(cache.get(id, 3, 0).unwrap().label, "Example");
     assert!(cache.get(id, 4, 0).is_none());
     assert!(cache.get(id, 3, 1).is_none());
     cache.clear();
+    assert_eq!(cache.file(id, 3), None);
     assert!(cache.get(id, 3, 0).is_none());
 }
 
 #[test]
 fn old_lists_are_evicted_without_reusing_resolve_identifiers() {
     let cache = CompletionCache::default();
-    let first = cache.insert(1, candidates());
+    let first = cache.insert(1, FileId(1), candidates());
     let mut last = first;
     for _ in 0..32 {
-        last = cache.insert(1, candidates());
+        last = cache.insert(1, FileId(2), candidates());
     }
     assert!(cache.get(first, 1, 0).is_none());
     assert!(cache.get(last, 1, 0).is_some());
     cache.clear();
-    assert_ne!(cache.insert(1, candidates()), first);
+    assert_ne!(cache.insert(1, FileId(1), candidates()), first);
 }

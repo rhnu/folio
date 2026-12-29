@@ -3,8 +3,8 @@ use folio_hir::Symbol;
 use folio_source::{SourceSpan, TextRange};
 
 use super::{
-    Arc, BTreeMap, BTreeSet, FileId, Instant, LspError, Mutex, Ordering, PathBuf, PositionEncoding,
-    Server, Value,
+    Arc, BTreeMap, FileId, Instant, LspError, Mutex, Ordering, PathBuf, PositionEncoding, Server,
+    Value,
     documents::{OpenUris, SessionDocuments},
     json, presentation,
     project::EditorProject,
@@ -15,7 +15,10 @@ use crate::protocol::{parse_position, range_json};
 mod completions;
 mod features;
 mod navigation;
+mod pending;
 pub(super) use completions::CompletionCache;
+use pending::DeferredAction;
+pub(super) use pending::PendingQueries;
 
 #[derive(Clone)]
 pub(super) struct QueryContext {
@@ -139,21 +142,24 @@ fn query_response(id: &Value, result: QueryResult) -> Value {
 
 /// Retire bookkeeping before making a response visible: clients may then reuse its id.
 fn finish_request(
-    pending: &Mutex<BTreeSet<String>>,
-    cancelled: &Mutex<BTreeSet<String>>,
+    pending: &Mutex<PendingQueries>,
     key: &str,
     publish: impl FnOnce() -> Result<(), LspError>,
 ) -> Result<(), LspError> {
     if let Ok(mut items) = pending.lock() {
-        items.remove(key);
-        if let Ok(mut items) = cancelled.lock() {
-            items.remove(key);
-        }
+        items.finish(key);
     }
     publish()
 }
 
 impl Server {
+    pub(super) fn completion_path(&self, data: &Value) -> Option<PathBuf> {
+        let file = self
+            .completions
+            .file(data["completion"].as_u64()?, data["generation"].as_u64()?)?;
+        self.project.as_ref()?.documents.files.get(&file).cloned()
+    }
+
     /// A live buffer can be formatted before project analysis finishes. Closed files
     /// can only use an already published source from the current generation.
     pub(super) fn format_document(
@@ -173,7 +179,7 @@ impl Server {
         let query = requests::Formatting::capture(
             &*self.workspace_documents.lock()?,
             uri,
-            path,
+            path.clone(),
             self.format_dialect,
             self.encoding,
             self.project.as_ref().filter(|_| !self.loading),
@@ -185,6 +191,7 @@ impl Server {
             id.clone(),
             "textDocument/formatting",
             params,
+            Some(path),
             EditorQuery::Formatting(query),
             QueryTiming {
                 received,
@@ -199,6 +206,7 @@ impl Server {
         id: Value,
         method: &str,
         params: &Value,
+        path: Option<PathBuf>,
         received: Instant,
     ) -> Result<(), LspError> {
         if let Some(revision) = params["folioGeneration"].as_u64()
@@ -234,7 +242,7 @@ impl Server {
             self.pending
                 .lock()
                 .map_err(|_poisoned| LspError::Protocol("pending lock poisoned".into()))?
-                .insert(id.to_string());
+                .register(id.to_string(), path);
             self.deferred.push_back(DeferredQuery {
                 id,
                 method: method.to_owned(),
@@ -244,7 +252,7 @@ impl Server {
             });
             return Ok(());
         }
-        self.enqueue_query(id, method, params, received, 0)
+        self.enqueue_query(id, method, params, path, received, 0)
     }
 
     fn enqueue_query(
@@ -252,6 +260,7 @@ impl Server {
         id: Value,
         method: &str,
         params: &Value,
+        path: Option<PathBuf>,
         received: Instant,
         loading_wait_us: u128,
     ) -> Result<(), LspError> {
@@ -268,6 +277,7 @@ impl Server {
             id,
             method,
             params,
+            path,
             EditorQuery::Semantic(context),
             QueryTiming {
                 received,
@@ -282,6 +292,7 @@ impl Server {
         id: Value,
         method: &str,
         params: &Value,
+        path: Option<PathBuf>,
         mut query: EditorQuery,
         timing: QueryTiming,
     ) -> Result<(), LspError> {
@@ -297,7 +308,6 @@ impl Server {
         let workspace = edits.then(|| self.workspace_documents.clone());
         let method = method.to_owned();
         let params = params.clone();
-        let cancelled = Arc::clone(&self.cancelled);
         let pending = Arc::clone(&self.pending);
         let output = Arc::clone(&self.output);
         let publication = Arc::clone(&self.publication);
@@ -305,7 +315,7 @@ impl Server {
         pending
             .lock()
             .map_err(|_poisoned| LspError::Protocol("pending lock poisoned".into()))?
-            .insert(key.clone());
+            .register(key.clone(), path);
         let rejected_id = id.clone();
         let obsolete = self.query_cancellation(generation, key.clone());
         let meta = query_meta(&self.project_id, &key, generation, &method, &params);
@@ -340,9 +350,7 @@ impl Server {
                 let cancelled_response = result.as_ref().is_err_and(|error| error.0 == -32800);
                 let response_started = Instant::now();
                 let response = query_response(&id, result);
-                if let Err(error) =
-                    finish_request(&pending, &cancelled, &key, || send(&output, &response))
-                {
+                if let Err(error) = finish_request(&pending, &key, || send(&output, &response)) {
                     tracing::error!(%error, method, "failed to send editor query response");
                 }
                 drop(live);
@@ -375,19 +383,19 @@ impl Server {
         key: String,
     ) -> Arc<dyn Fn() -> bool + Send + Sync> {
         let generation = Arc::clone(&self.generation);
-        let cancelled = Arc::clone(&self.cancelled);
+        let pending = Arc::clone(&self.pending);
         Arc::new(move || {
             requests::request_stale(
                 request_generation,
                 generation.load(Ordering::SeqCst),
-                cancelled.lock().is_ok_and(|items| items.contains(&key)),
+                pending.lock().is_ok_and(|items| items.is_cancelled(&key)),
             )
         })
     }
 
     fn reject_query(&self, id: &Value) -> Result<(), LspError> {
         if let Ok(mut pending) = self.pending.lock() {
-            pending.remove(&id.to_string());
+            pending.finish(&id.to_string());
         }
         tracing::warn!(%id, "editor query queue full");
         self.error(id, -32800, "editor query queue is full; retry request")
@@ -403,12 +411,11 @@ impl Server {
     ) -> impl FnOnce() + Send + use<> {
         let output = Arc::clone(&self.output);
         let pending = Arc::clone(&self.pending);
-        let cancelled = Arc::clone(&self.cancelled);
         move || {
             let response = query_response(&id, Err((-32800, "queued request cancelled".into())));
-            if let Err(error) = finish_request(&pending, &cancelled, &id.to_string(), || {
-                send(&output, &response)
-            }) {
+            if let Err(error) =
+                finish_request(&pending, &id.to_string(), || send(&output, &response))
+            {
                 tracing::error!(%error, method, "failed to send query cancellation");
             }
             tracing::debug!(
@@ -440,51 +447,31 @@ impl Server {
 
     pub(super) fn poll_deferred(&mut self) -> Result<(), LspError> {
         for query in std::mem::take(&mut self.deferred) {
-            let DeferredQuery {
-                id,
-                method,
-                params,
-                generation,
-                received,
-            } = query;
-            let key = id.to_string();
-            let cancelled = self
-                .cancelled
+            let stale = self.shutdown || query.generation != self.generation.load(Ordering::SeqCst);
+            let action = self
+                .pending
                 .lock()
-                .is_ok_and(|items| items.contains(&key));
-            let stale = generation != self.generation.load(Ordering::SeqCst);
-            if self.loading && !cancelled && !stale && !self.shutdown {
-                self.deferred.push_back(DeferredQuery {
-                    id,
-                    method,
-                    params,
-                    generation,
-                    received,
-                });
-                continue;
-            }
-            if let Ok(mut items) = self.pending.lock() {
-                items.remove(&key);
-            }
-            if let Ok(mut items) = self.cancelled.lock() {
-                items.remove(&key);
-            }
-            if cancelled || stale || self.shutdown {
-                self.error(&id, -32800, "loading query cancelled")?;
-                tracing::debug!(
-                    method,
-                    generation,
-                    elapsed_us = received.elapsed().as_micros(),
-                    "cancelled deferred editor query"
-                );
-            } else {
-                self.enqueue_query(
-                    id,
-                    &method,
-                    &params,
-                    received,
-                    received.elapsed().as_micros(),
-                )?;
+                .map_err(|_poisoned| LspError::Protocol("pending lock poisoned".into()))?
+                .poll(&query.id.to_string(), self.loading, stale);
+            match action {
+                DeferredAction::Wait => self.deferred.push_back(query),
+                DeferredAction::Cancel => {
+                    self.error(&query.id, -32800, "loading query cancelled")?;
+                    tracing::debug!(
+                        method = query.method,
+                        generation = query.generation,
+                        elapsed_us = query.received.elapsed().as_micros(),
+                        "cancelled deferred editor query"
+                    );
+                },
+                DeferredAction::Submit(path) => self.enqueue_query(
+                    query.id,
+                    &query.method,
+                    &query.params,
+                    path,
+                    query.received,
+                    query.received.elapsed().as_micros(),
+                )?,
             }
         }
         Ok(())

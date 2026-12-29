@@ -19,22 +19,25 @@ mod language_hover;
 
 #[test]
 fn response_publication_may_reuse_the_completed_request_identity() {
-    let pending = Mutex::new(BTreeSet::from(["1".to_owned(), "other".to_owned()]));
-    let cancelled = Mutex::new(BTreeSet::from(["1".to_owned()]));
-    finish_request(&pending, &cancelled, "1", || {
-        assert!(!pending.lock().unwrap().contains("1"));
-        assert!(!cancelled.lock().unwrap().contains("1"));
+    let mut items = PendingQueries::default();
+    items.register("1".into(), Some("first.psc".into()));
+    items.register("other".into(), None);
+    assert!(items.cancel("1"));
+    let pending = Mutex::new(items);
+    finish_request(&pending, "1", || {
+        let mut items = pending.lock().unwrap();
+        assert!(!items.is_cancelled("1"));
+        assert!(!items.cancel("1"));
         // A response consumer may immediately register and cancel a new request with this id.
-        pending.lock().unwrap().insert("1".into());
-        cancelled.lock().unwrap().insert("1".into());
+        items.register("1".into(), Some("next.psc".into()));
+        assert!(items.cancel("1"));
         Ok(())
     })
     .unwrap();
-    assert_eq!(
-        *pending.lock().unwrap(),
-        BTreeSet::from(["1".into(), "other".into()])
-    );
-    assert!(cancelled.lock().unwrap().contains("1"));
+    let mut items = pending.lock().unwrap();
+    assert!(items.cancel("other"));
+    assert!(items.is_cancelled("1"));
+    assert_eq!(items.finish("1"), Some("next.psc".into()));
 }
 
 #[test]

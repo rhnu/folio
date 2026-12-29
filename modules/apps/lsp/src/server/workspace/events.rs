@@ -95,17 +95,17 @@ impl Workspace {
         let Some(uri) = params["textDocument"]["uri"].as_str() else {
             return Ok(());
         };
-        let path = {
+        let Some(path) = self.documents.lock()?.opened.path(uri).cloned() else {
+            return Ok(());
+        };
+        self.cancel_owner_requests(&path)?;
+        self.index.edit(&path);
+        {
             let mut documents = self.documents.lock()?;
-            let Some(path) = documents.opened.path(uri).cloned() else {
-                return Ok(());
-            };
             documents.close(uri).expect("known live buffer");
             documents.files.remove_disk(&path);
-            path
-        };
+        }
         self.diagnostics.dirty = true;
-        self.index.edit(&path);
         self.owners.remove(&path);
         for project in self
             .projects
@@ -113,6 +113,16 @@ impl Workspace {
             .filter(|p| p.documents.files.is_open(&path))
         {
             project.detach(uri, &path)?;
+        }
+        Ok(())
+    }
+
+    /// Never hold the workspace document lock while waiting for project publication.
+    fn cancel_owner_requests(&mut self, path: &std::path::Path) -> Result<(), LspError> {
+        if let Some(Some(id)) = self.owners.get(path)
+            && let Some(project) = self.projects.get_mut(id)
+        {
+            project.cancel_document(path)?;
         }
         Ok(())
     }
@@ -169,6 +179,8 @@ impl Workspace {
         }
         let owner = root_owner.or(dependency_owner);
         if self.owners.get(path) != Some(&owner) {
+            self.cancel_owner_requests(path)?;
+            self.index.edit(path);
             self.diagnostics.dirty = true;
             if self.multi {
                 send(
@@ -176,7 +188,6 @@ impl Workspace {
                     &json!({"jsonrpc":"2.0","method":"folio/ownership","params":{"uri":uri,"project":owner}}),
                 )?;
             }
-            self.index.edit(path);
             self.owners.insert(path.clone(), owner);
         }
         Ok(())

@@ -1,6 +1,6 @@
 //! Fixed workers and a bounded queue keep request bursts from exhausting threads and memory.
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
@@ -215,6 +215,13 @@ impl QueryPool {
 
     pub fn cancel(&self, id: &str) {
         self.remove_where(|meta| meta.id == id, "client cancellation");
+    }
+
+    pub fn cancel_document(&self, project: &str, ids: &BTreeSet<String>) {
+        self.remove_where(
+            |meta| meta.project == project && ids.contains(&meta.id),
+            "document closed or reassigned",
+        );
     }
 
     pub fn retain_generation(&self, project: &str, generation: u64) {

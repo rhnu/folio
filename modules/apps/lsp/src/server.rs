@@ -72,8 +72,7 @@ pub(super) struct Server {
     encoding: PositionEncoding,
     generation: Arc<AtomicU64>,
     publication: Arc<Mutex<()>>,
-    cancelled: Arc<Mutex<BTreeSet<String>>>,
-    pending: Arc<Mutex<BTreeSet<String>>>,
+    pending: Arc<Mutex<editor::PendingQueries>>,
     client: capabilities::Client,
     shutdown: bool,
     editor_settings: settings::EditorSettings,
@@ -111,8 +110,7 @@ impl Server {
                 workspace.retired.get(project_id).copied().unwrap_or(0),
             )),
             publication: Arc::new(Mutex::new(())),
-            cancelled: Arc::new(Mutex::new(BTreeSet::new())),
-            pending: Arc::new(Mutex::new(BTreeSet::new())),
+            pending: Arc::default(),
             client: workspace.client.clone(),
             shutdown: false,
             editor_settings: workspace.editor_settings.clone(),
@@ -125,23 +123,41 @@ impl Server {
             .publication
             .lock()
             .map_err(|_poisoned| LspError::Protocol("publication lock poisoned".into()))?;
-        if let Some(id) = params.get("id") {
-            let key = id.to_string();
-            let pending = self
+        if let Some(id) = params.get("id")
+            && self
                 .pending
                 .lock()
-                .map_err(|_poisoned| LspError::Protocol("pending lock poisoned".into()))?;
-            if pending.contains(&key) {
-                let mut cancelled = self
-                    .cancelled
-                    .lock()
-                    .map_err(|_poisoned| LspError::Protocol("cancellation lock poisoned".into()))?;
-                cancelled.insert(key);
-                tracing::debug!(id = %id, "LSP request cancelled");
-            }
+                .map_err(|_poisoned| LspError::Protocol("pending lock poisoned".into()))?
+                .cancel(&id.to_string())
+        {
+            tracing::debug!(id = %id, "LSP request cancelled");
         }
         drop(publication);
         self.poll_deferred()
+    }
+
+    /// Ownership can change while this project still consumes the same buffer.
+    /// Cancel only queries initiated from that document, without advancing the generation.
+    fn cancel_document(&mut self, path: &Path) -> Result<(), LspError> {
+        let publication = self
+            .publication
+            .lock()
+            .map_err(|_poisoned| LspError::Protocol("publication lock poisoned".into()))?;
+        let ids = self
+            .pending
+            .lock()
+            .map_err(|_poisoned| LspError::Protocol("pending lock poisoned".into()))?
+            .cancel_document(path);
+        drop(publication);
+        if !ids.is_empty() {
+            self.queries.cancel_document(&self.project_id, &ids);
+            // A project which just became ready must wait for the remaining bindings
+            // before admitting its other deferred requests.
+            if self.loading {
+                self.poll_deferred()?;
+            }
+        }
+        Ok(())
     }
 
     fn reply(&self, id: &Value, result: &Value) -> Result<(), LspError> {

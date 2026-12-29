@@ -285,12 +285,17 @@ impl Workspace {
             | "textDocument/formatting" => {},
             _ => return self.error(id, -32601, "method not found"),
         }
-        let uri = params["textDocument"]["uri"]
-            .as_str()
-            .or_else(|| params["uri"].as_str())
-            .unwrap_or("");
-        let path = self.documents.lock()?.opened.resolve(uri);
-        let project_id = if matches!(method, "completionItem/resolve" | "codeLens/resolve") {
+        let uri = if method == "codeLens/resolve" {
+            params["data"]["uri"].as_str()
+        } else {
+            params["textDocument"]["uri"]
+                .as_str()
+                .or_else(|| params["uri"].as_str())
+        }
+        .unwrap_or("");
+        let mut path = self.documents.lock()?.opened.resolve(uri);
+        let resolve = matches!(method, "completionItem/resolve" | "codeLens/resolve");
+        let project_id = if resolve {
             params["data"]["project"].as_str().map(str::to_owned)
         } else if let Some(owner) = presentation::virtual_project(uri) {
             Some(owner.to_owned())
@@ -300,13 +305,22 @@ impl Workspace {
                 .map(str::to_owned)
         };
         let Some(project) = project_id.as_ref().and_then(|key| self.projects.get(key)) else {
-            if matches!(method, "completionItem/resolve" | "codeLens/resolve")
-                || params.get("folioProject").is_some()
-            {
+            if resolve || params.get("folioProject").is_some() {
                 return self.error(id, -32801, "project is no longer active");
             }
             return self.reply(id, &editor::empty_answer(method));
         };
+        if method == "completionItem/resolve" {
+            let Some(source) = project.completion_path(&params["data"]) else {
+                return self.error(id, -32801, "completion candidate expired");
+            };
+            path = Some(source);
+        }
+        if resolve
+            && path.as_deref().and_then(|p| self.owner_for_query(p)) != Some(&project.project_id)
+        {
+            return self.error(id, -32801, "document ownership changed; request a new item");
+        }
         if method == "textDocument/formatting" {
             return project.format_document(id, params, path, received);
         }
@@ -323,7 +337,7 @@ impl Workspace {
         self.projects
             .get_mut(&project.project_id.clone())
             .expect("routed active project")
-            .editor_request(id.clone(), method, params, received)
+            .editor_request(id.clone(), method, params, path, received)
     }
 
     fn owner_for_query(&self, path: &Path) -> Option<&str> {
