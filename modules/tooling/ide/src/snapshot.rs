@@ -115,6 +115,11 @@ impl IdeSnapshot {
     fn same_definitions(&self, next: &AnalysisView) -> bool {
         self.analysis.file_ids().eq(next.file_ids())
             && next.file_ids().all(|file| {
+                // A module and a script can share their name and byte range,
+                // but they do not share the same declaration identity.
+                if self.analysis.language(file) != next.language(file) {
+                    return false;
+                }
                 if let Some(parse) = next.folio_parse(file) {
                     // A module or an impl can change bindings without producing
                     // a separate runtime script. Require the same physical parse.

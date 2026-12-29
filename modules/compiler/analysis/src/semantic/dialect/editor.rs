@@ -4,7 +4,11 @@ use std::collections::BTreeMap;
 use folio_hir::ReceiverKind;
 
 use super::{
-    super::{cancellation::Cancellation, editor::prefix_entries, world::lineage},
+    super::{
+        cancellation::Cancellation,
+        editor::{Usage, prefix_entries},
+        world::lineage,
+    },
     AnalysisCancelled, AnalysisView, Entry, ExpressionFact, FileId, Import, MemberKind, Scope,
     SourceSpan, Symbol, Type, World, ast, base, checkpoint, key,
 };
@@ -47,11 +51,19 @@ pub(in super::super) fn completion_candidates(
         .find(|m| m.range.start <= byte && byte <= m.range.end);
     let global = fragment.kind == ast::FragmentKind::Module
         || member.is_some_and(|m| m.modifiers.has("global"));
+    let root = parse.syntax();
+    let usage = Usage::at(
+        &root,
+        byte,
+        ast::SyntaxKind::Ident,
+        ast::SyntaxKind::AssignStmt,
+        ast::SyntaxKind::is_trivia,
+    );
     let mut collector = Collector {
         world,
         scope,
         prefix,
-        usage: Usage::at(&text[byte..]),
+        usage,
         names: BTreeMap::new(),
         cancel: Cancellation::new(cancelled),
     };
@@ -75,7 +87,6 @@ pub(in super::super) fn completion_candidates(
         let state = member
             .filter(|m| matches!(m.kind, ast::MemberKind::State(_)))
             .map(|m| m.name.text.as_str());
-        collector.locals(text, file, byte)?;
         collector.members(&scope.owner, state, None, global)?;
         if !global {
             collector.intrinsics(&Type::Script(scope.owner.clone()));
@@ -83,6 +94,8 @@ pub(in super::super) fn completion_candidates(
         if collector.usage == Usage::Read {
             collector.imports_and_owners()?;
         }
+        // Locals take precedence even when an immutable binding hides a writable field.
+        collector.locals(text, file, byte)?;
     }
     checkpoint(cancelled)?;
     Ok(collector.names.into_values().collect())
@@ -90,38 +103,6 @@ pub(in super::super) fn completion_candidates(
 
 fn contains(span: SourceSpan, file: FileId, byte: usize) -> bool {
     span.file == file && span.range.start <= byte && byte <= span.range.end
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Usage {
-    Read,
-    Write,
-    Compound,
-}
-
-impl Usage {
-    fn at(after: &str) -> Self {
-        let after = after.trim_start_matches(ident_char).trim_start();
-        if ["+=", "-=", "*=", "/=", "%="]
-            .iter()
-            .any(|op| after.starts_with(op))
-        {
-            Self::Compound
-        } else if after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>") {
-            Self::Write
-        } else {
-            Self::Read
-        }
-    }
-
-    fn permits(self, entry: &Entry, caller: &str) -> bool {
-        entry.visible(caller)
-            && match self {
-                Self::Read => entry.callable() || entry.readable(caller),
-                Self::Write => entry.writable(caller),
-                Self::Compound => entry.readable(caller) && entry.writable(caller),
-            }
-    }
 }
 
 fn ident_char(c: char) -> bool { c.is_ascii_alphanumeric() || c == '_' }
@@ -170,20 +151,23 @@ impl Collector<'_> {
         {
             self.cancel.check()?;
             if fact.span.range.end == source.len() {
-                let kind = if matches!(fact.symbol, Symbol::Script(_)) {
-                    ReceiverKind::Script
-                } else {
-                    ReceiverKind::Instance
+                let kind = match fact.symbol {
+                    Symbol::Script(_) => ReceiverKind::Script,
+                    Symbol::SelfReceiver { .. } => ReceiverKind::SelfRef,
+                    Symbol::ParentReceiver { .. } => ReceiverKind::Parent,
+                    _ => ReceiverKind::Instance,
                 };
                 return Ok(Some((fact.ty.clone(), kind)));
             }
         }
         // Recovery may drop the receiver itself. Consult only bindings that are
         // valid in this fragment, never the locals or imports of a sibling impl.
-        for (scope, local) in self.world.folio.facts.locals.iter().rev() {
+        for binding in self.world.folio.facts.locals.iter().rev() {
             self.cancel.check()?;
+            let local = &binding.declaration;
             let range = local.span.range;
-            if contains(*scope, file, byte) && text.get(range.start..range.end) == Some(name) {
+            if contains(binding.scope, file, byte) && text.get(range.start..range.end) == Some(name)
+            {
                 return Ok(Some((local.ty.clone(), ReceiverKind::Instance)));
             }
         }
@@ -230,11 +214,12 @@ impl Collector<'_> {
     }
 
     fn locals(&mut self, text: &str, file: FileId, byte: usize) -> Result<(), AnalysisCancelled> {
-        for (scope, local) in &self.world.folio.facts.locals {
+        for binding in &self.world.folio.facts.locals {
             self.cancel.check()?;
-            if !contains(*scope, file, byte) {
+            if !contains(binding.scope, file, byte) {
                 continue;
             }
+            let local = &binding.declaration;
             let range = local.span.range;
             let Some(name) = text
                 .get(range.start..range.end)
@@ -242,6 +227,10 @@ impl Collector<'_> {
             else {
                 continue;
             };
+            if !self.usage.permits(true, binding.mutable) {
+                self.names.remove(name);
+                continue;
+            }
             self.names.insert(
                 name.into(),
                 CompletionCandidate {
@@ -265,7 +254,11 @@ impl Collector<'_> {
             || (entry.info.kind == MemberKind::Variable
                 && !is_global
                 && !matches!(receiver, None | Some(ReceiverKind::SelfRef)))
-            || !self.usage.permits(entry, &self.scope.owner)
+            || !entry.visible(&self.scope.owner)
+            || !self.usage.permits(
+                entry.callable() || entry.readable(&self.scope.owner),
+                !entry.callable() && entry.writable(&self.scope.owner),
+            )
         {
             return;
         }

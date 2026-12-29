@@ -128,6 +128,31 @@ fn completion_filters_private_members_and_respects_case() {
 }
 
 #[test]
+fn uppercase_self_alias_completes_globals_while_self_navigates_to_the_script() {
+    let api = "script Api; pub global fn Get(): Int => 1; pub fn GetOther(): Int => 2;";
+    let source = "script A; import Api as Self; var Field: Int = 0; fn Read(): Int => Self.Get() + self.Field;";
+    let view = sources(&[api, source]);
+    let file = FileId(1);
+    let at = source.find("Get()").unwrap() + 1;
+    let candidates = completion(view.analysis(), file, at, &|| false).unwrap();
+    assert_eq!(
+        candidates
+            .into_iter()
+            .map(|candidate| candidate.label)
+            .collect::<Vec<_>>(),
+        ["Get"]
+    );
+    let instance = source.find("self.").unwrap();
+    let declaration = definition(&view, file, instance).unwrap();
+    assert_eq!(declaration.range.start, source.find("A;").unwrap());
+    assert!(
+        references(&view, file, declaration.range.start, false)
+            .iter()
+            .any(|span| span.range.start == instance)
+    );
+}
+
+#[test]
 fn papyrus_can_only_complete_the_exported_surface_and_navigates_to_the_impl() {
     let root = "script Meter { pub global fn Secret(): Int => 9; }";
     let part = "impl Meter; export global fn Echo(value: Int): Int => value;";
@@ -160,12 +185,72 @@ fn papyrus_can_only_complete_the_exported_surface_and_navigates_to_the_impl() {
 fn rename_keeps_distinct_case_and_preserves_an_import_alias() {
     let root = "module Tools { pub fn Add(x: Int): Int => x + 1; pub fn add(x: Int): Int => x; }";
     let user = "script Meter; import Tools.Add as Next; fn Read(): Int => Next(Tools.add(2));";
-    let view = sources(&[root, user]);
+    let same = "script Client; import Tools.Add as Add; fn Use(): Int => Add(Tools.Add(1));";
+    let view = sources(&[root, user, same]);
+    for at in [same.find("Add;").unwrap(), same.find("Add(Tools").unwrap()] {
+        assert_eq!(
+            prepare_rename(&view, FileId(2), at),
+            Err(crate::RenameError::UnsupportedSymbol)
+        );
+    }
     let edits = rename(&view, FileId(0), root.find("Add").unwrap(), "Increment").unwrap();
-    assert_eq!(edits.len(), 2);
+    assert_eq!(edits.len(), 4);
     assert_eq!(edits[0].span.range.start, root.find("Add").unwrap());
     assert_eq!(edits[1].span.range.start, user.find("Add").unwrap());
     assert_eq!(edits[1].span.file, FileId(1));
+    assert_eq!(edits[2].span.range.start, same.find("Add").unwrap());
+    assert_eq!(edits[3].span.range.start, same.rfind("Add").unwrap());
+}
+
+#[test]
+fn papyrus_completion_checks_the_exported_accessor_at_the_cursor() {
+    let api = "script Meter { export property Count: Int { private set; } export property Change: Int { private get; } export property Cost: Int; }";
+    let user = "ScriptName User\nFunction Use(Meter obj)\n Int n = obj.Cost\n obj.Cost = n\n obj.Cost += n\nEndFunction\n";
+    let view = project([
+        (api, SourceLanguage::Folio),
+        (
+            user,
+            SourceLanguage::Papyrus(folio_papyrus::PapyrusDialect::Skyrim),
+        ),
+    ]);
+    let names = |part: &str| {
+        let at = user.find(part).unwrap() + 1;
+        completion(view.analysis(), FileId(1), at, &|| false)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.label)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("Cost\n"), ["Cost", "Count"]);
+    assert_eq!(names("Cost ="), ["Change", "Cost"]);
+    assert_eq!(names("Cost +="), ["Cost"]);
+}
+
+#[test]
+fn replacing_a_module_by_a_script_reindexes_the_same_name_and_range() {
+    let mut host = AnalysisHost::new();
+    let file = FileId(0);
+    host.apply_batch([InputEdit::Upsert {
+        file,
+        revision: Revision(1),
+        text: "module     A;".into(),
+        language: SourceLanguage::Folio,
+    }])
+    .unwrap();
+    let old = IdeSnapshot::new(host.view(), false);
+    let script = folio_hir::Symbol::Script("A".into());
+    assert!(crate::definition_of(&old, &script).is_none());
+    host.upsert(
+        file,
+        Revision(2),
+        "ScriptName A\n".into(),
+        folio_papyrus::PapyrusDialect::Skyrim,
+    )
+    .unwrap();
+    let current = host.view();
+    current.hir(file).unwrap();
+    let next = IdeSnapshot::with_previous(current, false, Some(&old));
+    assert_eq!(crate::definition_of(&next, &script).unwrap().file, file);
 }
 
 #[test]

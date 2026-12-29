@@ -34,7 +34,9 @@ pub(crate) fn token_range(token: &folio_papyrus::SyntaxToken) -> TextRange {
 /// Returns the script that owns a bound symbol, including locals and parameters.
 pub(crate) fn owner_script(symbol: &Symbol) -> Option<String> {
     match symbol {
-        Symbol::Script(name) | Symbol::ParentReceiver { script: name } => Some(name.clone()),
+        Symbol::Script(name)
+        | Symbol::SelfReceiver { script: name }
+        | Symbol::ParentReceiver { script: name } => Some(name.clone()),
         Symbol::Member { script, .. }
         | Symbol::StateMember { script, .. }
         | Symbol::PropertyAccessor { script, .. } => Some(script.clone()),
@@ -193,7 +195,9 @@ pub(crate) fn describe_symbol(script: &Script, symbol: &Symbol, ty: &Type) -> St
         signature(member)
     } else {
         match symbol {
-            Symbol::Script(name) => format!("script {name}"),
+            Symbol::Script(name) | Symbol::SelfReceiver { script: name } => {
+                format!("script {name}")
+            },
             Symbol::Intrinsic { name } => crate::presentation::intrinsic_hover(name, None)
                 .map_or_else(
                     || format!("{name}: {}", display_type(ty)),
@@ -298,7 +302,9 @@ pub struct SemanticToken {
 
 fn classify(index: &MemberIndex<'_>, symbol: &Symbol) -> (SemanticTokenKind, bool) {
     let kind = match symbol {
-        Symbol::Script(_) | Symbol::ParentReceiver { .. } => SemanticTokenKind::Class,
+        Symbol::Script(_) | Symbol::SelfReceiver { .. } | Symbol::ParentReceiver { .. } => {
+            SemanticTokenKind::Class
+        },
         Symbol::Intrinsic { .. } => SemanticTokenKind::Method,
         Symbol::Member { .. } | Symbol::StateMember { .. } | Symbol::PropertyAccessor { .. } => {
             match index.get(symbol).map(|item| &item.kind) {

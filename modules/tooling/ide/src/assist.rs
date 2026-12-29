@@ -227,7 +227,9 @@ fn present_candidates(
                 .spelling
                 .unwrap_or_else(|| name(&candidate.symbol).to_owned());
             let kind = match &candidate.symbol {
-                Symbol::Script(_) | Symbol::ParentReceiver { .. } => 7,
+                Symbol::Script(_) | Symbol::SelfReceiver { .. } | Symbol::ParentReceiver { .. } => {
+                    7
+                },
                 Symbol::Parameter { .. }
                 | Symbol::Local { .. }
                 | Symbol::Member {

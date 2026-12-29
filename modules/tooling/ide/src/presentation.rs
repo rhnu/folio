@@ -116,33 +116,34 @@ pub(crate) fn hover_at_definition(
         return source_hover(view, symbol, at, owner);
     }
     let mut details = Vec::new();
-    let (declaration, documentation) = if let Symbol::Script(name) = symbol {
-        let external = view.analysis.external_script(name)?;
-        (script_header(external), external.documentation.clone())
-    } else {
-        let member = external_member(view, symbol)?;
-        if matches!(member.data, MemberData::UnknownCallable { .. }) {
-            details.push("Callable kind was not recoverable from PEX".into());
-        }
-        let unknown = member
-            .parameters()
-            .iter()
-            .filter(|parameter| {
-                matches!(
-                    parameter.default,
-                    folio_format_declarations::ParameterDefault::Unknown
-                )
-            })
-            .map(|parameter| parameter.name.as_str())
-            .collect::<Vec<_>>();
-        if !unknown.is_empty() {
-            details.push(format!(
-                "Defaults not recoverable from PEX: {}",
-                unknown.join(", ")
-            ));
-        }
-        (member_declaration(member), member.documentation.clone())
-    };
+    let (declaration, documentation) =
+        if let Symbol::Script(name) | Symbol::SelfReceiver { script: name } = symbol {
+            let external = view.analysis.external_script(name)?;
+            (script_header(external), external.documentation.clone())
+        } else {
+            let member = external_member(view, symbol)?;
+            if matches!(member.data, MemberData::UnknownCallable { .. }) {
+                details.push("Callable kind was not recoverable from PEX".into());
+            }
+            let unknown = member
+                .parameters()
+                .iter()
+                .filter(|parameter| {
+                    matches!(
+                        parameter.default,
+                        folio_format_declarations::ParameterDefault::Unknown
+                    )
+                })
+                .map(|parameter| parameter.name.as_str())
+                .collect::<Vec<_>>();
+            if !unknown.is_empty() {
+                details.push(format!(
+                    "Defaults not recoverable from PEX: {}",
+                    unknown.join(", ")
+                ));
+            }
+            (member_declaration(member), member.documentation.clone())
+        };
     Some(Hover {
         content: declaration.clone(),
         symbol: Some(symbol.clone()),

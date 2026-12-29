@@ -59,13 +59,23 @@ fn incomplete_nullable_receiver_uses_local_binding_and_arrays_keep_exact_case() 
 #[test]
 fn accessors_are_checked_for_reads_writes_and_updates() {
     let script = "script Meter { pub property Visible: Int { private set; } pub property Value: Int; pub property Valve: Int { private get; } }";
-    let user = "script Client; fn F(target: Meter) { let n = target.Value; target.Value = 1; target.Value += 1; }";
+    let user = "script Client; fn F(target: Meter) { let n = target.Value; target.Value /* a */ = 1; target.Value // b\n += 1; }";
     let view = view(&[script, user]);
     let file = FileId(1);
     let at = |s: &str| user.find(s).unwrap();
     assert_eq!(names(&view, file, at("Value;"), "V"), ["Value", "Visible"]);
-    assert_eq!(names(&view, file, at("Value ="), "V"), ["Value", "Valve"]);
-    assert_eq!(names(&view, file, at("Value +="), "V"), ["Value"]);
+    assert_eq!(names(&view, file, at("Value /*"), "V"), ["Value", "Valve"]);
+    assert_eq!(names(&view, file, at("Value //"), "V"), ["Value"]);
+}
+
+#[test]
+fn assignments_keep_only_mutable_bindings_after_shadowing() {
+    let source = "script A; var Count: Int = 0; fn F(Cap: Int) { let Count = 1; var Current = 0; Current += Cap + Count; }";
+    let view = view(&[source]);
+    assert_eq!(
+        names(&view, FileId(0), source.find("Current +=").unwrap(), "C"),
+        ["Current"]
+    );
 }
 
 #[test]

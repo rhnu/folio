@@ -38,6 +38,13 @@ pub(crate) fn completion_candidates(
         return Ok(Vec::new());
     };
     let root = parse.syntax();
+    let usage = Usage::at(
+        &root,
+        byte,
+        SyntaxKind::Ident,
+        SyntaxKind::AssignmentStmt,
+        SyntaxKind::is_trivia,
+    );
     let callable = byte
         .try_into()
         .ok()
@@ -70,6 +77,9 @@ pub(crate) fn completion_candidates(
     let globals_only = kind == Some(ReceiverKind::Script) || (kind.is_none() && context_global);
     let receiver = receiver.map(|fact| &fact.ty);
     if let Some(receiver @ Type::Array(_)) = receiver {
+        if usage != Usage::Read {
+            return Ok(Vec::new());
+        }
         for candidate in crate::intrinsics::intrinsic_candidates(receiver, prefix) {
             collector
                 .names
@@ -89,18 +99,71 @@ pub(crate) fn completion_candidates(
     let state = callable
         .as_ref()
         .and_then(|node| enclosing_name(node, SyntaxKind::StateDecl, "state"));
-    collector.collect_members(receiver_name, state.as_deref(), kind, globals_only)?;
-    if receiver.is_none() {
+    collector.collect_members(receiver_name, state.as_deref(), kind, globals_only, usage)?;
+    if receiver.is_none() && usage == Usage::Read {
         let imports = view
             .located_declarations(file)
             .expect("semantic source files retain declaration inputs");
         collector.collect_globals(&imports)?;
     }
-    if !globals_only {
+    if !globals_only && usage == Usage::Read {
         collector.collect_state_methods(receiver_name);
     }
     checkpoint(cancelled)?;
     Ok(collector.names.into_values().flatten().collect())
+}
+
+/// Only an assignment operator belonging to an assignment statement makes
+/// the preceding name a write. This excludes named arguments and defaults.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Usage {
+    Read,
+    Write,
+    Compound,
+}
+
+impl Usage {
+    pub(super) fn at<L: rowan::Language>(
+        root: &rowan::SyntaxNode<L>,
+        byte: usize,
+        ident: L::Kind,
+        assignment: L::Kind,
+        trivia: fn(L::Kind) -> bool,
+    ) -> Self {
+        let mut next = byte
+            .try_into()
+            .ok()
+            .filter(|offset| *offset <= root.text_range().end())
+            .and_then(|offset| root.token_at_offset(offset).right_biased());
+        if let Some(token) = &next
+            && token.kind() == ident
+        {
+            next = token.next_token();
+        }
+        while let Some(token) = next {
+            if trivia(token.kind()) {
+                next = token.next_token();
+                continue;
+            }
+            if token.parent().is_some_and(|node| node.kind() == assignment) {
+                return match token.text() {
+                    "=" => Self::Write,
+                    "+=" | "-=" | "*=" | "/=" | "%=" => Self::Compound,
+                    _ => Self::Read,
+                };
+            }
+            break;
+        }
+        Self::Read
+    }
+
+    pub(super) fn permits(self, readable: bool, writable: bool) -> bool {
+        match self {
+            Self::Read => readable,
+            Self::Write => writable,
+            Self::Compound => readable && writable,
+        }
+    }
 }
 
 /// Candidate identity and cancellation are shared across completion lookup priorities.
@@ -223,6 +286,7 @@ impl<'a> CandidateCollector<'a> {
         state: Option<&str>,
         receiver: Option<ReceiverKind>,
         globals_only: bool,
+        usage: Usage,
     ) -> Result<(), AnalysisCancelled> {
         let mut lineage = Some(key(receiver_name));
         let mut visited = BTreeSet::new();
@@ -270,13 +334,16 @@ impl<'a> CandidateCollector<'a> {
                 None
             } else {
                 lookup_member(self.world, receiver_name, member_name, receiver).filter(|(_, m)| {
-                    m.kind == super::MemberKind::Property
+                    (m.kind == super::MemberKind::Property
+                        && usage.permits(m.property.readable(), !m.property.read_only()))
                         || (m.kind == super::MemberKind::Variable
                             && matches!(receiver, None | Some(ReceiverKind::SelfRef)))
                 })
             };
             for (script, member) in ordinary.into_iter().chain(callable.filter(|(_, m)| {
-                if globals_only {
+                if usage != Usage::Read {
+                    false
+                } else if globals_only {
                     m.global
                 } else {
                     receiver.is_none() || !m.global
@@ -400,6 +467,7 @@ pub(super) fn prefix_entries<'a, T>(
 
 fn symbol_name(symbol: &Symbol) -> &str {
     match symbol {
+        Symbol::SelfReceiver { .. } => "Self",
         Symbol::ParentReceiver { .. } => "Parent",
         Symbol::Script(name)
         | Symbol::Intrinsic { name }

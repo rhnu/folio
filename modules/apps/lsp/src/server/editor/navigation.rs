@@ -210,7 +210,7 @@ impl QueryContext {
                 (!runtime).then_some(name.span)
             });
         if self.commands
-            && !matches!(symbol, Symbol::Script(_))
+            && !matches!(symbol, Symbol::Script(_) | Symbol::SelfReceiver { .. })
             && let Some(location) = module.and_then(|at| self.source_location(at)).or_else(|| {
                 let owner = folio_ide::symbol_script(symbol)?;
                 self.declaration_location(&Symbol::Script(owner.into()))
@@ -244,6 +244,7 @@ impl QueryContext {
                 && matches!(
                     symbol,
                     Symbol::Script(_)
+                        | Symbol::SelfReceiver { .. }
                         | Symbol::Member {
                             namespace: MemberNamespace::Callable,
                             ..

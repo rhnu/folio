@@ -371,7 +371,7 @@ impl QueryContext {
                 };
                 let title = if kind == "references" {
                     format!("{count} project references")
-                } else if matches!(symbol, Symbol::Script(_)) {
+                } else if matches!(symbol, Symbol::Script(_) | Symbol::SelfReceiver { .. }) {
                     format!("{count} derived scripts")
                 } else {
                     format!("{count} overrides")

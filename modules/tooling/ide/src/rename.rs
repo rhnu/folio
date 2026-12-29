@@ -70,9 +70,7 @@ pub fn prepare_rename(
         .ok_or(RenameError::UnsupportedSymbol)?;
     let spelling =
         crate::folio::spelling(&view.analysis, definition).ok_or(RenameError::UnverifiableEdit)?;
-    if view.analysis.language(file) == Some(SourceLanguage::Folio)
-        && crate::folio::spelling(&view.analysis, target.span) != Some(spelling)
-    {
+    if crate::folio::import_alias(view, target.span, definition) {
         // An explicit import alias needs a different edit from its target.
         return Err(RenameError::UnsupportedSymbol);
     }
@@ -168,10 +166,7 @@ pub fn rename(
     };
     let mut spans = navigation::references_to(view, &occurrence, true);
     // A use of "import A.Work as Run" retains the local spelling "Run".
-    spans.retain(|at| {
-        view.analysis.language(at.file) != Some(SourceLanguage::Folio)
-            || crate::folio::spelling(&view.analysis, *at) == Some(target.placeholder.as_str())
-    });
+    spans.retain(|at| !crate::folio::import_alias(view, *at, target.definition));
     if spans.is_empty() {
         return Err(RenameError::UnverifiableEdit);
     }

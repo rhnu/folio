@@ -15,6 +15,7 @@ pub struct SymbolOccurrence {
 pub(crate) fn name(symbol: &Symbol) -> &str {
     match symbol {
         Symbol::Script(name)
+        | Symbol::SelfReceiver { script: name }
         | Symbol::ParentReceiver { script: name }
         | Symbol::Intrinsic { name }
         | Symbol::Member { name, .. }

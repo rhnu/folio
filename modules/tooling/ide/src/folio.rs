@@ -86,6 +86,47 @@ pub(crate) fn spelling(view: &AnalysisView, span: SourceSpan) -> Option<&str> {
     view.text(span.file)?.get(span.range.start..span.range.end)
 }
 
+/// A named import can deliberately pin the original spelling (`A.F as F`).
+/// Only its alias and bare uses keep that spelling. Qualified calls and the
+/// imported path still have to follow a rename of the underlying declaration.
+pub(crate) fn import_alias(view: &IdeSnapshot, at: SourceSpan, definition: SourceSpan) -> bool {
+    let Some(parse) = view.analysis.folio_parse(at.file) else {
+        return false;
+    };
+    let Some(fragment) = parse
+        .fragments
+        .iter()
+        .find(|f| f.range.start <= at.range.start && at.range.end <= f.range.end)
+    else {
+        return false;
+    };
+    let Some(name) = spelling(&view.analysis, at) else {
+        return false;
+    };
+    let Some(alias) = fragment
+        .imports
+        .iter()
+        .filter_map(|i| i.alias.as_ref())
+        .find(|a| a.text == name)
+    else {
+        return false;
+    };
+    if alias.range == at.range {
+        return true;
+    }
+    let unqualified = at
+        .range
+        .start
+        .try_into()
+        .ok()
+        .and_then(|offset| parse.syntax().token_at_offset(offset).right_biased())
+        .and_then(|token| token.parent())
+        .is_some_and(|parent| parent.kind() == K::NameExpr);
+    unqualified
+        && crate::symbol_at(view, at.file, alias.range.start)
+            .is_some_and(|item| item.definition == Some(definition))
+}
+
 /// Extract a declaration without rewriting source identifiers into backend names.
 /// Nested parameter defaults and types are part of the header.
 fn header(parse: &Parse, source: &str, range: TextRange) -> Option<String> {
@@ -154,7 +195,7 @@ pub(crate) fn source_hover(
     let mut details = Vec::new();
     if let Some(fact) = definition
         && !matches!(fact.ty, Type::Error | Type::Void | Type::None)
-        && !matches!(symbol, Symbol::Script(_))
+        && !matches!(symbol, Symbol::Script(_) | Symbol::SelfReceiver { .. })
     {
         details.push(format!("Type: {}", display_type(&fact.ty)));
     }
@@ -207,7 +248,9 @@ fn classify(view: &IdeSnapshot, item: &folio_analysis::FolioOccurrence) -> (Toke
         {
             Token::Namespace
         },
-        Symbol::Script(_) | Symbol::ParentReceiver { .. } => Token::Class,
+        Symbol::Script(_) | Symbol::SelfReceiver { .. } | Symbol::ParentReceiver { .. } => {
+            Token::Class
+        },
         Symbol::Parameter { .. } => Token::Parameter,
         Symbol::Local { .. }
         | Symbol::Member {

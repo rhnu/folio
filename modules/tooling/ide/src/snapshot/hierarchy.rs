@@ -268,7 +268,9 @@ impl HierarchyIndex {
             return None;
         }
         let mut result = match target {
-            Symbol::Script(name) => self.descendants(view, name)?,
+            Symbol::Script(name) | Symbol::SelfReceiver { script: name } => {
+                self.descendants(view, name)?
+            },
             Symbol::Member {
                 namespace: MemberNamespace::Callable,
                 script: owner,

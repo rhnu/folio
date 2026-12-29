@@ -12,6 +12,7 @@ use crate::{DeclarationDocument, Hover, IdeSnapshot, language_help, symbols::dec
 pub fn symbol_script(symbol: &Symbol) -> Option<&str> {
     match symbol {
         Symbol::Script(script)
+        | Symbol::SelfReceiver { script }
         | Symbol::ParentReceiver { script }
         | Symbol::Member { script, .. }
         | Symbol::StateMember { script, .. } => Some(script),
