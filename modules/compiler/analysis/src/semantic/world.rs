@@ -634,6 +634,10 @@ fn inherits(world: &World, subtype: &str, supertype: &str) -> bool {
 }
 
 pub(super) fn assignable(world: &World, actual: &Type, expected: &Type) -> bool {
+    // Void describes a statement result. It supplies no value, even to another void call.
+    if matches!(actual, Type::Void) || matches!(expected, Type::Void) {
+        return false;
+    }
     if actual.same_type(expected)
         || matches!(actual, Type::Error)
         || matches!(expected, Type::Error)

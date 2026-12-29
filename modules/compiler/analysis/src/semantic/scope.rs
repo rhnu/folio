@@ -92,7 +92,15 @@ impl Scope<'_> {
             SyntaxKind::ReturnStmt => {
                 let value = direct_expression(&node).map(|expr| self.expr(&expr));
                 if let Some(value) = value {
-                    self.expect(value, &self.member.ty, "semantic.return-type");
+                    if self.member.ty == Type::Void {
+                        self.issue(
+                            "semantic.return-type",
+                            "a function or event without a return type requires a bare Return",
+                            self.nodes[value].span,
+                        );
+                    } else {
+                        self.expect(value, &self.member.ty, "semantic.return-type");
+                    }
                 } else if self.member.ty != Type::Void {
                     self.issue(
                         "semantic.missing-return-value",

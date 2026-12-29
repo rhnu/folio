@@ -30,6 +30,29 @@ fn analyze_sources(sources: &[&str]) -> (Vec<Diagnostic>, Vec<Script>) {
 }
 
 #[test]
+fn void_calls_are_statements_even_in_unreachable_code() {
+    for prefix in ["", "Return\n"] {
+        let text = format!(
+            "ScriptName Example\nFunction Tick() Native\nFunction Test()\n{prefix}Tick()\nReturn Tick()\nBool same = Tick() == Tick()\nEndFunction\n"
+        );
+        let (issues, _) = analyze_sources(&[&text]);
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        for expected in ["semantic.return-type", "semantic.operator-type"] {
+            assert!(
+                issues
+                    .iter()
+                    .any(|d| d.code == expected && d.primary.is_some()),
+                "{issues:?}"
+            );
+        }
+    }
+    let (valid, _) = analyze_sources(&[
+        "ScriptName Example\nFunction Tick() Native\nEvent Run()\nTick()\nReturn\nEndEvent\n",
+    ]);
+    assert!(valid.is_empty(), "{valid:?}");
+}
+
+#[test]
 fn contextual_string_conversions_and_explicit_scalar_casts_are_typed() {
     let (diagnostics, scripts) = analyze_sources(&[
         "ScriptName Conversions\nFunction Take(String text) Native\nString Function Run()\n String text = 1\n text = True\n Take(Self)\n Int integer = True As Int\n Float real = \"1.5\" As Float\n String[] values\n text = values\n Return integer\nEndFunction\n",
