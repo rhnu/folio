@@ -43,8 +43,8 @@ tracing-subscriber = { version = "0.3.24", features = [
 ] }
 rowan = "0.17.0"
 encoding_rs = "0.8.44"
-flate2 = "1.1.11"
-salsa = "0.28.7"
+flate2 = "1.2.0"
+salsa = "0.29.0"
 
 [profile.release]
 opt-level = "z"
