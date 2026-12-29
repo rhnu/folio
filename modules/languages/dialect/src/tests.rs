@@ -1,0 +1,305 @@
+use crate::{
+    Body, ExprKind, FragmentKind, MemberKind, Parse, StmtKind, SyntaxErrorKind, SyntaxKind,
+    is_identifier, lex, parse,
+};
+
+fn checked(text: &str) -> Parse {
+    let result = parse(text);
+    assert_eq!(result.syntax().text().to_string(), text);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    result
+}
+
+#[test]
+fn tokens_keep_utf8_comments_escapes_and_operator_boundaries() {
+    let text = r#"var title = "名称 \" //"; /* 层 /* 内 */ */ x?.a ?? 0xFf + 0.25"#;
+    let tokens = lex(text);
+    assert_eq!(
+        tokens.iter().map(|t| t.text(text)).collect::<String>(),
+        text
+    );
+    let operators = tokens
+        .iter()
+        .filter(|t| matches!(t.kind, SyntaxKind::SafeDot | SyntaxKind::Coalesce))
+        .map(|t| t.text(text))
+        .collect::<Vec<_>>();
+    assert_eq!(operators, ["?.", "??"]);
+    assert_eq!(
+        tokens
+            .iter()
+            .filter(|t| t.kind == SyntaxKind::Comment)
+            .count(),
+        1
+    );
+    assert!(is_identifier("Script"));
+    assert!(!is_identifier("script"));
+}
+
+#[test]
+fn fragments_are_located_and_own_their_imports_and_members() {
+    let source = r"// 不生成脚本
+        module Tools { pub inline fn Add(x: Int): Int => x + 1; }
+        @hidden script Charges : Quest {
+            @editor export property Remaining: Int = 3 { private set; }
+        }
+        impl Charges {
+            import Tools.Add as Next;
+            pub property IsEmpty: Bool => Remaining == 0;
+        }
+        impl Charges { import Debug.Trace as Log; }
+        script Other {}
+    ";
+    let parsed = checked(source);
+    let [tools, charges, first, second, other] = parsed.fragments.as_slice() else {
+        panic!()
+    };
+    assert_eq!(tools.kind, FragmentKind::Module);
+    assert!(tools.members[0].modifiers.has("inline"));
+    assert_eq!(charges.parent.as_ref().unwrap().text, "Quest");
+    assert!(charges.modifiers.annotated("hidden"));
+    assert_eq!(
+        &source[charges.name.range.start..charges.name.range.end],
+        "Charges"
+    );
+    assert_eq!(charges.imports.len(), 0);
+    assert!(charges.members[0].modifiers.annotated("editor"));
+    let MemberKind::Property(stored) = &charges.members[0].kind else {
+        panic!()
+    };
+    assert!(stored.initializer.is_some());
+    assert!(stored.accessors[0].modifiers.has("private"));
+    assert_eq!(first.kind, FragmentKind::Impl);
+    assert_eq!(first.imports[0].alias.as_ref().unwrap().text, "Next");
+    assert_eq!(second.imports[0].alias.as_ref().unwrap().text, "Log");
+    let MemberKind::Property(calculated) = &first.members[0].kind else {
+        panic!()
+    };
+    assert!(calculated.computed.is_some());
+    assert_eq!(other.name.text, "Other");
+}
+
+#[test]
+fn file_scoped_fragments_extend_to_eof_and_cannot_mix() {
+    for keyword in ["script", "impl", "module"] {
+        let source = format!("{keyword} Example; import Tools;\n// trailing\n");
+        let parsed = checked(&source);
+        assert!(parsed.fragments[0].file_scoped);
+        assert_eq!(parsed.fragments[0].range.end, source.len());
+    }
+    for source in [
+        "script A; impl A {}",
+        "module X {} script A;",
+        "impl A; impl A;",
+    ] {
+        let parsed = parse(source);
+        assert!(
+            parsed
+                .errors
+                .iter()
+                .any(|e| e.kind == SyntaxErrorKind::MixedScopes)
+        );
+        assert_eq!(parsed.fragments.len(), 2);
+    }
+}
+
+#[test]
+fn statements_keep_early_exit_and_tail_values_distinct() {
+    let source = r"script Costs;
+        fn Cost(actor: Actor?): Int {
+            let target = actor else { return 0; };
+            let x = if target.IsInCombat() { 2 } else { 1 };
+            target.GetLevel()
+                 * x
+        }
+        fn Update() { Cost(none); }
+    ";
+    let parsed = checked(source);
+    let members = &parsed.fragments[0].members;
+    let MemberKind::Function(cost) = &members[0].kind else {
+        panic!()
+    };
+    assert!(cost.parameters[0].ty.nullable);
+    let Body::Block(block) = &cost.body else {
+        panic!()
+    };
+    let StmtKind::Local {
+        otherwise: Some(failure),
+        ..
+    } = &block.statements[0].kind
+    else {
+        panic!()
+    };
+    assert!(matches!(
+        failure.statements[0].kind,
+        StmtKind::Return(Some(_))
+    ));
+    let StmtKind::Local { binding, .. } = &block.statements[1].kind else {
+        panic!()
+    };
+    assert!(matches!(
+        binding.initializer.as_ref().unwrap().kind,
+        ExprKind::If { .. }
+    ));
+    assert!(matches!(&block.tail.as_ref().unwrap().kind, ExprKind::Binary { op, .. } if op == "*"));
+    let MemberKind::Function(update) = &members[1].kind else {
+        panic!()
+    };
+    let Body::Block(block) = &update.body else {
+        panic!()
+    };
+    assert!(block.tail.is_none());
+    assert_eq!(block.statements.len(), 1);
+}
+
+#[test]
+fn parse_accessors_states_and_papyrus_operations() {
+    let parsed = checked(
+        r#"script Child : Base {
+        global native fn Resolve(id: Int = -1): Actor?;
+        var data: Int[];
+        property First: Int {
+            get => data[0];
+            set(next) { data[0] = next; }
+        }
+        override fn Start() {
+            self.data = new Int[5];
+            while data[0] < 5 { data[0] += 1; }
+            parent.Start();
+        }
+        auto state Active {
+            override event OnInit() { Debug.Trace("ready"); }
+        }
+    }"#,
+    );
+    let items = &parsed.fragments[0].members;
+    let MemberKind::Function(function) = &items[0].kind else {
+        panic!()
+    };
+    assert!(items[0].modifiers.has("native"));
+    assert!(function.parameters[0].default.is_some());
+    let MemberKind::Binding(binding) = &items[1].kind else {
+        panic!()
+    };
+    assert!(binding.ty.as_ref().unwrap().array);
+    let MemberKind::Property(property) = &items[2].kind else {
+        panic!()
+    };
+    assert_eq!(
+        property.accessors[1].parameter.as_ref().unwrap().text,
+        "next"
+    );
+    let MemberKind::State(state) = &items[4].kind else {
+        panic!()
+    };
+    assert!(matches!(&state[0].kind, MemberKind::Event(_)));
+}
+
+#[test]
+fn preserve_labels_safe_receivers_and_expression_precedence() {
+    let parsed = checked(
+        r"module Helpers;
+        fn Probe() => (Find(id = 2) as Actor?)?.Query() ?? 2 + 3 * 4 ?? 5;
+    ",
+    );
+    let MemberKind::Function(function) = &parsed.fragments[0].members[0].kind else {
+        panic!()
+    };
+    let Body::Expr(expr) = &function.body else {
+        panic!()
+    };
+    let ExprKind::Binary { left, right, op } = &expr.kind else {
+        panic!()
+    };
+    assert_eq!(op, "??");
+    let ExprKind::Call { callee, .. } = &left.kind else {
+        panic!()
+    };
+    let ExprKind::Member {
+        receiver,
+        safe: true,
+        ..
+    } = &callee.kind
+    else {
+        panic!()
+    };
+    let ExprKind::Cast { value, ty } = &receiver.kind else {
+        panic!()
+    };
+    assert!(ty.nullable);
+    let ExprKind::Call { arguments, .. } = &value.kind else {
+        panic!()
+    };
+    assert_eq!(arguments[0].label.as_ref().unwrap().text, "id");
+    let ExprKind::Binary { left, op, .. } = &right.kind else {
+        panic!()
+    };
+    assert_eq!(op, "??");
+    let ExprKind::Binary { right, op, .. } = &left.kind else {
+        panic!()
+    };
+    assert_eq!(op, "+");
+    assert!(matches!(&right.kind, ExprKind::Binary { op, .. } if op == "*"));
+}
+
+#[test]
+fn malformed_input_retains_later_members_and_fragments() {
+    let text = "script A { fn F() { let i = ; } fn G() {} }\nscript B { } /*";
+    let parsed = parse(text);
+    assert_eq!(parsed.syntax().text().to_string(), text);
+    assert!(
+        parsed
+            .errors
+            .iter()
+            .any(|e| e.kind == SyntaxErrorKind::Missing)
+    );
+    assert!(
+        parsed
+            .errors
+            .iter()
+            .any(|e| e.kind == SyntaxErrorKind::UnclosedComment)
+    );
+    assert_eq!(parsed.fragments[0].members[1].name.text, "G");
+    assert_eq!(parsed.fragments[1].name.text, "B");
+    assert!(
+        parsed
+            .syntax()
+            .descendants()
+            .any(|n| n.kind() == SyntaxKind::Error)
+    );
+    for invalid in [
+        "script X { fn F(){ x()\ny(); } }",
+        "impl X; fn F() => \"unterminated\n;",
+        "script X { fn F() { return 0 } }",
+        "script X; @ fn F() { , @ }",
+        "impl X { property P: Int { set(next { value = next; }",
+    ] {
+        let result = parse(invalid);
+        assert_eq!(result.syntax().text().to_string(), invalid);
+        assert!(!result.errors.is_empty(), "{invalid}");
+    }
+}
+
+#[test]
+fn nesting_recovery_is_local_to_the_offending_expression() {
+    let levels = 250;
+    for deep in [
+        format!("{}1", "-".repeat(levels)),
+        format!("{}1{}", "F(".repeat(levels), ")".repeat(levels)),
+        format!("1{}", "+1".repeat(levels)),
+        format!("x{}", ".y".repeat(levels)),
+        format!("{}1{}", "{".repeat(levels), "}".repeat(levels)),
+        format!("{}1{}", "if x {".repeat(levels), "}".repeat(levels)),
+    ] {
+        let text = format!("script A; fn Test() => {deep}; fn After() {{}}");
+        let result = parse(&text);
+        assert_eq!(result.syntax().text().to_string(), text);
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|e| e.kind == SyntaxErrorKind::NestingLimit)
+        );
+        assert_eq!(result.fragments[0].members[1].name.text, "After");
+    }
+    checked(&format!("script A; fn F() {{ {} }}", "x();".repeat(levels)));
+}

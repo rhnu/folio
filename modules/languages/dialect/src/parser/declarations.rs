@@ -1,0 +1,340 @@
+use super::{K, MAX_NESTING, Parser, SyntaxErrorKind};
+use crate::{
+    Accessor, Binding, BindingKind, Body, Fragment, FragmentKind, Function, Import, Member,
+    MemberKind, Modifiers, Parameter, Property, TypeRef,
+};
+
+fn modifier(word: &str) -> bool {
+    matches!(
+        word,
+        "pub" | "export" | "private" | "override" | "inline" | "auto" | "global" | "native"
+    )
+}
+
+pub(super) fn fragment_keyword(word: &str) -> bool {
+    matches!(word, "script" | "impl" | "module")
+}
+
+impl Parser<'_> {
+    pub(super) fn fragments(&mut self) -> Vec<Fragment> {
+        let mut fragments = Vec::new();
+        let mut file_scope = false;
+        while self.current().is_some() {
+            let start = self.start();
+            let checkpoint = self.mark();
+            let modifiers = self.modifiers();
+            let (kind, node) = match self.text() {
+                "script" => (FragmentKind::Script, K::ScriptDecl),
+                "impl" => (FragmentKind::Impl, K::ImplDecl),
+                "module" => (FragmentKind::Module, K::ModuleDecl),
+                _ => {
+                    self.unexpected("expected a script, impl or module declaration");
+                    continue;
+                }
+            };
+            self.wrap(checkpoint, node);
+            self.bump();
+            let name = self.name("expected a declaration name");
+            let parent = if kind == FragmentKind::Script && self.eat(K::Colon) {
+                Some(self.name("expected a parent script"))
+            } else {
+                None
+            };
+            let file_scoped = self.eat(K::Semicolon);
+            if file_scope || (file_scoped && !fragments.is_empty()) {
+                self.report(
+                    SyntaxErrorKind::MixedScopes,
+                    self.range(start),
+                    "a file-scoped declaration must be the only declaration in its file",
+                );
+            }
+            file_scope |= file_scoped;
+            if !file_scoped {
+                self.expect(K::LBrace, "expected '{' or ';' after declaration");
+            }
+            let mut imports = Vec::new();
+            let mut members = Vec::new();
+            while self.current().is_some()
+                && !self.at(K::RBrace)
+                && !fragment_keyword(self.declaration_word())
+            {
+                if self.text() == "import" {
+                    imports.push(self.import());
+                } else if let Some(member) = self.member() {
+                    members.push(member);
+                }
+            }
+            let mut range = self.range(start);
+            if !file_scoped {
+                self.expect(K::RBrace, "expected '}' after declaration");
+                range = self.range(start);
+            } else if self.current().is_none() {
+                self.trivia();
+                range.end = self.source.len();
+            }
+            self.finish();
+            fragments.push(Fragment {
+                kind,
+                name,
+                parent,
+                file_scoped,
+                modifiers,
+                imports,
+                members,
+                range,
+            });
+        }
+        fragments
+    }
+
+    /// Recognize a sibling even when a preceding block's closing brace is missing.
+    fn declaration_word(&self) -> &str {
+        let mut words = self.significant().peekable();
+        while let Some(token) = words.next() {
+            let word = token.text(self.source);
+            if token.kind == K::At {
+                words.next_if(|name| name.kind == K::Ident);
+            } else if !modifier(word) {
+                return word;
+            }
+        }
+        ""
+    }
+
+    fn modifiers(&mut self) -> Modifiers {
+        let mut result = Modifiers::default();
+        loop {
+            if self.at(K::At) {
+                self.begin(K::Annotation);
+                self.bump();
+                if self.at(K::Ident) {
+                    result.annotations.push(self.word());
+                } else {
+                    self.missing("expected annotation name");
+                }
+                self.finish();
+            } else if modifier(self.text()) {
+                result.keywords.push(self.word());
+            } else {
+                return result;
+            }
+        }
+    }
+
+    fn import(&mut self) -> Import {
+        let start = self.start();
+        self.begin(K::ImportDecl);
+        self.bump();
+        let mut path = vec![self.name("expected an import path")];
+        while self.eat(K::Dot) {
+            path.push(self.name("expected name after '.'"));
+        }
+        let alias = self
+            .eat_word("as")
+            .then(|| self.name("expected import alias"));
+        self.expect(K::Semicolon, "expected ';' after import");
+        self.finish();
+        Import {
+            path,
+            alias,
+            range: self.range(start),
+        }
+    }
+
+    fn member(&mut self) -> Option<Member> {
+        let start = self.start();
+        let checkpoint = self.mark();
+        let modifiers = self.modifiers();
+        let keyword = self.text();
+        let node = match keyword {
+            "fn" => K::FunctionDecl,
+            "event" => K::EventDecl,
+            "property" => K::PropertyDecl,
+            "state" => K::StateDecl,
+            "var" | "let" | "const" => K::BindingDecl,
+            _ => {
+                if self.at(K::RBrace) {
+                    self.missing("expected a member after modifiers");
+                } else {
+                    self.unexpected("expected a member declaration");
+                }
+                return None;
+            }
+        };
+        self.wrap(checkpoint, node);
+        self.bump();
+        let name = self.name("expected member name");
+        let kind = match node {
+            K::FunctionDecl => MemberKind::Function(self.function()),
+            K::EventDecl => MemberKind::Event(self.function()),
+            K::PropertyDecl => MemberKind::Property(self.property()),
+            K::StateDecl => MemberKind::State(self.state()),
+            _ => {
+                let binding = self.binding(keyword, MAX_NESTING);
+                self.expect(K::Semicolon, "expected ';' after binding");
+                MemberKind::Binding(binding)
+            }
+        };
+        self.finish();
+        Some(Member {
+            name,
+            modifiers,
+            kind,
+            range: self.range(start),
+        })
+    }
+
+    fn state(&mut self) -> Vec<Member> {
+        let mut members = Vec::new();
+        if !self.expect(K::LBrace, "expected '{' after state name") {
+            return members;
+        }
+        while self.current().is_some() && !self.at(K::RBrace) {
+            if !matches!(self.declaration_word(), "fn" | "event") {
+                break;
+            }
+            if let Some(member) = self.member() {
+                members.push(member);
+            }
+        }
+        self.expect(K::RBrace, "expected '}' after state functions and events");
+        members
+    }
+
+    fn function(&mut self) -> Function {
+        self.begin(K::ParameterList);
+        let mut parameters = Vec::new();
+        if self.expect(K::LParen, "expected '(' before parameters") {
+            while self.current().is_some() && !self.at(K::RParen) {
+                let start = self.start();
+                self.begin(K::Parameter);
+                let name = self.name("expected parameter name");
+                self.expect(K::Colon, "expected ':' after parameter name");
+                let ty = self.type_ref(true);
+                let default = self.eat(K::Equals).then(|| self.expression(MAX_NESTING));
+                self.finish();
+                parameters.push(Parameter {
+                    name,
+                    ty,
+                    default,
+                    range: self.range(start),
+                });
+                if !self.eat(K::Comma) {
+                    break;
+                }
+            }
+            self.expect(K::RParen, "expected ')' after parameters");
+        }
+        self.finish();
+        let return_type = self.eat(K::Colon).then(|| self.type_ref(true));
+        let body = self.body();
+        Function {
+            parameters,
+            return_type,
+            body,
+        }
+    }
+
+    fn body(&mut self) -> Body {
+        if self.eat(K::Arrow) {
+            let expr = self.expression(MAX_NESTING);
+            self.expect(K::Semicolon, "expected ';' after expression body");
+            Body::Expr(expr)
+        } else if self.at(K::LBrace) {
+            Body::Block(self.block(MAX_NESTING))
+        } else {
+            self.expect(K::Semicolon, "expected block, '=>' or ';'");
+            Body::Declaration
+        }
+    }
+
+    pub(super) fn type_ref(&mut self, allow_array: bool) -> TypeRef {
+        let start = self.start();
+        self.begin(K::TypeRef);
+        let name = self.name("expected type name");
+        let array = allow_array
+            && self.at(K::LBracket)
+            && self
+                .significant()
+                .nth(1)
+                .is_some_and(|token| token.kind == K::RBracket);
+        if array {
+            self.bump();
+            self.bump();
+        }
+        let nullable = self.eat(K::Question);
+        self.finish();
+        TypeRef {
+            name,
+            array,
+            nullable,
+            range: self.range(start),
+        }
+    }
+
+    pub(super) fn binding(&mut self, keyword: &str, remaining: usize) -> Binding {
+        let kind = match keyword {
+            "let" => BindingKind::Let,
+            "const" => BindingKind::Const,
+            _ => BindingKind::Var,
+        };
+        let ty = self.eat(K::Colon).then(|| self.type_ref(true));
+        let initializer = self.eat(K::Equals).then(|| self.expression(remaining));
+        Binding {
+            kind,
+            ty,
+            initializer,
+        }
+    }
+
+    fn property(&mut self) -> Property {
+        self.expect(K::Colon, "expected ':' after property name");
+        let ty = self.type_ref(true);
+        let initializer = self.eat(K::Equals).then(|| self.expression(MAX_NESTING));
+        let mut accessors = Vec::new();
+        let mut computed = None;
+        if self.eat(K::LBrace) {
+            while matches!(self.declaration_word(), "get" | "set") {
+                accessors.push(self.accessor());
+            }
+            self.expect(K::RBrace, "expected '}' after accessors");
+        } else {
+            if initializer.is_none() && self.eat(K::Arrow) {
+                computed = Some(self.expression(MAX_NESTING));
+            }
+            self.expect(
+                K::Semicolon,
+                "expected ';' or accessor block after property",
+            );
+        }
+        Property {
+            ty,
+            initializer,
+            computed,
+            accessors,
+        }
+    }
+
+    fn accessor(&mut self) -> Accessor {
+        let start = self.start();
+        self.begin(K::Accessor);
+        let modifiers = self.modifiers();
+        let name = self.word();
+        let mut parameter = None;
+        if self.eat(K::LParen) {
+            if name.text == "set" {
+                parameter = Some(self.name("expected setter parameter"));
+            }
+            self.expect(K::RParen, "expected ')' in accessor");
+        }
+        let body = self.body();
+        self.finish();
+        Accessor {
+            name,
+            modifiers,
+            parameter,
+            body,
+            range: self.range(start),
+        }
+    }
+}

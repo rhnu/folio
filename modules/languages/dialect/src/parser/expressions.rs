@@ -1,0 +1,235 @@
+use crate::{Argument, Expr, ExprKind, is_keyword};
+
+use super::{K, Parser};
+
+/// High binding powers attach first. Null coalescing associates to the right.
+fn extension(word: &str) -> Option<(K, u8)> {
+    Some(match word {
+        "." | "?." => (K::MemberExpr, 19),
+        "(" => (K::CallExpr, 19),
+        "[" => (K::IndexExpr, 19),
+        "as" => (K::CastExpr, 17),
+        "*" | "/" | "%" => (K::BinaryExpr, 13),
+        "+" | "-" => (K::BinaryExpr, 11),
+        "<" | "<=" | ">" | ">=" => (K::BinaryExpr, 9),
+        "==" | "!=" => (K::BinaryExpr, 7),
+        "&&" => (K::BinaryExpr, 5),
+        "||" => (K::BinaryExpr, 3),
+        "??" => (K::BinaryExpr, 1),
+        _ => return None,
+    })
+}
+
+impl Parser<'_> {
+    pub(super) fn expression(&mut self, remaining: usize) -> Expr {
+        self.subexpression(0, remaining)
+    }
+
+    /// Both recursive operands and iterative postfix/left-associative chains add
+    /// to tree depth. Sibling arguments and independent statements do not.
+    fn subexpression(&mut self, min_power: u8, remaining: usize) -> Expr {
+        let siblings = std::mem::take(&mut self.height);
+        let start = self.start();
+        let checkpoint = self.mark();
+        let mut left = self.prefix(remaining);
+        while let Some((node, power)) = extension(self.text()) {
+            if power < min_power {
+                break;
+            }
+            if self.height >= remaining {
+                self.nesting_error();
+                break;
+            }
+            self.wrap(checkpoint, node);
+            let op = self.text();
+            self.bump();
+            let kind = self.extend(Box::new(left), node, op, power, remaining - 1);
+            self.finish();
+            left = Expr {
+                kind,
+                range: self.range(start),
+            };
+            self.height += 1;
+        }
+        self.height = self.height.max(siblings);
+        left
+    }
+
+    fn extend(
+        &mut self,
+        left: Box<Expr>,
+        node: K,
+        op: &str,
+        power: u8,
+        remaining: usize,
+    ) -> ExprKind {
+        match node {
+            K::MemberExpr => ExprKind::Member {
+                receiver: left,
+                name: self.name("expected member name"),
+                safe: op == "?.",
+            },
+            K::CallExpr => ExprKind::Call {
+                callee: left,
+                arguments: self.arguments(remaining),
+            },
+            K::IndexExpr => {
+                let index = self.expression(remaining);
+                self.expect(K::RBracket, "expected ']' after index");
+                ExprKind::Index {
+                    receiver: left,
+                    index: Box::new(index),
+                }
+            }
+            K::CastExpr => ExprKind::Cast {
+                value: left,
+                ty: self.type_ref(true),
+            },
+            _ => ExprKind::Binary {
+                left,
+                op: op.into(),
+                right: Box::new(self.subexpression(power + u8::from(op != "??"), remaining)),
+            },
+        }
+    }
+
+    fn arguments(&mut self, remaining: usize) -> Vec<Argument> {
+        let mut arguments = Vec::new();
+        while self.current().is_some() && !self.at(K::RParen) {
+            let start = self.start();
+            self.begin(K::Argument);
+            let named = self.at(K::Ident)
+                && self
+                    .significant()
+                    .nth(1)
+                    .is_some_and(|token| token.kind == K::Equals);
+            let label = if named {
+                let label = self.name("expected argument label");
+                self.expect(K::Equals, "expected '=' after argument label");
+                Some(label)
+            } else {
+                None
+            };
+            let value = self.expression(remaining);
+            self.finish();
+            arguments.push(Argument {
+                label,
+                value,
+                range: self.range(start),
+            });
+            if !self.eat(K::Comma) {
+                break;
+            }
+        }
+        self.expect(K::RParen, "expected ')' after arguments");
+        arguments
+    }
+
+    fn prefix(&mut self, remaining: usize) -> Expr {
+        let start = self.start();
+        let word = self.text();
+        let node = match word {
+            "if" => K::IfExpr,
+            "new" => K::NewArrayExpr,
+            "!" | "+" | "-" => K::UnaryExpr,
+            "(" => K::ParenExpr,
+            "{" => K::BlockExpr,
+            "true" | "false" | "none" => K::LiteralExpr,
+            "self" | "parent" => K::NameExpr,
+            _ if self.at(K::Ident) && !is_keyword(word) => K::NameExpr,
+            _ if matches!(
+                self.current().map(|t| t.kind),
+                Some(K::Number | K::String | K::UnclosedString)
+            ) =>
+            {
+                K::LiteralExpr
+            }
+            _ => {
+                let range = self.missing("expected an expression");
+                return Expr {
+                    kind: ExprKind::Error,
+                    range,
+                };
+            }
+        };
+        if remaining == 0 && !matches!(node, K::LiteralExpr | K::NameExpr) {
+            self.nesting_error();
+            return Expr {
+                kind: ExprKind::Error,
+                range: self.range(start),
+            };
+        }
+        self.begin(node);
+        let kind = match node {
+            K::NameExpr => ExprKind::Name(self.word()),
+            K::LiteralExpr => {
+                self.bump();
+                ExprKind::Literal(word.into())
+            }
+            _ => {
+                let nested = self.nested_prefix(node, remaining - 1);
+                self.height += 1;
+                nested
+            }
+        };
+        self.finish();
+        Expr {
+            kind,
+            range: self.range(start),
+        }
+    }
+
+    fn nested_prefix(&mut self, node: K, remaining: usize) -> ExprKind {
+        if node == K::BlockExpr {
+            return ExprKind::Block(self.block(remaining));
+        }
+        let word = self.text();
+        self.bump();
+        match node {
+            K::NewArrayExpr => {
+                let element = self.type_ref(false);
+                self.expect(K::LBracket, "expected '[' before array length");
+                let length = self.expression(remaining);
+                self.expect(K::RBracket, "expected ']' after array length");
+                ExprKind::NewArray {
+                    element,
+                    length: Box::new(length),
+                }
+            }
+            K::UnaryExpr => ExprKind::Unary {
+                op: word.into(),
+                operand: Box::new(self.subexpression(15, remaining)),
+            },
+            K::IfExpr => self.conditional(remaining),
+            _ => {
+                let inner = self.expression(remaining);
+                self.expect(K::RParen, "expected closing ')'");
+                inner.kind
+            }
+        }
+    }
+
+    fn conditional(&mut self, remaining: usize) -> ExprKind {
+        let condition = Box::new(self.expression(remaining));
+        let then_branch = self.block(remaining);
+        let else_branch = if self.eat_word("else") {
+            if matches!(self.text(), "if" | "{") {
+                // An operator following the final brace applies to the entire if.
+                let siblings = std::mem::take(&mut self.height);
+                let branch = self.prefix(remaining);
+                self.height = self.height.max(siblings);
+                Some(Box::new(branch))
+            } else {
+                self.missing("expected a block or 'if' after 'else'");
+                None
+            }
+        } else {
+            None
+        };
+        ExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        }
+    }
+}

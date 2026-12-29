@@ -1,0 +1,224 @@
+//! Located syntax. A name's range covers its exact spelling; enclosing ranges
+//! include modifiers and punctuation. Offsets belong to the original UTF-8 file.
+use folio_source::TextRange;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Name {
+    pub text: String,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FragmentKind {
+    Script,
+    Impl,
+    Module,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Fragment {
+    pub kind: FragmentKind,
+    pub name: Name,
+    pub parent: Option<Name>,
+    pub file_scoped: bool,
+    pub modifiers: Modifiers,
+    pub imports: Vec<Import>,
+    pub members: Vec<Member>,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Modifiers {
+    pub keywords: Vec<Name>,
+    /// The name excludes the leading `@`.
+    pub annotations: Vec<Name>,
+}
+
+impl Modifiers {
+    pub fn has(&self, keyword: &str) -> bool {
+        self.keywords.iter().any(|name| name.text == keyword)
+    }
+
+    pub fn annotated(&self, annotation: &str) -> bool {
+        self.annotations.iter().any(|name| name.text == annotation)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Import {
+    pub path: Vec<Name>,
+    pub alias: Option<Name>,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypeRef {
+    pub name: Name,
+    pub array: bool,
+    pub nullable: bool,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Member {
+    pub name: Name,
+    pub modifiers: Modifiers,
+    pub kind: MemberKind,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MemberKind {
+    Function(Function),
+    Event(Function),
+    Property(Property),
+    Binding(Binding),
+    State(Vec<Member>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BindingKind {
+    Let,
+    Var,
+    Const,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Binding {
+    pub kind: BindingKind,
+    pub ty: Option<TypeRef>,
+    pub initializer: Option<Expr>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Function {
+    pub parameters: Vec<Parameter>,
+    pub return_type: Option<TypeRef>,
+    pub body: Body,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Parameter {
+    pub name: Name,
+    pub ty: TypeRef,
+    pub default: Option<Expr>,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Body {
+    /// Semicolon alone, as in a native declaration or `private set;`.
+    Declaration,
+    Expr(Expr),
+    Block(Block),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Property {
+    pub ty: TypeRef,
+    pub initializer: Option<Expr>,
+    /// Shorthand expression after `=>`.
+    pub computed: Option<Expr>,
+    pub accessors: Vec<Accessor>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Accessor {
+    /// The `get` or `set` token.
+    pub name: Name,
+    pub modifiers: Modifiers,
+    /// Explicit parameter in `set(value)`. Other forms have no named parameter.
+    pub parameter: Option<Name>,
+    pub body: Body,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Block {
+    pub statements: Vec<Stmt>,
+    pub tail: Option<Box<Expr>>,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StmtKind {
+    Local {
+        name: Name,
+        binding: Binding,
+        otherwise: Option<Block>,
+    },
+    Assign {
+        target: Expr,
+        op: String,
+        value: Expr,
+    },
+    Return(Option<Expr>),
+    While {
+        condition: Expr,
+        body: Block,
+    },
+    Expr(Expr),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Argument {
+    pub label: Option<Name>,
+    pub value: Expr,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExprKind {
+    Error,
+    Name(Name),
+    /// Raw text, including quotes, numeric prefixes or the keywords true, false and none.
+    Literal(String),
+    Unary {
+        op: String,
+        operand: Box<Expr>,
+    },
+    Binary {
+        left: Box<Expr>,
+        op: String,
+        right: Box<Expr>,
+    },
+    Member {
+        receiver: Box<Expr>,
+        name: Name,
+        safe: bool,
+    },
+    Index {
+        receiver: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        arguments: Vec<Argument>,
+    },
+    Cast {
+        value: Box<Expr>,
+        ty: TypeRef,
+    },
+    NewArray {
+        element: TypeRef,
+        length: Box<Expr>,
+    },
+    Block(Block),
+    If {
+        condition: Box<Expr>,
+        then_branch: Block,
+        else_branch: Option<Box<Expr>>,
+    },
+}
