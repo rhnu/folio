@@ -1,0 +1,513 @@
+//! Recover source-visible names without changing storage identity or guessing defaults.
+use std::collections::{HashMap, HashSet};
+
+use folio_format_declarations::{Member, MemberData, MemberKind, PropertyAccess, Script};
+use folio_format_pex::{PexFile, PexFunction, PexObject, PexStringId, PexValue, PexVariable};
+use folio_profiles::{FlagScope, TargetAbi};
+
+use super::{Declarations, SKYRIM};
+
+/// Keep signatures indexed separately from property names. PEX dependencies
+/// can identify an unknown callable without supplying its declaration kind.
+#[derive(Debug)]
+pub(super) struct ScriptIndex<'a> {
+    pub script: &'a Script,
+    callables: HashMap<String, &'a Member>,
+    pub properties: HashMap<String, &'a Member>,
+}
+
+impl<'a> ScriptIndex<'a> {
+    pub fn new(script: &'a Script) -> Self {
+        let mut index = Self {
+            script,
+            callables: HashMap::new(),
+            properties: HashMap::new(),
+        };
+        let groups = std::iter::once(("", &script.members)).chain(
+            script
+                .states
+                .iter()
+                .map(|state| (state.name.as_str(), &state.members)),
+        );
+        for (state, members) in groups {
+            for member in members {
+                match member.kind() {
+                    MemberKind::Function | MemberKind::Event => {
+                        index.callables.insert(key(state, &member.name), member);
+                    },
+                    MemberKind::Property => {
+                        index
+                            .properties
+                            .insert(member.name.to_ascii_lowercase(), member);
+                    },
+                    MemberKind::UnknownCallable | MemberKind::Variable => {},
+                }
+            }
+        }
+        index
+    }
+}
+
+fn key(state: &str, name: &str) -> String {
+    if state.is_empty() {
+        name.to_ascii_lowercase()
+    } else {
+        format!("{state}.{name}").to_ascii_lowercase()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Field<'a> {
+    pub name: &'a str,
+    pub ty: &'a str,
+    pub variable: &'a PexVariable,
+    pub auto: bool,
+}
+
+pub(super) struct Context<'a> {
+    pub file: &'a PexFile,
+    pub object: &'a PexObject,
+    pub name: &'a str,
+    pub parent: &'a str,
+    fields: HashMap<String, Field<'a>>,
+    properties: HashSet<String>,
+    pub declaration: Option<&'a ScriptIndex<'a>>,
+    parents: Vec<&'a ScriptIndex<'a>>,
+    flags: HashMap<u8, &'a str>,
+}
+
+pub(super) struct Signature<'a> {
+    /// A matching declaration or the exact override contract required by CK.
+    pub declaration: Option<&'a Member>,
+    pub override_owner: Option<&'a str>,
+    pub event: bool,
+    pub uncertain_kind: bool,
+}
+
+impl<'a> Context<'a> {
+    pub fn new(
+        file: &'a PexFile,
+        object: &'a PexObject,
+        declarations: Option<&'a Declarations<'a>>,
+    ) -> Result<Self, String> {
+        let name = string(file, object.name)?;
+        let parent = string(file, object.parent_class_name)?;
+        let lookup = |name: &str| declarations?.scripts.get(&name.to_ascii_lowercase());
+        let declaration = lookup(name);
+        let mut parents = Vec::new();
+        let mut seen = HashSet::from([name.to_ascii_lowercase()]);
+        let mut next = lookup(parent);
+        while let Some(script) = next {
+            if !seen.insert(script.script.name.to_ascii_lowercase()) {
+                break;
+            }
+            parents.push(script);
+            next = script.script.parent.as_deref().and_then(lookup);
+        }
+        let mut aliases = HashMap::new();
+        let mut properties = HashSet::new();
+        for property in &object.properties {
+            let name = string(file, property.name)?;
+            properties.insert(name.to_ascii_lowercase());
+            if let Some(slot) = property.auto_var {
+                let k = string(file, slot)?.to_ascii_lowercase();
+                if aliases.insert(k, name).is_some() {
+                    return Err(format!(
+                        "more than one Auto property uses backing slot {}",
+                        slot.index()
+                    ));
+                }
+            }
+        }
+        let mut fields = HashMap::new();
+        for variable in &object.variables {
+            let raw = string(file, variable.name)?;
+            let key = raw.to_ascii_lowercase();
+            let alias = aliases.get(&key).copied();
+            let field = Field {
+                name: alias.unwrap_or(raw),
+                ty: string(file, variable.type_name)?,
+                variable,
+                auto: alias.is_some(),
+            };
+            if fields.insert(key, field).is_some() {
+                return Err(format!("ambiguous variable {raw:?}"));
+            }
+        }
+        let mut flags = HashMap::new();
+        for flag in &file.user_flags {
+            let name = string(file, flag.name)?;
+            if let Some(previous) = flags.insert(flag.bit_index, name)
+                && !name.eq_ignore_ascii_case(previous)
+            {
+                return Err(format!("conflicting user flags at bit {}", flag.bit_index));
+            }
+        }
+        Ok(Self {
+            file,
+            object,
+            name,
+            parent,
+            fields,
+            properties,
+            declaration,
+            parents,
+            flags,
+        })
+    }
+
+    pub fn text(&self, id: PexStringId) -> Result<&'a str, String> { string(self.file, id) }
+
+    pub fn field(&self, name: &str) -> Option<&Field<'a>> {
+        self.fields.get(&name.to_ascii_lowercase())
+    }
+
+    pub fn flags(&self, bits: u32, scope: FlagScope, auto: bool) -> Result<String, String> {
+        let mut out = String::new();
+        let mut remaining = bits;
+        while remaining != 0 {
+            let bit = u8::try_from(remaining.trailing_zeros())
+                .expect("a u32 has at most 32 trailing zeros");
+            remaining &= remaining - 1;
+            let standard = SKYRIM.standard_flags().iter().find(|flag| flag.bit == bit);
+            let name = if let Some(flag) = standard {
+                if self
+                    .flags
+                    .get(&bit)
+                    .is_some_and(|name| !flag.name.eq_ignore_ascii_case(name))
+                {
+                    return Err(format!("flag bit {bit} conflicts with {}", flag.name));
+                }
+                if !scope.accepts(flag.scopes, auto) {
+                    return Err(format!("{} cannot be applied to {scope:?}", flag.name));
+                }
+                flag.name
+            } else {
+                self.flags
+                    .get(&bit)
+                    .ok_or_else(|| format!("unknown user flag at bit {bit}"))?
+            };
+            out.push(' ');
+            out.push_str(identifier(name)?);
+        }
+        Ok(out)
+    }
+
+    pub fn signature(&self, state: &str, name: &str, function: &PexFunction) -> Signature<'a> {
+        let matching =
+            |member: &Member| {
+                member.is_global() == function.is_global
+                    && self
+                        .file
+                        .resolve_string(function.return_type_name)
+                        .is_some_and(|ty| ty.eq_ignore_ascii_case(member.ty().unwrap_or("None")))
+                    && member.parameters().len() == function.parameters.len()
+                    && member.parameters().iter().zip(&function.parameters).all(
+                        |(expected, actual)| {
+                            self.file
+                                .resolve_string(actual.type_name)
+                                .is_some_and(|ty| ty.eq_ignore_ascii_case(&expected.ty))
+                        },
+                    )
+            };
+        let direct = self
+            .declaration
+            .and_then(|index| index.callables.get(&key(state, name)).copied());
+        // CK requires instance overrides and named-state variants to use the
+        // same defaults. No literal is ever inferred from a call instruction.
+        let mut override_owner = None;
+        let mut contract = direct.filter(|member| matching(member));
+        if direct.is_none() && !function.is_global {
+            let name = name.to_ascii_lowercase();
+            for index in self
+                .declaration
+                .filter(|_| !state.is_empty())
+                .into_iter()
+                .chain(self.parents.iter().copied())
+            {
+                if let Some(&member) = index.callables.get(&name) {
+                    if matching(member) {
+                        contract = Some(member);
+                        override_owner = Some(index.script.name.as_str());
+                    }
+                    break;
+                }
+            }
+        }
+        let can_be_event = !function.is_global
+            && self
+                .file
+                .resolve_string(function.return_type_name)
+                .is_some_and(is_void);
+        let lifecycle = can_be_event
+            && function.parameters.is_empty()
+            && (name.eq_ignore_ascii_case("OnBeginState")
+                || name.eq_ignore_ascii_case("OnEndState"));
+        let event = lifecycle
+            || contract.is_some_and(|member| matches!(member.data, MemberData::Event { .. }));
+        Signature {
+            declaration: contract,
+            override_owner,
+            event,
+            uncertain_kind: can_be_event && contract.is_none() && !lifecycle,
+        }
+    }
+}
+
+fn string(file: &PexFile, id: PexStringId) -> Result<&str, String> {
+    file.resolve_string(id)
+        .ok_or_else(|| format!("unknown string table index {}", id.index()))
+}
+
+pub(super) fn identifier(name: &str) -> Result<&str, String> {
+    if SKYRIM.is_identifier(name) {
+        Ok(name)
+    } else {
+        Err(format!("{name:?} is not a Papyrus identifier"))
+    }
+}
+
+pub(super) fn is_void(ty: &str) -> bool { ty.eq_ignore_ascii_case("None") }
+
+pub(super) fn source_type(ty: &str) -> Result<String, String> {
+    let (element, array) = SKYRIM
+        .type_shape(ty)
+        .ok_or_else(|| format!("invalid Papyrus type {ty:?}"))?;
+    let spelling = ["Bool", "Int", "Float", "String"]
+        .into_iter()
+        .find(|spelling| spelling.eq_ignore_ascii_case(element))
+        .unwrap_or(element);
+    Ok(if array {
+        format!("{spelling}[]")
+    } else {
+        spelling.into()
+    })
+}
+
+pub(super) fn literal(file: &PexFile, value: PexValue) -> Result<String, String> {
+    Ok(match value {
+        PexValue::None => "None".to_owned(),
+        PexValue::Bool(b) => if b { "True" } else { "False" }.to_owned(),
+        PexValue::Integer(i32::MIN) => "0x80000000".to_owned(),
+        PexValue::Integer(n) => n.to_string(),
+        PexValue::Float(n) => {
+            if !n.is_finite() {
+                return Err(format!(
+                    "float bits 0x{:08X} have no PSC literal",
+                    n.to_bits()
+                ));
+            }
+            let mut text = n.to_string();
+            if !text.contains('.') {
+                text.push_str(".0");
+            }
+            text
+        },
+        PexValue::String(id) => {
+            let mut out = String::from("\"");
+            for ch in string(file, id)?.chars() {
+                match ch {
+                    '\\' => out.push_str("\\\\"),
+                    '"' => out.push_str("\\\""),
+                    '\r' => out.push_str("\\r"),
+                    '\n' => out.push_str("\\n"),
+                    '\t' => out.push_str("\\t"),
+                    '\0' => return Err("a string contains an embedded NUL byte".into()),
+                    ch => out.push(ch),
+                }
+            }
+            out.push('"');
+            out
+        },
+        PexValue::Identifier(id) => return Err(format!("{} is not a literal", string(file, id)?)),
+    })
+}
+
+/// Only frame storage can use generated source aliases. A persistent field's
+/// spelling may already be present in a save, and must never be silently changed.
+pub(super) struct Slot {
+    pub name: String,
+    pub ty: String,
+    pub temporary: bool,
+}
+
+pub(super) struct Frame<'a> {
+    pub context: &'a Context<'a>,
+    pub function: &'a PexFunction,
+    pub slots: Vec<Slot>,
+    pub original_names: Vec<(String, String)>,
+    pub inherited: HashMap<String, Inherited<'a>>,
+    by_key: HashMap<String, usize>,
+    reserved: HashSet<String>,
+}
+
+pub(super) struct Inherited<'a> {
+    pub name: String,
+    pub ty: Option<&'a str>,
+}
+
+impl<'a> Frame<'a> {
+    pub fn new(context: &'a Context<'a>, function: &'a PexFunction) -> Result<Self, String> {
+        let mut frame = Self {
+            context,
+            function,
+            slots: Vec::with_capacity(function.parameters.len() + function.locals.len()),
+            original_names: Vec::new(),
+            inherited: HashMap::new(),
+            by_key: HashMap::new(),
+            reserved: HashSet::new(),
+        };
+        for (index, parameter) in function.parameters.iter().enumerate() {
+            let raw = context.text(parameter.name)?;
+            let decoded = TargetAbi::SkyrimSe.parameter_name(index, raw);
+            let ty = source_type(context.text(parameter.type_name)?)?;
+            let preferred = if SKYRIM.is_identifier(decoded) {
+                decoded.to_owned()
+            } else {
+                format!("arg{index}")
+            };
+            frame.insert(raw, &preferred, ty, false)?;
+        }
+        for (index, local) in function.locals.iter().enumerate() {
+            let raw = context.text(local.name)?;
+            let name = raw.to_ascii_lowercase();
+            let temporary = name.starts_with("::temp") || name.starts_with("::folio_temp");
+            let ty = context.text(local.type_name)?;
+            let spelling = if is_void(ty) {
+                String::from("None")
+            } else {
+                source_type(ty)?
+            };
+            let preferred = if SKYRIM.is_identifier(raw) {
+                raw.to_owned()
+            } else if temporary {
+                format!("temp{index}")
+            } else if let Some(rest) = raw
+                .strip_prefix("::mangled_")
+                .filter(|id| SKYRIM.is_identifier(id))
+            {
+                rest.to_owned()
+            } else {
+                format!("local{index}")
+            };
+            frame.insert(raw, &preferred, spelling, temporary)?;
+        }
+        if !context.parent.is_empty() {
+            frame.collect_inherited()?;
+        }
+        Ok(frame)
+    }
+
+    /// Inherited Auto storage is omitted from a child's variable table.
+    /// CK still references its canonical `::Property_var` slot directly. Only
+    /// decode that exact ABI shape if no frame or object slot owns the name.
+    fn collect_inherited(&mut self) -> Result<(), String> {
+        for value in self.function.instructions.iter().flat_map(|instruction| {
+            instruction
+                .arguments
+                .iter()
+                .chain(&instruction.variadic_arguments)
+        }) {
+            let PexValue::Identifier(id) = *value else {
+                continue;
+            };
+            let slot = self.context.text(id)?;
+            let Some(rest) = slot.strip_prefix("::") else {
+                continue;
+            };
+            let Some((name, suffix)) = rest.rsplit_once('_') else {
+                continue;
+            };
+            if !suffix.eq_ignore_ascii_case("var") || !SKYRIM.is_identifier(name) {
+                continue;
+            }
+            let key = slot.to_ascii_lowercase();
+            if self.context.fields.contains_key(&key)
+                || self.inherited.contains_key(&key)
+                || self.by_key.contains_key(&key)
+            {
+                continue;
+            }
+            let visible = name.to_ascii_lowercase();
+            if self.context.properties.contains(&visible) {
+                return Err(format!(
+                    "inherited slot {slot:?} would alias a different property"
+                ));
+            }
+            let declaration = self
+                .context
+                .parents
+                .iter()
+                .find_map(|script| script.properties.get(&visible).copied());
+            let (name, ty) = match declaration {
+                Some(Member {
+                    name,
+                    data:
+                        MemberData::Property {
+                            ty,
+                            access: PropertyAccess::Auto,
+                            ..
+                        },
+                    ..
+                }) => (name.as_str(), Some(ty.as_str())),
+                Some(_) => {
+                    return Err(format!(
+                        "inherited slot {slot:?} does not match an Auto property"
+                    ));
+                },
+                None => (name, None),
+            };
+            // Property and variable names live in different namespaces.
+            // Explicit Self prevents a local field from taking the read.
+            let name =
+                if self.context.fields.contains_key(&visible) || !self.reserved.insert(visible) {
+                    format!("Self.{name}")
+                } else {
+                    name.to_owned()
+                };
+            self.inherited.insert(key, Inherited { name, ty });
+        }
+        Ok(())
+    }
+
+    fn insert(
+        &mut self,
+        raw: &str,
+        preferred: &str,
+        ty: String,
+        temporary: bool,
+    ) -> Result<(), String> {
+        let key = raw.to_ascii_lowercase();
+        let id = self.slots.len();
+        if self.by_key.insert(key, id).is_some() {
+            return Err(format!("ambiguous frame slot {raw:?}"));
+        }
+        let name = self.reserve(preferred);
+        if !temporary && !is_void(&ty) && name != raw {
+            self.original_names.push((raw.to_owned(), name.clone()));
+        }
+        self.slots.push(Slot {
+            name,
+            ty,
+            temporary,
+        });
+        Ok(())
+    }
+
+    pub fn reserve(&mut self, preferred: &str) -> String {
+        let mut name = preferred.to_owned();
+        let mut suffix = 1usize;
+        while self.context.field(&name).is_some()
+            || self.context.properties.contains(&name.to_ascii_lowercase())
+            || !self.reserved.insert(name.to_ascii_lowercase())
+        {
+            suffix += 1;
+            name = format!("{preferred}_{suffix}");
+        }
+        name
+    }
+
+    pub fn slot(&self, name: &str) -> Option<usize> {
+        self.by_key.get(&name.to_ascii_lowercase()).copied()
+    }
+}

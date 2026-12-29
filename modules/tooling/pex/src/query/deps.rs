@@ -1,0 +1,310 @@
+//! Dependency sites and declaration resolution without a guessed load order.
+use std::collections::{HashMap, HashSet};
+
+use folio_format_declarations::{Member, MemberKind, Script};
+
+use super::{Call, Frame, Hit, Op, PexInstruction, Query, Value, destination, text};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Candidate<'a> {
+    pub source: &'a str,
+    pub script: &'a Script,
+}
+
+/// Reusable name index borrowing the entire batch's declaration sources.
+pub struct DependencyIndex<'a> {
+    provided: bool,
+    scripts: HashMap<String, Vec<Candidate<'a>>>,
+}
+
+impl Query<'_> {
+    /// No supplied declarations is distinct from an explicit empty set.
+    /// Script names and candidate locations are retained for ambiguous results.
+    pub fn deps(&self, index: &DependencyIndex<'_>) -> Vec<Hit> {
+        let file = &self.inspection.file;
+        let mut hits = Vec::new();
+        for (_, object) in self.objects() {
+            if !object.parent.is_empty() {
+                let mut hit = Hit::named("parent", object.parent).in_object(object.name);
+                index.resolve(object.parent, &mut hit);
+                hits.push(hit);
+            }
+            if self.selected.is_none() {
+                for (name, ty) in object
+                    .body
+                    .variables
+                    .iter()
+                    .map(|v| (v.name, v.type_name))
+                    .chain(object.body.properties.iter().map(|p| (p.name, p.type_name)))
+                {
+                    let ty = text(file, ty);
+                    if let Some(script) = script_type(ty, object.name) {
+                        let mut hit = Hit::named("type", script)
+                            .in_object(object.name)
+                            .with_detail(format!("{}: {ty}", text(file, name)));
+                        index.resolve(script, &mut hit);
+                        hits.push(hit);
+                    }
+                }
+            }
+        }
+        for frame in self.frames() {
+            frame.dependencies(index, &mut hits);
+        }
+        hits
+    }
+}
+
+pub(super) fn primitive(name: &str) -> bool {
+    ["None", "Int", "Bool", "Float", "String"]
+        .iter()
+        .any(|item| name.eq_ignore_ascii_case(item))
+}
+
+fn script_type<'a>(ty: &'a str, owner: &str) -> Option<&'a str> {
+    let name = ty.strip_suffix("[]").unwrap_or(ty);
+    (!name.is_empty() && !primitive(name) && !name.eq_ignore_ascii_case(owner)).then_some(name)
+}
+
+impl Frame<'_> {
+    fn dependencies(&self, index: &DependencyIndex<'_>, hits: &mut Vec<Hit>) {
+        let function = self.function;
+        let types = std::iter::once(("return", function.return_type_name))
+            .chain(
+                function
+                    .parameters
+                    .iter()
+                    .map(|p| (text(self.file, p.name), p.type_name)),
+            )
+            .chain(
+                function
+                    .locals
+                    .iter()
+                    .map(|l| (text(self.file, l.name), l.type_name)),
+            );
+        for (name, ty) in types {
+            let ty = text(self.file, ty);
+            if let Some(script) = script_type(ty, self.object.name) {
+                let mut hit = self
+                    .hit("type", script, None)
+                    .with_detail(format!("{name}: {ty}"));
+                index.resolve(script, &mut hit);
+                hits.push(hit);
+            }
+        }
+        for (pc, inst) in function.instructions.iter().enumerate() {
+            let Some(mut call) = self.call(inst) else {
+                continue;
+            };
+            if call
+                .owner
+                .is_some_and(|name| name.eq_ignore_ascii_case(self.object.name))
+            {
+                // Local implementations are not external dependencies. The
+                // parent is relevant if Self dispatch only finds one there.
+                if self
+                    .object
+                    .body
+                    .states
+                    .iter()
+                    .flat_map(|state| &state.functions)
+                    .any(|function| text(self.file, function.name).eq_ignore_ascii_case(call.name))
+                    || self.object.parent.is_empty()
+                {
+                    continue;
+                }
+                call.owner = Some(self.object.parent);
+            }
+            let mut hit = self.hit("call", call.qualified(), Some(pc));
+            index.resolve_call(self, inst, &call, &mut hit);
+            hits.push(hit);
+        }
+    }
+}
+
+impl<'a> DependencyIndex<'a> {
+    pub fn new(declarations: Option<&[Candidate<'a>]>) -> Self {
+        let mut index = Self {
+            provided: declarations.is_some(),
+            scripts: HashMap::new(),
+        };
+        for &candidate in declarations.unwrap_or_default() {
+            index
+                .scripts
+                .entry(candidate.script.name.to_ascii_lowercase())
+                .or_default()
+                .push(candidate);
+        }
+        for matches in index.scripts.values_mut() {
+            matches.sort_by_key(|candidate| candidate.source);
+        }
+        index
+    }
+
+    fn resolve(&self, name: &str, hit: &mut Hit) -> Option<&'a Script> {
+        if !self.provided {
+            hit.status = Some("unprovided");
+            return None;
+        }
+        let matches = self
+            .scripts
+            .get(&name.to_ascii_lowercase())
+            .map_or(&[][..], Vec::as_slice);
+        hit.candidates = matches
+            .iter()
+            .map(|candidate| candidate.source.to_owned())
+            .collect();
+        match matches {
+            [one] => {
+                hit.status = Some("resolved");
+                Some(one.script)
+            },
+            [] => {
+                hit.status = Some("missing");
+                None
+            },
+            _ => {
+                hit.status = Some("ambiguous");
+                None
+            },
+        }
+    }
+
+    fn resolve_call(
+        &self,
+        frame: &Frame<'_>,
+        inst: &PexInstruction,
+        call: &Call<'_>,
+        hit: &mut Hit,
+    ) {
+        let Some(mut name) = call.owner else {
+            hit.status = Some("unknown");
+            hit.detail = Some("receiver type is unknown".to_owned());
+            return;
+        };
+        let mut visited = HashSet::new();
+        loop {
+            if !visited.insert(name.to_ascii_lowercase()) {
+                hit.status = Some("unknown");
+                hit.detail = Some(format!("inheritance cycle at {name}"));
+                return;
+            }
+            let Some(script) = self.resolve(name, hit) else {
+                if visited.len() > 1 {
+                    hit.detail = Some(format!("while looking in ancestor {name}"));
+                }
+                return;
+            };
+            let mut declarations = script
+                .members
+                .iter()
+                .chain(script.states.iter().flat_map(|state| &state.members))
+                .filter(|item| {
+                    matches!(
+                        item.kind(),
+                        MemberKind::Function | MemberKind::Event | MemberKind::UnknownCallable
+                    ) && item.name.eq_ignore_ascii_case(call.name)
+                })
+                .peekable();
+            if declarations.peek().is_some() {
+                if let Some(reason) =
+                    declarations.find_map(|member| self.mismatch(frame, inst, member))
+                {
+                    hit.status = Some("signature-mismatch");
+                    hit.detail = Some(reason);
+                } else if visited.len() > 1 {
+                    hit.detail = Some(format!("inherited from {name}"));
+                }
+                return;
+            }
+            let Some(parent) = script.parent.as_deref() else {
+                hit.status = Some("missing");
+                hit.detail = Some(format!(
+                    "no declaration of {} on the receiver or its ancestors",
+                    call.name
+                ));
+                return;
+            };
+            name = parent;
+        }
+    }
+
+    fn mismatch(
+        &self,
+        frame: &Frame<'_>,
+        inst: &PexInstruction,
+        member: &Member,
+    ) -> Option<String> {
+        if member.is_global() != (inst.opcode == Op::CallStatic) {
+            return Some("static and instance dispatch differ".into());
+        }
+        let args = &inst.variadic_arguments;
+        if member.parameters().len() != args.len() {
+            return Some(format!(
+                "expected {} arguments, found {}",
+                member.parameters().len(),
+                args.len()
+            ));
+        }
+        for (index, (parameter, value)) in member.parameters().iter().zip(args).enumerate() {
+            if let Some(ty) = frame.ty(*value)
+                && !self.compatible(ty, &parameter.ty, matches!(value, Value::None))
+            {
+                return Some(format!(
+                    "argument {} expects {}, found {ty}",
+                    index + 1,
+                    parameter.ty
+                ));
+            }
+        }
+        if let Some(dest) = destination(inst.opcode).and_then(|i| inst.arguments.get(i))
+            && let Some(expected) = frame.ty(*dest)
+            && !expected.eq_ignore_ascii_case("None")
+        {
+            let actual = member.ty().unwrap_or("None");
+            if !self.compatible(actual, expected, false) {
+                return Some(format!(
+                    "return slot expects {expected}, declaration returns {actual}"
+                ));
+            }
+        }
+        None
+    }
+
+    /// Incomplete inheritance information is insufficient evidence to report
+    /// two distinct object types as incompatible.
+    fn compatible(&self, actual: &str, expected: &str, null: bool) -> bool {
+        if actual.eq_ignore_ascii_case(expected) {
+            return true;
+        }
+        if null {
+            return !primitive(expected);
+        }
+        if primitive(actual)
+            || primitive(expected)
+            || actual.ends_with("[]")
+            || expected.ends_with("[]")
+        {
+            return actual.eq_ignore_ascii_case("Int") && expected.eq_ignore_ascii_case("Float");
+        }
+        let mut current = actual;
+        let mut seen = HashSet::new();
+        while seen.insert(current.to_ascii_lowercase()) {
+            let Some([candidate]) = self
+                .scripts
+                .get(&current.to_ascii_lowercase())
+                .map(Vec::as_slice)
+            else {
+                return true;
+            };
+            let Some(parent) = candidate.script.parent.as_deref() else {
+                return false;
+            };
+            if parent.eq_ignore_ascii_case(expected) {
+                return true;
+            }
+            current = parent;
+        }
+        true
+    }
+}

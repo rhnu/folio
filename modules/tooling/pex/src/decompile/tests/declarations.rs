@@ -1,0 +1,246 @@
+use folio_format_pex::PexVariable;
+
+use super::*;
+
+fn property(file: &mut PexFile, name: &str, ty: &str) -> PexProperty {
+    PexProperty {
+        name: intern(file, name),
+        type_name: intern(file, ty),
+        documentation_string: intern(file, ""),
+        user_flags: 0,
+        is_readable: true,
+        is_writable: false,
+        is_auto: false,
+        auto_var: None,
+        read_function: None,
+        write_function: None,
+    }
+}
+
+#[test]
+fn property_names_replace_nonstandard_backing_storage_and_retain_flags() {
+    let mut file = empty_script();
+    let mut prop = property(&mut file, "Size", "Int");
+    prop.is_auto = true;
+    prop.is_writable = true;
+    prop.auto_var = Some(intern(&mut file, "customStorage"));
+    prop.user_flags = 1;
+    let storage = PexVariable {
+        name: file.push_string("CUSTOMSTORAGE").unwrap(),
+        type_name: prop.type_name,
+        user_flags: 2,
+        default_value: Integer(4),
+    };
+    file.objects[0].user_flags = 2;
+    file.objects[0].properties.push(prop);
+    file.objects[0].variables.push(storage);
+    let mut f = function(&mut file, "Current", "Int");
+    f.instructions
+        .push(op(Op::Return, [id(&mut file, "customStorage")]));
+    let text = single(&mut file, f);
+    assert!(
+        text.contains("Int Property Size = 4 Auto Hidden Conditional"),
+        "{text}"
+    );
+    assert!(text.contains("Return Size"));
+    assert!(!text.to_ascii_lowercase().contains("customstorage"));
+}
+
+#[test]
+fn constant_and_manual_getters_and_a_standalone_setter_keep_their_shapes() {
+    let mut file = empty_script();
+    let mut fixed = property(&mut file, "Maximum", "Int");
+    let mut getter = function(&mut file, "Maximum", "Int");
+    getter.instructions.push(op(Op::Return, [Integer(20)]));
+    fixed.read_function = Some(getter);
+    let mut prop = property(&mut file, "Amount", "Int");
+    prop.is_writable = true;
+    let mut getter = function(&mut file, "Amount", "Int");
+    getter
+        .instructions
+        .push(op(Op::Return, [id(&mut file, "stored")]));
+    let mut setter = function(&mut file, "Amount", "None");
+    let arg = parameter(&mut file, &mut setter, "newValue", "Int");
+    setter
+        .instructions
+        .push(op(Op::Assign, [id(&mut file, "stored"), arg]));
+    prop.read_function = Some(getter);
+    prop.write_function = Some(setter);
+    let storage = PexVariable {
+        name: intern(&mut file, "stored"),
+        type_name: prop.type_name,
+        user_flags: 0,
+        default_value: Value::None,
+    };
+    file.objects[0].variables.push(storage);
+    file.objects[0].properties.extend([fixed, prop]);
+    let all = source(&file, DecompileOptions::default());
+    assert!(
+        all.source
+            .contains("Int Property Maximum = 20 AutoReadOnly")
+    );
+    assert!(all.source.contains("Int Function Get()"));
+    assert!(all.source.contains("EndProperty"));
+    assert_eq!(all.mappings[0].member, "Maximum.Get");
+    let member = PexMemberId {
+        object: 0,
+        kind: PexMemberKind::Setter { property: 1 },
+    };
+    let only = source(
+        &file,
+        DecompileOptions {
+            member: Some(member),
+            ..Default::default()
+        },
+    );
+    assert!(only.source.starts_with("Function Set(Int newValue)"));
+    assert!(only.source.contains("stored = newValue"));
+    assert!(!only.source.contains("EndProperty"));
+    assert_eq!(only.mappings[0].member, "Amount.Set");
+}
+
+#[test]
+fn declaration_hints_restore_a_matching_override_without_guessing_from_names() {
+    let mut file = empty_script();
+    file.objects[0].parent_class_name = intern(&mut file, "Base");
+    let mut event = function(&mut file, "OnChange", "None");
+    parameter(&mut file, &mut event, "value", "Int");
+    let mut method = function(&mut file, "OnDemand", "None");
+    parameter(&mut file, &mut method, "amount", "Int");
+    let mut hidden = function(&mut file, "OnAnother", "None");
+    parameter(&mut file, &mut hidden, "amount", "Float");
+    file.objects[0].states[0]
+        .functions
+        .extend([event, method, hidden]);
+    let base: Script = serde_json::from_str(r#"{"name":"Base","members":[
+        {"kind":"event","name":"OnChange","parameters":[{"name":"value","ty":"Int","default":{"kind":"literal","value":"8"}}]}
+    ]}"#).unwrap();
+    let own: Script = serde_json::from_str(r#"{"name":"demo","parent":"Base","members":[
+        {"kind":"function","name":"OnDemand","parameters":[{"name":"amount","ty":"int","default":{"kind":"literal","value":"12"}}]},
+        {"kind":"event","name":"OnAnother","parameters":[{"name":"amount","ty":"Int"}]}
+    ]}"#).unwrap();
+    let declared = [&base, &own].into_iter().collect();
+    let result = source(
+        &file,
+        DecompileOptions {
+            declarations: Some(&declared),
+            ..Default::default()
+        },
+    );
+    assert!(result.source.contains("Event OnChange(Int value = 8)"));
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|s| s.contains("Base") && s.contains("default"))
+    );
+    assert!(result.source.contains("Function OnDemand(Int amount = 12)"));
+    assert!(result.source.contains("Function OnAnother(Float amount)"));
+    assert!(result.warnings.iter().any(|s| s.contains("event")));
+}
+
+#[test]
+fn generated_state_methods_require_the_exact_behavior() {
+    let mut file = empty_script();
+    let mut getter = function(&mut file, "GetState", "String");
+    let slot = id(&mut file, "::State");
+    getter.instructions.push(op(Op::Return, [slot]));
+    let mut goto = function(&mut file, "GotoState", "None");
+    let arg = parameter(&mut file, &mut goto, "nextState", "String");
+    let sink = local(&mut file, &mut goto, "::NoneVar", "None");
+    goto.instructions = vec![
+        call(&mut file, "onEndState", sink, vec![]),
+        op(Op::Assign, [slot, arg]),
+        call(&mut file, "onBeginState", sink, vec![]),
+    ];
+    let callback = function(&mut file, "OnBeginState", "None");
+    let state = intern(&mut file, "Ready");
+    file.objects[0].states[0].functions.extend([getter, goto]);
+    file.objects[0].states.push(PexState {
+        name: state,
+        functions: vec![callback],
+    });
+    file.objects[0].auto_state_name = state;
+    let result = source(&file, DecompileOptions::default());
+    assert!(result.source.contains("Auto State Ready"));
+    assert!(result.source.contains("Event OnBeginState()"));
+    assert!(!result.source.contains("Function GetState"));
+    assert!(!result.source.contains("Function GotoState"));
+    file.objects[0].states[0].functions[1]
+        .instructions
+        .swap(0, 2);
+    let result = decompile(&file, &DecompileOptions::default()).unwrap();
+    assert!(!result.complete);
+    assert!(result.source.contains("onEndState"));
+    assert!(result.source.contains("onBeginState"));
+}
+
+#[test]
+fn positional_parameter_aliases_do_not_collide_with_other_slots() {
+    let mut file = empty_script();
+    let mut f = function(&mut file, "Sum", "Int");
+    let alias = parameter(&mut file, &mut f, "::not_a_name", "Int");
+    let valid = parameter(&mut file, &mut f, "arg0", "Int");
+    let sum = local(&mut file, &mut f, "::temp0", "Int");
+    f.instructions = vec![op(Op::IAdd, [sum, alias, valid]), op(Op::Return, [sum])];
+    let text = single(&mut file, f);
+    assert!(text.contains("Return arg0 + arg0_2"), "{text}");
+}
+
+#[test]
+fn inherited_auto_storage_remains_distinct_from_a_same_named_child_variable() {
+    let mut file = empty_script();
+    file.objects[0].parent_class_name = intern(&mut file, "Base");
+    let shadow = PexVariable {
+        name: intern(&mut file, "Count"),
+        type_name: intern(&mut file, "Int"),
+        user_flags: 0,
+        default_value: Value::None,
+    };
+    file.objects[0].variables.push(shadow);
+    let mut f = function(&mut file, "Read", "Int");
+    f.instructions
+        .push(op(Op::Return, [id(&mut file, "::Count_var")]));
+    file.objects[0].states[0].functions.push(f);
+    let inferred = source(&file, DecompileOptions::default());
+    assert!(inferred.source.contains("Return Self.Count"));
+    assert!(
+        inferred
+            .warnings
+            .iter()
+            .any(|w| w.contains("backing slots"))
+    );
+    let base: Script = serde_json::from_str(
+        r#"{"name":"Base","members":[
+        {"kind":"property","name":"Count","ty":"Int","access":{"kind":"auto"}}
+    ]}"#,
+    )
+    .unwrap();
+    let declarations = [&base].into_iter().collect();
+    let confirmed = source(
+        &file,
+        DecompileOptions {
+            declarations: Some(&declarations),
+            ..Default::default()
+        },
+    );
+    assert!(confirmed.source.contains("Return Self.Count"));
+    assert!(
+        confirmed
+            .warnings
+            .iter()
+            .all(|message| !message.contains("backing slots"))
+    );
+}
+
+#[test]
+fn an_undeclared_backing_slot_without_a_parent_is_not_a_property() {
+    let mut file = empty_script();
+    let mut f = function(&mut file, "Read", "Int");
+    f.instructions
+        .push(op(Op::Return, [id(&mut file, "::Unknown_var")]));
+    file.objects[0].states[0].functions.push(f);
+    let result = decompile(&file, &DecompileOptions::default()).unwrap();
+    assert!(!result.complete);
+    assert!(result.source.contains("::Unknown_var"));
+}

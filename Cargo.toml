@@ -16,6 +16,7 @@ members = [
     "modules/formats/declarations",
     "modules/formats/pex",
     "modules/tooling/ide",
+    "modules/tooling/pex",
     "modules/tooling/format",
     "modules/tooling/lint",
     "modules/tooling/declarations",
@@ -29,6 +30,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+dream_archive = { version = "1.1.0", default-features = false, features = ["bsa-tes4"] }
 clap = { version = "4.6.10", features = ["derive"] }
 blake3 = "1.8.9"
 serde = { version = "1.0.230", features = ["derive"] }
