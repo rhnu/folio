@@ -95,7 +95,7 @@ never enter the live function. Cancellation abandons the script without publishi
 Lowering preserves these language guarantees:
 
 - `&&` and `||` use conditional jumps, so an unselected branch is not evaluated.
-- Named arguments are evaluated in source order, then passed in their bound parameter positions.
+- Arguments are evaluated in source order, then passed in their bound parameter positions. A field slot is captured before a later argument can mutate it, including when an identity expression such as unary plus forwards the slot.
 - Compound assignment evaluates its receiver, array, and index once, preserving the required old value before evaluating the right side.
 - A binary expression captures its left result before evaluating a right side that could overwrite the underlying storage.
 - Implicit Boolean and string conversions become explicit MIR operations attributed to the original expression. A field read through `Self` receives the same contextual conversion as an unqualified read. A difference in type name casing alone requires no cast.

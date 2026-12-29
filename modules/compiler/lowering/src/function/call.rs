@@ -31,21 +31,11 @@ impl FunctionLowerer<'_> {
     }
 
     fn call_operand(&mut self, id: ExprId, later_effect: bool) -> Option<Value> {
-        let value = self.expr(id)?;
-        if !later_effect {
-            return Some(value);
-        }
-        let mut expr = &self.body[id];
-        while let ExpressionKind::Parenthesized(inner) = expr.kind {
-            expr = &self.body[inner];
-        }
-        if matches!(
-            expr.kind,
-            ExpressionKind::Place(Place::Field | Place::AutoProperty { .. })
-        ) {
-            self.capture(value, expr.result_type(), expr.span)
+        // An identity operation can still produce the original mutable field slot.
+        if later_effect {
+            self.captured_expr(id)
         } else {
-            Some(value)
+            self.expr(id)
         }
     }
 

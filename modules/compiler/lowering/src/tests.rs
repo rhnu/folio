@@ -9,6 +9,8 @@ use super::*;
 mod hir;
 #[path = "../tests/common/mir.rs"]
 mod mir;
+#[path = "../tests/common/support.rs"]
+mod support;
 use hir::{TestBody, argument, at as span, callable, name, script, symbol};
 use mir::{operations, source_function};
 
@@ -16,6 +18,37 @@ mod capacity;
 mod control_flow;
 mod integers;
 mod member_expressions;
+
+#[test]
+fn unary_plus_preserves_field_evaluation_before_a_later_argument() {
+    let mut body = TestBody::default();
+    let operand = body.field("x", Type::Int);
+    let first = body.expr(
+        Type::Int,
+        ExpressionKind::Unary {
+            operator: UnaryOperator::Positive,
+            operand,
+        },
+    );
+    let second = body.method("SetX", Type::Int, vec![], &[]);
+    let call = body.method(
+        "Combine",
+        Type::Int,
+        vec![
+            argument(first, 1, Some("b")),
+            argument(second, 0, Some("a")),
+        ],
+        &[(Type::Int, None), (Type::Int, None)],
+    );
+    let mut input = body.returns(call);
+    support::with_field(&mut input);
+    input.members.push(support::combine());
+    // x starts at 3. SetX returns 5 and changes x to 9. Combine(a, b) = 10*a + b.
+    assert_eq!(
+        support::Machine::run(&support::lower(&input)).0,
+        Value::Int(53)
+    );
+}
 
 #[test]
 fn external_literal_trivia_is_normalized_before_target_values() {
