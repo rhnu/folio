@@ -142,7 +142,7 @@ impl PexOpcode {
             })
     }
 
-    /// Spelling accepted and emitted by Skyrim's PapyrusAssembler.
+    /// Spelling accepted and emitted by Skyrim's `PapyrusAssembler`.
     pub const fn ck_name(self) -> &'static str {
         match self {
             Self::Nop => "Noop",
@@ -183,6 +183,8 @@ impl PexOpcode {
             Self::ArrayRFindElement => "ArrayRFindElement",
         }
     }
+
+    pub const fn is_branch(self) -> bool { matches!(self, Self::Jmp | Self::JmpT | Self::JmpF) }
 
     pub const fn has_variadic_arguments(self) -> bool {
         matches!(self, Self::CallMethod | Self::CallParent | Self::CallStatic)
@@ -238,6 +240,18 @@ pub struct PexInstruction {
 }
 
 impl PexInstruction {
+    /// Target relative to this instruction, including a possible function exit.
+    /// The caller checks the upper bound against the current function's length.
+    pub fn branch_target(&self, pc: usize) -> Option<usize> {
+        if !self.opcode.is_branch() {
+            return None;
+        }
+        let PexValue::Integer(delta) = self.arguments.last()? else {
+            return None;
+        };
+        pc.checked_add_signed(isize::try_from(*delta).ok()?)
+    }
+
     /// # Errors
     /// Returns an error when the opcode argument count is invalid or requires variadic arguments.
     pub fn new(opcode: PexOpcode, arguments: Vec<PexValue>) -> Result<Self, PexWriteError> {

@@ -13,8 +13,9 @@ pub struct PexNotice {
     pub message: String,
 }
 
-/// Inspection preserves the verified prefix even when a later record is damaged.
-/// Incomplete files cannot be serialized. Offsets use physical declaration order.
+/// Inspection preserves readable records around known-width errors and up to
+/// the first uncertain boundary. Incomplete files cannot be serialized.
+/// Instruction offsets use physical declaration order, including accessors.
 #[derive(Debug, Clone)]
 pub struct PexInspection {
     pub file: PexFile,
@@ -48,6 +49,8 @@ impl PexFile {
     }
 
     /// Keep readable sections and exact instruction locations for inspection.
+    /// On a damaged input, an unresolved string ID remains in its original
+    /// position and the error contains its byte offset.
     /// # Errors
     /// Returns an error when the file header itself cannot be decoded.
     pub fn inspect_bytes(bytes: &[u8]) -> Result<PexInspection, PexReadError> {
@@ -141,7 +144,7 @@ fn read_tables(reader: &mut BinaryReader<'_>, file: &mut PexFile) -> Result<(), 
         reader.layout.debug_flag = Some(debug);
     }
     if debug != 0 {
-        file.debug_info = Some(read_debug_info(reader, len)?);
+        read_debug_info(reader, file)?;
     }
     for _ in 0..reader.read_u16("user flag table count")? {
         let name = reader.read_string_id(len, "user flag name")?;
@@ -159,12 +162,22 @@ fn read_tables(reader: &mut BinaryReader<'_>, file: &mut PexFile) -> Result<(), 
     let count = reader.read_u16("object table count")?;
     for index in 0..count {
         let offset = reader.offset();
-        if let Err(error) = read_object(reader, file) {
-            if !reader.external || index + 1 == count {
-                return Err(error);
-            }
-            // Recover only at an unambiguous object boundary. Never scan for an opcode.
-            let Some(end) = next_object(reader, offset, len) else {
+        // A damaged instruction must never consume the next object's header.
+        // Use a bound only when the declared length and a unique independently
+        // plausible next header agree. Never scan the payload for opcodes.
+        let end = if reader.external && index + 1 < count {
+            next_object(reader, offset, &file.strings)
+        } else {
+            None
+        };
+        let bytes = reader.bytes;
+        if let Some(end) = end {
+            reader.bytes = &bytes[..end];
+        }
+        let result = read_object(reader, file);
+        reader.bytes = bytes;
+        if let Err(error) = result {
+            let Some(end) = end else {
                 return Err(error);
             };
             reader.warn(
@@ -200,46 +213,64 @@ fn read_tables(reader: &mut BinaryReader<'_>, file: &mut PexFile) -> Result<(), 
     Ok(())
 }
 
-/// Both known size conventions must be considered. Require a plausible next
-/// name, length and object header, and refuse to choose between two candidates.
-fn next_object(reader: &BinaryReader<'_>, offset: usize, strings: usize) -> Option<usize> {
+/// Some Skyrim tools count the size word too or swap only this field.
+fn body_lengths(length: u32) -> impl Iterator<Item = usize> {
+    [length, length.swap_bytes()]
+        .into_iter()
+        .flat_map(|value| [Some(value), value.checked_sub(4)])
+        .flatten()
+        .filter(|&size| size >= 16)
+        .map(|size| size as usize)
+}
+
+fn next_object(reader: &BinaryReader<'_>, offset: usize, strings: &[String]) -> Option<usize> {
     let body = offset.checked_add(6)?;
     let stored: [u8; 4] = reader.bytes.get(offset + 2..body)?.try_into().ok()?;
     let length = match reader.endianness {
         super::Endianness::Big => u32::from_be_bytes(stored),
         super::Endianness::Little => u32::from_le_bytes(stored),
     };
-    let mut candidates = [Some(length), length.checked_sub(4)]
-        .into_iter()
-        .flatten()
-        .filter_map(|len| body.checked_add(len as usize))
-        .filter(|&start| {
-            if start < reader.offset() {
-                return false;
+    let mut candidate = None;
+    for start in body_lengths(length).filter_map(|len| body.checked_add(len)) {
+        let Some(bytes) = reader.bytes.get(start..) else {
+            continue;
+        };
+        let mut next = BinaryReader::new(bytes, false);
+        next.endianness = reader.endianness;
+        if plausible_header(&mut next, strings).is_ok_and(|valid| valid) {
+            if candidate.is_some_and(|other| other != start) {
+                return None;
             }
-            let Some(bytes) = reader.bytes.get(start..) else {
-                return false;
-            };
-            let mut next = BinaryReader::new(bytes, false);
-            next.endianness = reader.endianness;
-            next.read_string_id(strings, "object name").is_ok()
-                && next.read_u32("object length").is_ok_and(|len| {
-                    len >= 16 && (len as usize) <= next.remaining().saturating_add(4)
-                })
-                && next.read_string_id(strings, "parent").is_ok()
-                && next.read_string_id(strings, "documentation").is_ok()
-        });
-    let first = candidates.next()?;
-    candidates.next().is_none().then_some(first)
+            candidate = Some(start);
+        }
+    }
+    candidate
 }
 
-fn read_debug_info(
-    reader: &mut BinaryReader<'_>,
-    string_table_len: usize,
-) -> Result<PexDebugInfo, PexReadError> {
+fn plausible_header(next: &mut BinaryReader<'_>, strings: &[String]) -> Result<bool, PexReadError> {
+    let name = next.read_string_id(strings.len(), "object name")?;
+    if strings[usize::from(name.index())].is_empty() {
+        return Ok(false);
+    }
+    let length = next.read_u32("object length")?;
+    let available = next.remaining();
+    next.read_string_id(strings.len(), "parent")?;
+    next.read_string_id(strings.len(), "documentation")?;
+    next.read_u32("flags")?;
+    next.read_string_id(strings.len(), "auto state")?;
+    // Each variable has two IDs, a mask, and at least the value tag.
+    let minimum = 16 + 9 * usize::from(next.read_u16("variable count")?);
+    Ok(body_lengths(length).any(|size| (minimum..=available).contains(&size)))
+}
+
+fn read_debug_info(reader: &mut BinaryReader<'_>, file: &mut PexFile) -> Result<(), PexReadError> {
+    let string_table_len = file.strings.len();
     let modification_time = reader.read_u64("debug modification time")?;
     let count = usize::from(reader.read_u16("debug function count")?);
-    let mut functions = Vec::with_capacity(count);
+    let debug = file.debug_info.insert(PexDebugInfo {
+        modification_time,
+        functions: Vec::with_capacity(count.min(reader.remaining() / 9)),
+    });
     for _ in 0..count {
         let object_name = reader.read_string_id(string_table_len, "debug object name")?;
         let state_name = reader.read_string_id(string_table_len, "debug state name")?;
@@ -261,11 +292,11 @@ fn read_debug_info(
             );
         }
         let line_count = usize::from(reader.read_u16("debug line map count")?);
-        let mut instruction_line_map = Vec::with_capacity(line_count);
+        let mut instruction_line_map = Vec::with_capacity(line_count.min(reader.remaining() / 2));
         for _ in 0..line_count {
             instruction_line_map.push(reader.read_u16("debug line")?);
         }
-        functions.push(PexDebugFunctionInfo {
+        debug.functions.push(PexDebugFunctionInfo {
             object_name,
             state_name,
             function_name,
@@ -273,10 +304,7 @@ fn read_debug_info(
             instruction_line_map,
         });
     }
-    Ok(PexDebugInfo {
-        modification_time,
-        functions,
-    })
+    Ok(())
 }
 
 fn read_object(reader: &mut BinaryReader<'_>, file: &mut PexFile) -> Result<(), PexReadError> {
@@ -337,6 +365,7 @@ fn read_members(
         let start = reader.offset();
         let property = read_property(reader, len)?;
         if reader.external
+            && reader.body_error.is_none()
             && let Err(err) = file.check_property_contract(&property)
         {
             reader.warn(start, "property_contract", err.to_string());
@@ -423,9 +452,20 @@ fn read_property(
         let getter = is_readable
             .then(|| read_function(reader, string_table_len, false, Some(name)))
             .transpose()?;
-        let setter = (is_writable && reader.body_error.is_none())
-            .then(|| read_function(reader, string_table_len, false, Some(name)))
-            .transpose()?;
+        let setter = if is_writable && reader.body_error.is_none() {
+            match read_function(reader, string_table_len, false, Some(name)) {
+                Ok(function) => Some(function),
+                Err(error) if reader.external && getter.is_some() => {
+                    // The getter's offsets are already recorded. Keep the
+                    // getter itself even when the setter header is unreadable.
+                    reader.body_error = Some(error);
+                    None
+                },
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
         (None, getter, setter)
     };
 
@@ -478,7 +518,7 @@ fn read_function(
     let is_global = flags & 0x01 != 0;
     let is_native = flags & 0x02 != 0;
     let parameter_count = usize::from(reader.read_u16("parameter count")?);
-    let mut parameters = Vec::with_capacity(parameter_count);
+    let mut parameters = Vec::with_capacity(parameter_count.min(reader.remaining() / 4));
     for _ in 0..parameter_count {
         parameters.push(PexParameter {
             name: reader.read_string_id(string_table_len, "parameter name")?,
@@ -486,7 +526,7 @@ fn read_function(
         });
     }
     let local_count = usize::from(reader.read_u16("local count")?);
-    let mut locals = Vec::with_capacity(local_count);
+    let mut locals = Vec::with_capacity(local_count.min(reader.remaining() / 4));
     for _ in 0..local_count {
         locals.push(PexLocal {
             name: reader.read_string_id(string_table_len, "local name")?,
@@ -628,3 +668,6 @@ fn read_value(
         }),
     }
 }
+
+#[cfg(test)]
+mod tests;

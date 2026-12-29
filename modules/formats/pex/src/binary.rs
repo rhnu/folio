@@ -229,13 +229,21 @@ impl<'a> BinaryReader<'a> {
         table_len: usize,
         what: &'static str,
     ) -> Result<PexStringId, PexReadError> {
+        let offset = self.offset();
         let id = PexStringId::new(self.read_u16(what)?);
         if usize::from(id.index()) >= table_len {
-            return Err(PexReadError::StringIdOutOfRange {
+            let error = PexReadError::StringIdOutOfRange {
+                offset,
                 id,
                 table_len,
                 what,
-            });
+            };
+            if !self.external {
+                return Err(error);
+            }
+            // The encoded ID is always two bytes. Retain it as unresolved
+            // without guessing a replacement or discarding later records.
+            self.errors.push(error);
         }
         Ok(id)
     }

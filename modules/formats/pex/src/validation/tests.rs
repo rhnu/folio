@@ -1,5 +1,5 @@
 use super::*;
-use crate::{PexParameter, PexReadError};
+use crate::{PexOpcode, PexParameter, PexReadError};
 
 /// Hand-assembled PEX: one Test.Run function, with a Return None instruction.
 /// Debug records are independent of the production writer.

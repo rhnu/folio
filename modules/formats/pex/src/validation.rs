@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use super::{
     PexDebugFunctionInfo, PexDebugFunctionType, PexDebugInfo, PexFile, PexFunction, PexInstruction,
-    PexObject, PexOpcode, PexProperty, PexState, PexStringId, PexValue, PexVariable, PexWriteError,
+    PexObject, PexProperty, PexState, PexStringId, PexValue, PexVariable, PexWriteError,
 };
 
 /// Keep one length per object, paired with the same immutable input throughout encoding.
@@ -477,7 +477,7 @@ fn validate_function(
 }
 
 /// Branches count instructions from the jump itself and may land at the exit
-/// immediately after the final instruction. Widen before adding an external i32.
+/// immediately after the final instruction.
 pub(crate) fn validate_jump(
     instruction: &PexInstruction,
     function: PexStringId,
@@ -485,7 +485,7 @@ pub(crate) fn validate_jump(
     count: u16,
 ) -> Result<(), PexWriteError> {
     let opcode = instruction.opcode;
-    if !matches!(opcode, PexOpcode::Jmp | PexOpcode::JmpT | PexOpcode::JmpF) {
+    if !opcode.is_branch() {
         return Ok(());
     }
     let Some(&PexValue::Integer(offset)) = instruction.arguments.last() else {
@@ -495,8 +495,10 @@ pub(crate) fn validate_jump(
             instruction: index,
         });
     };
-    let target = i64::from(index) + i64::from(offset);
-    if !(0..=i64::from(count)).contains(&target) {
+    if instruction
+        .branch_target(index.into())
+        .is_none_or(|target| target > usize::from(count))
+    {
         return Err(PexWriteError::JumpTargetOutOfRange {
             opcode,
             function,

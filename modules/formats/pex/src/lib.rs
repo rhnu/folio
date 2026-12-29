@@ -1,6 +1,6 @@
 //! Independent Papyrus PEX format model and in-memory codec.
 //!
-//! The current layout implementation is for Skyrim PEX 3.1/3.2. PEX from
+//! The current layout implementation is for Skyrim PEX 3.0 through 3.2. PEX from
 //! later games has additional structures and opcodes, so its game ID is
 //! rejected explicitly rather than decoded using Skyrim's layout.
 
@@ -66,7 +66,7 @@ impl PexTarget {
 
     pub const fn supports_pex_version(self, version: PexVersion) -> bool {
         match self {
-            Self::Skyrim => version.major == 3 && matches!(version.minor, 1 | 2),
+            Self::Skyrim => version.major == 3 && version.minor <= 2,
         }
     }
 

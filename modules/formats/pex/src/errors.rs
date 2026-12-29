@@ -206,6 +206,7 @@ pub enum PexReadError {
         what: &'static str,
     },
     StringIdOutOfRange {
+        offset: usize,
         id: PexStringId,
         table_len: usize,
         what: &'static str,
@@ -245,6 +246,29 @@ pub enum PexReadError {
     },
 }
 
+impl PexReadError {
+    /// Start of the offending field in the input. Some cross-record checks
+    /// refer to the whole model and have no single byte location.
+    pub const fn offset(&self) -> Option<usize> {
+        Some(match self {
+            Self::InvalidMagic { .. } => 0,
+            Self::UnsupportedVersion { .. } => 4,
+            Self::UnsupportedGame { .. } => 6,
+            Self::Truncated { offset, .. }
+            | Self::InvalidUtf8 { offset, .. }
+            | Self::StringIdOutOfRange { offset, .. }
+            | Self::UnknownOpcode { offset, .. }
+            | Self::UnknownValueType { offset, .. }
+            | Self::InvalidDebugFunctionType { offset, .. }
+            | Self::InvalidField { offset, .. }
+            | Self::MalformedVariadicCount { offset, .. }
+            | Self::ObjectSizeMismatch { offset, .. }
+            | Self::TrailingBytes { offset, .. } => *offset,
+            Self::InvalidStructure { .. } => return None,
+        })
+    }
+}
+
 impl fmt::Display for PexReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -268,12 +292,13 @@ impl fmt::Display for PexReadError {
                 write!(f, "invalid UTF-8 in {what} at offset {offset}")
             },
             Self::StringIdOutOfRange {
+                offset,
                 id,
                 table_len,
                 what,
             } => write!(
                 f,
-                "{what} string id {} is outside string table length {table_len}",
+                "{what} string id {} at offset {offset} is outside string table length {table_len}",
                 id.index()
             ),
             Self::UnknownOpcode { offset, opcode } => {
