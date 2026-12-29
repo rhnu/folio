@@ -192,6 +192,55 @@ fn external_validation_tracks_source_type_visibility_and_inheritance() {
 }
 
 #[test]
+fn removing_a_source_releases_text_and_cached_syntax_without_invalidating_views() {
+    let mut host = AnalysisHost::new();
+    let dialect = PapyrusDialect::Skyrim;
+    host.upsert(FileId(0), Revision(1), source("ScriptName Keep\n"), dialect)
+        .unwrap();
+    let removed = FileId(1);
+    let text = source("ScriptName Retired\nFunction First() Native\n");
+    let weak_text = Arc::downgrade(&text);
+    host.upsert(removed, Revision(1), text, dialect).unwrap();
+    let old = host.view();
+    let weak_parse = Arc::downgrade(&old.parse(removed).unwrap());
+    let weak_declarations = Arc::downgrade(&old.located_declarations(removed).unwrap());
+    host.remove(removed, Revision(2)).unwrap();
+    assert!(old.text(removed).unwrap().contains("Retired"));
+    drop(old);
+    assert!(weak_text.upgrade().is_none());
+    assert!(weak_parse.upgrade().is_none());
+    assert!(weak_declarations.upgrade().is_none());
+    host.upsert(
+        FileId(2),
+        Revision(1),
+        source("ScriptName NewSource\n"),
+        dialect,
+    )
+    .unwrap();
+    let current = host.view();
+    assert!(current.text(removed).is_none());
+    assert_eq!(
+        current.hir(FileId(2)).unwrap().name.as_ref().unwrap().text,
+        "NewSource"
+    );
+    assert_eq!(current.declarations(FileId(2)).unwrap().len(), 1);
+}
+
+#[test]
+fn repeated_remove_without_a_view_does_not_retain_any_source_text() {
+    let mut host = AnalysisHost::new();
+    let file = FileId(1);
+    for revision in [1, 3, 5, 7] {
+        let text: Arc<str> = format!("ScriptName Source{revision}\n").into();
+        let weak = Arc::downgrade(&text);
+        host.upsert(file, Revision(revision), text, PapyrusDialect::Skyrim)
+            .unwrap();
+        host.remove(file, Revision(revision + 1)).unwrap();
+        assert!(weak.upgrade().is_none());
+    }
+}
+
+#[test]
 fn replacement_and_removal_leave_old_views_consistent() {
     let mut host = AnalysisHost::new();
     let file = FileId(7);

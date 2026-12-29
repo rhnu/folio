@@ -123,6 +123,7 @@ pub enum InputError {
 pub struct AnalysisHost {
     db: salsa::DatabaseImpl,
     active: BTreeMap<FileId, ActiveFile>,
+    vacant_inputs: Vec<SourceInput>,
     last_revisions: BTreeMap<FileId, Revision>,
     generation: u64,
     external_declarations: Arc<semantic::ExternalDeclarations>,
@@ -239,35 +240,42 @@ impl AnalysisHost {
             return Ok(());
         }
         tracing::debug!(count = edits.len(), "applying analysis input batch");
+        let removed = self.retire_inputs(&edits);
         for edit in edits {
-            let file = edit.file();
-            let revision = edit.revision();
-            match edit {
-                InputEdit::Upsert { text, dialect, .. } => {
-                    if let Some(active) = self.active.get_mut(&file) {
-                        if active.input.text(&self.db).as_ref() != text.as_ref() {
-                            active.input.set_text(&mut self.db).to(text);
-                        }
-                        if active.input.dialect(&self.db) != dialect {
-                            active.input.set_dialect(&mut self.db).to(dialect);
-                        }
-                        active.revision = revision;
-                        tracing::debug!(?file, ?revision, "replaced analysis source");
-                    } else {
-                        let input = SourceInput::new(&self.db, text, dialect);
-                        self.active.insert(file, ActiveFile { input, revision });
-                        tracing::debug!(?file, ?revision, "added analysis source");
-                    }
-                },
-                InputEdit::Remove { .. } => {
-                    self.active.remove(&file);
-                    tracing::debug!(?file, ?revision, "removed analysis source");
-                },
-            }
+            let InputEdit::Upsert {
+                file,
+                revision,
+                text,
+                dialect,
+            } = edit
+            else {
+                continue;
+            };
+            let input = if let Some(input) = self
+                .active
+                .get(&file)
+                .map(|item| item.input)
+                .or_else(|| self.vacant_inputs.pop())
+            {
+                if input.text(&self.db).as_ref() != text.as_ref() {
+                    input.set_text(&mut self.db).to(text);
+                }
+                if input.dialect(&self.db) != dialect {
+                    input.set_dialect(&mut self.db).to(dialect);
+                }
+                input
+            } else {
+                SourceInput::new(&self.db, text, dialect)
+            };
+            self.active.insert(file, ActiveFile { input, revision });
             self.last_revisions.insert(file, revision);
+            tracing::debug!(?file, ?revision, "updated analysis source");
         }
         self.generation += 1;
-        if let Some(old) = self.view.take()
+        let old = self.view.take();
+        if removed {
+            self.previous = None;
+        } else if let Some(old) = old
             && old.semantic.get().is_some()
         {
             // Keep at most one completed result. SingleFlight owns no source views.
@@ -279,6 +287,38 @@ impl AnalysisHost {
             "analysis inputs updated"
         );
         Ok(())
+    }
+
+    /// Remove first so additions in this batch can reuse the same Salsa slots.
+    /// Salsa inputs outlive our map entries. Views retain only immutable results.
+    fn retire_inputs(&mut self, edits: &[InputEdit]) -> bool {
+        let first = self.vacant_inputs.len();
+        for edit in edits {
+            let InputEdit::Remove { file, revision } = edit else {
+                continue;
+            };
+            let active = self.active.remove(file).expect("validated active file");
+            self.vacant_inputs.push(active.input);
+            self.last_revisions.insert(*file, *revision);
+            tracing::debug!(?file, ?revision, "removed analysis source");
+        }
+        if self.vacant_inputs.len() == first {
+            return false;
+        }
+        if self.active.is_empty() {
+            self.vacant_inputs.clear();
+            self.db = salsa::DatabaseImpl::default();
+        } else {
+            let empty: Arc<str> = Arc::from("");
+            for &input in &self.vacant_inputs[first..] {
+                input.set_text(&mut self.db).to(Arc::clone(&empty));
+                // Replace the derived CST and declarations too. Displaced memo
+                // values otherwise survive until a later database write.
+                declaration_summary(&self.db, input);
+            }
+            salsa::Database::trigger_lru_eviction(&mut self.db);
+        }
+        true
     }
 
     /// Materializes one coherent result set; it can outlive later host edits.
