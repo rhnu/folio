@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-Folio 是面向 Papyrus 项目的工具链。它读取 `folio.toml`，加载本地源码和声明依赖，检查 Skyrim Papyrus，并为根项目生成 PEX。检查、构建、格式化、lint 和编辑器服务共享同一项目上下文。
+Folio 用于构建 Skyrim Papyrus 项目，也能检查、编辑和还原已编译的脚本。它读取 `folio.toml`，加载本地源码和声明依赖，检查 Skyrim Papyrus，并为根项目生成 PEX。检查、构建、格式化、lint 和编辑器服务共享同一项目上下文。
 
 ## 快速开始
 
@@ -15,6 +15,7 @@ folio new MyMod
 cd MyMod
 folio check
 folio build
+folio verify
 ```
 
 `folio new` 创建清单和 `Source/Scripts` 下的起始脚本。要初始化已有目录，在该目录运行 `folio init --name MyMod`。项目命令从当前目录向上查找最近的 `folio.toml`；也可用 `--manifest-path <path>` 显式指定清单。
@@ -31,12 +32,44 @@ folio build
 | `folio lint`                 | 报告可配置的代码建议                      |
 | `folio tree`                 | 查看依赖与脚本提供者的选择                |
 | `folio metadata`             | 描述解析后的项目，默认输出 JSON           |
-| `folio inspect`              | 验证最近一次成功构建及其产物              |
-| `folio inspect --pex <path>` | 独立于项目读取 PEX 文件                   |
+| `folio verify`               | 核验最近一次成功构建及其产物              |
+| `folio pex`                  | 检查、比较、反汇编、反编译和修改脚本      |
 | `folio declarations list`    | 列出本地仓库中的声明                      |
 | `folio lsp`                  | 启动语言服务器                            |
 
-`check` 不执行最终 PEX 编码，因此 `build` 可能报告额外的布局限制。`inspect --pex` 遇到[调试映射不一致](docs/architecture/build-artifacts.md#pex-debug-mappings)时会报告警告并继续检查。写出 PEX 时仍要求映射一致。各命令的选项和输出格式见相应命令帮助。
+完成 `check` 后，`build` 在最终编码时仍可能发现额外的 PEX 布局限制。`folio verify` 按最近一次成功构建记录核对生成目录和输出文件摘要。
+
+## 处理已编译的脚本
+
+`folio pex` 可以直接读取文件、目录和 v104、v105 BSA 中的 Skyrim PEX 3.0 至 3.2。一次查询可指定多个路径，每份同名脚本都保留来源。BSA 只读，Folio 不打包，也不推断模组加载顺序。
+
+```powershell
+folio pex info Example.bsa --entry scripts/Quest.pex
+folio pex dump Quest.pex --member Scene.OnUpdate
+folio pex find Scripts --call RegisterForSingleUpdate
+folio pex refs Scripts Example.bsa --plugin Example.esp --form-id 0x951
+folio pex deps Quest.pex --resolve API.fdecl
+folio pex check Scripts --format json
+```
+
+小范围修改可以先导出自包含的汇编文本，编辑目标指令后重新汇编。未改动的 Folio 汇编文本可逐字节还原原文件。用 `--syntax ck` 导出适合 CK 的 `.pas`，用 `normalize` 显式重建字符串表和二进制布局。
+
+```powershell
+folio pex disasm Quest.pex -o Quest.fpas
+folio pex asm Quest.fpas -o Edited.pex
+folio pex diff Quest.pex Edited.pex --source
+```
+
+用 `folio pex decompile Quest.pex -o Quest.psc` 还原源码。可用 `--resolve Quest.psc` 指定匹配的原始声明，也可提供声明包或用 `--project` 读取项目声明，补充参数默认值和事件类别。无法完整还原时输出 `.psc.partial` 阅读稿，保留原指令和原因。整份重编译时，将编辑后的完整 PSC 放入已配置依赖的项目源码目录，再执行 `folio build`。
+
+只改一个函数时，先导出成员，编辑片段后在具备所需声明的项目里执行补丁命令。
+
+```powershell
+folio pex decompile Example.bsa --entry scripts/Quest.pex --member Scene.OnUpdate -o Edit.psc
+folio pex patch Example.bsa --entry scripts/Quest.pex --member Scene.OnUpdate --source Edit.psc
+```
+
+补丁写入 `.folio/patches/<摘要>/Scripts/Quest.pex`。清理项目状态前，请另存需要保留的补丁。筛选、输出规则和限制见 [PEX 命令](docs/architecture/tooling.md#pex-tools)。
 
 ## 项目配置
 

@@ -2,7 +2,7 @@
 
 [English](README.md) | [Simplified Chinese](README.zh.md)
 
-Folio is a toolchain for Papyrus projects. It reads `folio.toml`, loads local sources and declaration dependencies, checks Skyrim Papyrus, and generates PEX files for the root project. Checking, building, formatting, linting, and editor services share the same project context.
+Folio builds Skyrim Papyrus projects and helps you inspect, edit and recover compiled scripts. It reads `folio.toml`, loads local sources and declaration dependencies, checks Skyrim Papyrus, and generates PEX files for the root project. Checking, building, formatting, linting, and editor services share the same project context.
 
 ## Quick start
 
@@ -15,6 +15,7 @@ folio new MyMod
 cd MyMod
 folio check
 folio build
+folio verify
 ```
 
 `folio new` creates a manifest and a starter script under `Source/Scripts`. To initialize an existing directory, run `folio init --name MyMod` there. Project commands find the nearest `folio.toml` by searching upward from the current directory; use `--manifest-path <path>` to select one explicitly.
@@ -31,12 +32,44 @@ By default, Folio reads `.psc` files from `Source/Scripts`, writes the root proj
 | `folio lint`                 | Report configurable code suggestions                       |
 | `folio tree`                 | Show dependencies and script provider selection            |
 | `folio metadata`             | Describe the resolved project; JSON is the default         |
-| `folio inspect`              | Verify the latest successful build and its outputs         |
-| `folio inspect --pex <path>` | Read a PEX file independently of a project                 |
+| `folio verify`               | Verify the latest successful build and its outputs         |
+| `folio pex`                  | Inspect, compare, disassemble, decompile and patch scripts |
 | `folio declarations list`    | List declarations in the local repository                  |
 | `folio lsp`                  | Start the language server                                  |
 
-`check` does not perform final PEX encoding, so `build` can report additional layout limits. `inspect --pex` reports [inconsistent debug mappings](docs/architecture/build-artifacts.md#pex-debug-mappings) as warnings and continues inspection. Writing PEX still requires consistent mappings. See each command's help for options and output formats.
+The final PEX encoding step can reveal additional layout limits after `check`. Use `folio verify` to check the generation and file digests recorded by the last successful build.
+
+## Working with compiled scripts
+
+`folio pex` reads Skyrim PEX 3.0 through 3.2 directly from files, directories and v104/v105 BSA archives. Supply multiple paths to search multiple sources. Each copy keeps its own identity. Archives are read-only. Folio neither repacks them nor chooses a mod load order.
+
+```powershell
+folio pex info Example.bsa --entry scripts/Quest.pex
+folio pex dump Quest.pex --member Scene.OnUpdate
+folio pex find Scripts --call RegisterForSingleUpdate
+folio pex refs Scripts Example.bsa --plugin Example.esp --form-id 0x951
+folio pex deps Quest.pex --resolve API.fdecl
+folio pex check Scripts --format json
+```
+
+For small edits, export a self-contained listing, edit the desired instruction and reassemble it. An unedited Folio listing preserves the original bytes. Use `--syntax ck` for a CK-compatible `.pas` listing, or `normalize` to explicitly rebuild the string table and binary layout.
+
+```powershell
+folio pex disasm Quest.pex -o Quest.fpas
+folio pex asm Quest.fpas -o Edited.pex
+folio pex diff Quest.pex Edited.pex --source
+```
+
+Use `folio pex decompile Quest.pex -o Quest.psc` to recover source. A matching `--resolve Quest.psc`, declaration bundle or `--project` can restore missing defaults and event declarations. Incomplete results use `.psc.partial` and include instructions and reasons. To recompile a complete script, place the edited PSC in a project with its dependencies and run `folio build`.
+
+To change a single body, export it, edit the fragment and run the patch command in a project with the required declarations.
+
+```powershell
+folio pex decompile Example.bsa --entry scripts/Quest.pex --member Scene.OnUpdate -o Edit.psc
+folio pex patch Example.bsa --entry scripts/Quest.pex --member Scene.OnUpdate --source Edit.psc
+```
+
+The patch goes to `.folio/patches/<digest>/Scripts/Quest.pex`. Keep a copy of any result you need before clearing project state. See [PEX commands](docs/architecture/tooling.md#pex-tools) for selectors, output rules and limitations.
 
 ## Project configuration
 

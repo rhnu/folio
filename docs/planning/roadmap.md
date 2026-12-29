@@ -41,6 +41,8 @@ The current scope is the Skyrim language and `skyrim-se` generation target. CK/S
 
 ### External compatibility verification
 
+For [recovered source and single-member edits](../architecture/tooling.md#editing-and-recovery), compare runtime side effects, latent continuations and state dispatch with the original script. Establish what happens to already suspended frames when locals or instruction positions change. Treat this separately from byte-preserving assembly and offline compiler compatibility.
+
 Before declaring runtime compatibility, identify CK/compiler and game versions and verify:
 
 - Inherited auto-state selection and state/ancestor fallback; Parent calls across an ancestor without a local implementation; empty lifecycle callbacks, populated callbacks, and nested transitions. Expect Parent dispatch and OnEndState → state update → OnBeginState ordering as described in the runtime reference.

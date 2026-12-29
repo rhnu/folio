@@ -1,6 +1,6 @@
 # Architecture overview
 
-Folio exposes project builds. The project layer loads manifests, source files, and dependencies; the frontend and analysis layer produce semantic facts with source locations; lowering validates target behavior and produces MIR. The PEX backend and independent codec turn that representation into artifacts. CLI and LSP adapt these shared services.
+Folio supports project builds and standalone PEX operations. The project layer loads manifests, source files, and dependencies; the frontend and analysis layer produce semantic facts with source locations; lowering validates target behavior and produces MIR. The PEX backend and independent codec turn that representation into artifacts. CLI and LSP adapt these shared services.
 
 ```text
 folio.toml / local inputs / editor buffers
@@ -13,6 +13,8 @@ folio.toml / local inputs / editor buffers
 ```
 
 Formatting uses CST. Lint and editor queries share the analysis view. `check` stops after semantic and target feasibility checks; `build` continues through encoding and publication. Files and functions can be internal units of computation without becoming public build entry points.
+
+The [PEX commands](tooling.md#pex-tools) read loose files and archives through the independent codec. Analysis, assembly and source recovery can operate without a project. Compiling one replacement body reuses project resolution and compiler services with the original object as the source of its storage layout.
 
 ## Module responsibilities
 
@@ -28,7 +30,8 @@ All paths below are relative to `modules`.
 | `backends/pex`, `formats/pex` | MIR-to-PEX mapping; independent PEX reading, writing, and validation |
 | `formats/declarations`, `tooling/declarations` | Declaration formats and API extraction from PSC and PEX |
 | `tooling/format`, `tooling/lint`, `tooling/ide` | Formatting, suggestions, and editor queries |
-| `project/build` | Input projection, build planning, caching, execution, and output publication |
+| `tooling/pex` | PEX input discovery, inspection, queries, comparison, assembly and source recovery |
+| `project/build` | Input projection, build planning, caching, execution, member compilation and output publication |
 | `apps/cli`, `apps/lsp` | Commands, presentation, protocol, and process boundaries |
 
 Crates use `modules/<domain>/<short-name>` paths and `folio-<responsibility>` package names. Domain directories are not nested workspaces. Add a crate only for a distinct responsibility with a defined API and dependency boundary.

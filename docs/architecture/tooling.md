@@ -14,11 +14,55 @@ Completion, declaration navigation, references and rename share the compiler's n
 
 The CLI keeps command arguments and error classification in `main.rs`. Internal modules separate command coordination (`commands.rs`), text and JSON reports (`reporting.rs`), and project creation (`scaffold.rs`). They use the same shared project services and process logging boundary.
 
-`folio` accepts global `--manifest-path`, `--log-filter`, and `--log-format` options. Commands include `init`, `new`, `metadata`, `tree`, `check`, `build`, `fmt`, `lint`, `inspect`, `lsp`, and `declarations`. Consult `folio --help` and each subcommand's help for its arguments.
+`folio` accepts global `--manifest-path`, `--log-filter`, and `--log-format` options. Commands include `init`, `new`, `metadata`, `tree`, `check`, `build`, `fmt`, `lint`, `verify`, `pex`, `lsp`, and `declarations`. Consult `folio --help` and each subcommand's help for its arguments.
 
-`metadata` defaults to JSON. `tree`, `check`, `build`, `lint`, and `inspect` default to text and can select JSON. Project metadata, dependency trees, and build results have versioned schemas. Stdout carries the requested data and stderr carries logs. For `folio lsp`, stdout carries LSP messages only.
+`metadata` defaults to JSON. `tree`, `check`, `build`, `lint`, `verify`, and `pex` default to text and can select JSON. Project metadata, dependency trees, and build results have versioned schemas. Stdout carries the requested data and stderr carries logs. For `folio lsp`, stdout carries LSP messages only.
 
 Exit status is 0 on success, 2 for project or source errors, and 1 for I/O or process errors.
+
+## PEX tools
+
+The [PEX CLI](../../modules/apps/cli/src/pex.rs) accepts standalone artifacts. Project verification uses `folio verify` and the [last successful build](build-artifacts.md#output-ownership-and-recovery). Only `pex patch` requires project resolution. Other PEX commands that accept declaration evidence load a project on request.
+
+### Inputs and selection
+
+[Discovery](../../modules/tooling/pex/src/input.rs) retains each input's position, physical path, and any archive member path and zero-based ordinal. A directory is searched recursively. [BSA input](../../modules/tooling/pex/src/input/bsa.rs) supports Skyrim v104 and v105, including zlib and LZ4 compression. The index is read first. Each selected entry is decoded on demand with limits on both declared and actual output. The size limits are 64 MiB per PEX and 256 MiB per assembly listing.
+
+Use `--entry scripts/Quest.pex` to select an archive member, including a hash lookup when names are unavailable. Use `--entry-index` to distinguish duplicate entries. Unidentified entries are reported. Folio preserves every source and makes no assumptions about game or mod-manager precedence.
+
+`--object` selects the declared script. A bare `--member OnUpdate` can match several states. Use `.OnUpdate` for the empty state, `Scene.OnUpdate` for a named state, or `Health.Get` and `Health.Set` for accessors. A single-member export or patch requires a unique match. For a query or dump, `--state` can restrict functions to one state.
+
+### Reading and comparing
+
+- `info` gives the file identity, versions, header, objects and diagnostics. [`dump`](../../modules/tooling/pex/src/view.rs) expands declarations, locals, operands, jump targets, byte offsets and trustworthy debug lines. Add `--tables` to keep file-wide tables when selecting a member.
+- [`find`](../../modules/tooling/pex/src/query.rs) takes one of `--text`, `--script`, `--state-name`, `--member-name`, `--opcode`, `--string`, `--constant`, `--property` or `--call`.
+- `refs` follows calls, reads, writes, event names and form references. Filter by `--kind`, `--name`, `--plugin` or `--form-id`. A form ID accepts decimal and hexadecimal spelling. The evidence distinguishes literals, values inferred from earlier instructions and values known only at runtime.
+- `deps` reports parents, types and external calls. `check` adds structural and control-flow diagnostics. A reference with no catalog is unverified. A missing declaration, multiple candidates and a mismatched signature are separate outcomes.
+- [`diff`](../../modules/tooling/pex/src/diff.rs) compares explicit files even after a rename. For collections it pairs filenames ignoring ASCII case and reports duplicate candidates. Narrow an archive with `--left-entry`, `--left-index`, `--right-entry` or `--right-index`. The report separates byte identity, layout, metadata, declarations, storage and code. `--source` adds recovered text for changed bodies when possible. Differences alone are a successful result.
+
+`deps`, `check`, `decompile` and `diff` accept repeated `--resolve` arguments for PSC files, declaration bundles, PEX files, PEX directories and BSAs. `--project` or an explicit `--manifest-path` adds the [selected project declarations](../../modules/apps/cli/src/pex/catalog.rs). Competing declarations are never selected by input order.
+
+### Editing and recovery
+
+[`disasm` and `asm`](../../modules/tooling/pex/src/assembly.rs) share the instruction set and branch labels. The default UTF-8 `.fpas` format carries a separate representation of string indices, raw values, debug records and [binary layout](build-artifacts.md#external-pex). Edit an instruction or label in place. Reassembly needs only the listing. A table entry can have many users, so change the operand for an edit that should affect only one use.
+
+```powershell
+folio pex disasm Quest.pex -o Quest.fpas
+folio pex asm Quest.fpas -o Edited.pex
+folio pex normalize Edited.pex -o Compact.pex
+folio pex disasm Quest.pex --syntax ck -o Quest.pas
+folio pex asm Quest.pas -o Rebuilt.pex
+```
+
+The CK dialect targets PapyrusAssembler. It can lose original string indices, header details and debug data. Export reports losses and fails if an operand cannot be represented safely. Reassembling a third-party listing preserves the values actually printed in that listing. Extra precision lost to decimal rounding cannot be recovered from text. `asm` infers the dialect from the extension unless `--syntax` is given.
+
+[`decompile`](../../modules/tooling/pex/src/decompile.rs) reconstructs a script or selected member. `--annotate` includes the original instructions. JSON maps recovered lines to instruction ranges. Matching declarations can supply parameter defaults and Event or Function spelling. A complete recovery can still need declarations, a compatible dependency set and source edits to compile. Unrecoverable bodies retain the original instructions and a diagnostic in a `.psc.partial` reading copy. Use a project's normal `folio build` for a full script or [`pex patch`](compiler.md#compiling-a-single-member) to replace one body.
+
+### Output and failures
+
+`-o` or `--output` selects a new file or a directory. Batch output retains relative paths and the archive name. The [destination planner](../../modules/apps/cli/src/pex/destination.rs) rejects colliding paths, unsafe member names and existing files. A failed item leaves other independent items available. Without a destination a single disassembly or source export prints the listing to stdout and its diagnostics to stderr.
+
+`--format json` writes one [versioned report](../../modules/apps/cli/src/pex/report.rs) with `schema: 1`, an `items` array and a `summary` containing item, failure and warning counts. Each record identifies its source, optional archive member and output path, diagnostics and any available result. Discovery errors also have records. Warnings permit success. Incomplete results and invalid content return 2. I/O failures return 1.
 
 ## Formatting
 

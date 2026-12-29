@@ -46,23 +46,31 @@ Property layout reflects the analyzed storage contract. Mutable Auto properties 
 
 Build reports retain diagnostics and cache decisions, including argument filling warnings when the build uses cached output.
 
+## External PEX
+
+The [reader](../../modules/formats/pex/src/reader.rs) recognizes the Skyrim game ID and PEX versions 3.0 through 3.2. `read_from_slice` checks generated artifacts. `read_external` accepts a complete external model with different encoding conventions. `inspect_bytes` additionally returns recoverable errors and physical instruction offsets. A known-width problem can leave later records readable. At an unknown instruction boundary the reader retains the confirmed prefix and resumes only at an independently usable object boundary. An unreadable header prevents further interpretation.
+
+The [original layout](../../modules/formats/pex/src/layout.rs) records byte order, object size conventions, non-UTF-8 bytes, exceptional flags, Boolean representations and trailing data. [`write_preserving`](../../modules/formats/pex/src/writer.rs) retains these choices and checks that the edit is safe. Incomplete records, invalid indices and uncertain relocations prevent the affected output. The compiler uses strict `write_to_vec` validation for new artifacts.
+
+[Normalization](../../modules/formats/pex/src/normalize.rs) is explicit. It rebuilds the table in reference order, omits unreferenced entries and merges identical encoded strings. Different byte sequences that display as the same string stay distinct. All references, including debug records, are relocated. Opaque data that could contain a reference blocks normalization. See [assembly and recovery](tooling.md#editing-and-recovery) for the two listing formats.
+
 ## PEX branches
 
-The PEX reader and writer require an integer offset as the last operand of `JMP`, `JMPT`, and `JMPF`. Offsets count instructions from the branch itself. For a function with `n` instructions, valid targets are `0..=n`. The position `n` denotes the function exit immediately after the final instruction.
+Generated artifacts and all writers require an integer offset as the last operand of `JMP`, `JMPT`, and `JMPF`. Offsets count instructions from the branch itself. For a function with `n` instructions, valid targets are `0..=n`. The position `n` denotes the function exit immediately after the final instruction. External inspection can report a malformed branch alongside the readable instructions. A write requires a valid target.
 
 ## PEX debug mappings
 
 The Skyrim assembler can record a function under the empty state even when its source lines belong to a named state. The [reader](../../modules/formats/pex/src/reader.rs) preserves the original records and instructions. [Mapping checks](../../modules/formats/pex/src/validation.rs) compare the exact text of the object, state and function names along with the function kind. Duplicate string table entries with identical text are interchangeable. Getters and setters use the property name and the empty state. Multiple matching bodies leave the reference unresolved, even if one has the expected instruction count.
 
-`folio inspect --pex` reports each unresolved function and each nonempty line map whose length differs from the instruction count. Inspection succeeds with these warnings. JSON output includes a `warnings` array with the code, object, state, function, kind, line count and instruction count. The instruction count is null for an unresolved function. Invalid string indices, unknown debug tags, malformed instructions and binary bounds errors still prevent reading.
+`folio pex info` and the other [PEX tools](tooling.md#pex-tools) report unresolved functions and nonempty line maps whose lengths differ from instruction counts. These warnings retain the object, state, function, kind, line count and any known instruction count. An unverified mapping supplies no source line for the instruction view.
 
-The [writer](../../modules/formats/pex/src/writer.rs) rejects both mapping issues. An empty line map on a resolved function is valid for both reading and writing. Distributed SKSE 2.2.8 `Armor`, `Race`, and `GameData` use this form for generated `GetState` and `GotoState` helpers. With debug information enabled, Folio maps each emitted instruction of a source function to its source line. The compiler-provided state methods have documentation but no source debug records.
+The strict compiler writer rejects both mapping issues. Preserving an external file leaves unrelated mappings intact. An empty line map on a resolved function is valid for both reading and writing. Distributed SKSE 2.2.8 `Armor`, `Race`, and `GameData` use this form for generated `GetState` and `GotoState` helpers. With debug information enabled, Folio maps each emitted instruction of a source function to its source line. The compiler-provided state methods have documentation but no source debug records.
 
 ## Output ownership and recovery
 
 The output layout is flat. The [build plan](../../modules/project/build/src/plan.rs) uses the selected root source's filename stem and the lowercase `.pex` extension. With the default output directory, `MyQuest.psc` produces `Scripts/MyQuest.pex` even if the header reads `ScriptName myquest`. [Provider selection](project-model.md) and duplicate detection compare script names without regard to ASCII case.
 
-The project-local `.folio` directory holds caches, private generations, the publication guard and the [last successful index](../../modules/project/build/src/output/index.rs). A build holds the exclusive guard through publication and cleanup. `folio inspect` holds a shared guard while checking the generation and visible files.
+The project-local `.folio` directory holds caches, private generations, the publication guard and the [last successful index](../../modules/project/build/src/output/index.rs). A build holds the exclusive guard through publication and cleanup. `folio verify` holds a shared guard while checking the generation and visible files.
 
 A valid index records the previous output directory, root identity, artifact names and digests. Missing or damaged private copies require regeneration. The index still identifies which visible files Folio may replace. A malformed index stops publication until a valid index is restored or the old index and conflicting outputs have been set aside. A foreign file with matching bytes has no recorded owner. A modified owned file also blocks replacement.
 
@@ -72,7 +80,7 @@ Installation and restoration require hard links within each affected output volu
 
 [Retention](../../modules/project/build/src/output/retention.rs) removes failed staging attempts on ordinary errors and retires obsolete private generations after the new index succeeds. The cache keeps the latest eight entries by directory modification time, prioritizing the current success. Cleanup skips unrecognized files, links and unexpected directories. Abandoned entries without a trustworthy manifest can require manual recovery.
 
-Builds write within the project's managed locations and never deploy automatically to a game directory. `folio inspect --pex <path>` uses the independent codec to read an arbitrary PEX file without project context; it does not compile source files.
+Builds write within the project's managed locations and never deploy automatically to a game directory. A [single-member patch](compiler.md#compiling-a-single-member) is saved under `.folio/patches/<digest>/Scripts/<object>.pex`. This output is separate from the build index, managed output directory and original archive.
 
 Successful generation and artifact inspection do not establish compatibility with a running script instance or an existing save. Saved variables, properties, states, and execution stacks can retain earlier definitions or values. The [engine reference](../papyrus/runtime.md) describes the source-backed save and update behavior; Folio does not migrate game saves.
 
