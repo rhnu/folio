@@ -61,17 +61,17 @@ fn extracts_constant_spelling_without_token_trivia() {
         crate::PapyrusDialect::Skyrim,
     );
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let values = parsed
-        .syntax()
-        .descendants()
-        .filter(|node| node.kind() == SyntaxKind::VariableDecl)
-        .map(|node| {
-            node.children()
-                .find_map(|child| constant_literal_text(&child))
-                .unwrap()
-        })
+    let values = crate::declarations(&parsed)
+        .into_iter()
+        .filter_map(|item| item.initializer)
         .collect::<Vec<_>>();
-    assert_eq!(values, ["-2", "\"two words\""]);
+    assert_eq!(values[0].spelling(), "-2");
+    assert_eq!(values[0].value(), Some(&ConstantValue::Int(-2)));
+    assert_eq!(values[1].spelling(), "\"two words\"");
+    assert_eq!(
+        values[1].value(),
+        Some(&ConstantValue::String("two words".into()))
+    );
 }
 
 #[test]

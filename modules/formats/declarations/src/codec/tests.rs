@@ -5,6 +5,59 @@ mod common;
 use common::sample;
 
 #[test]
+fn validated_snapshots_preserve_carrier_and_cache_bytes_across_detached_edits() {
+    let mut original = sample();
+    original.origin.input_digest = Some("ab".repeat(32));
+    let checked = ValidatedBundle::try_from(original.clone()).unwrap();
+    let mut editable = checked.shared();
+    std::sync::Arc::make_mut(&mut editable).scripts[0]
+        .name
+        .clear();
+    for format in [DeclarationFormat::Json, DeclarationFormat::Binary] {
+        assert!(encode(&editable, format).is_err());
+        let bytes = checked.encode(format).unwrap();
+        assert_eq!(bytes, encode(&original, format).unwrap());
+        assert_eq!(ValidatedBundle::decode(&bytes).unwrap(), checked);
+    }
+    assert!(crate::encode_cache_payload(&editable).is_err());
+    let bytes = checked.encode_cache_payload().unwrap();
+    assert_eq!(bytes, crate::encode_cache_payload(&original).unwrap());
+    assert_eq!(
+        ValidatedBundle::decode_cache_payload(&bytes).unwrap(),
+        checked
+    );
+
+    original.origin.input_digest = None;
+    let mixed = checked.clone().without_input_digest();
+    assert!(checked.origin.input_digest.is_some());
+    assert_eq!(mixed.into_inner(), original);
+}
+
+#[test]
+fn duplicate_members_identify_source_script_state_and_spelling() {
+    let mut bundle = sample();
+    let script = &mut bundle.scripts[0];
+    script.source.as_mut().unwrap().path = "nested/Model.psc".into();
+    let mut duplicate = script.members[0].clone();
+    duplicate.name = "rEad".into();
+    script.states.push(crate::State {
+        name: "Busy".into(),
+        documentation: None,
+        auto: false,
+        members: vec![script.members[0].clone(), duplicate],
+    });
+    let Err(DecodeError::Invalid { field, reason }) = ValidatedBundle::try_from(bundle) else {
+        panic!("expected a duplicate callable");
+    };
+    assert_eq!(reason, "duplicate member in the same namespace");
+    assert!(field.starts_with("scripts[0].states[0].members[1]"));
+    assert!(field.contains("nested/Model.psc"));
+    assert!(field.contains("Base"));
+    assert!(field.contains("Busy"));
+    assert!(field.contains("rEad"));
+}
+
+#[test]
 fn nontrailing_defaults_round_trip_without_changing_the_signature() {
     let bundle = decode(br#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Api","members":[{"name":"Travel","kind":"function","parameters":[{"name":"destination","ty":"Int","default":{"kind":"literal","value":"-1"}},{"name":"driver","ty":"Api"}]}]}]}"#).unwrap();
     for format in [DeclarationFormat::Json, DeclarationFormat::Binary] {
@@ -85,6 +138,11 @@ fn invalid_type_shapes_are_rejected_at_the_declaring_slot() {
         panic!("expected callable");
     };
     parameters[1].ty = "Int[][]".into();
+    assert!(matches!(
+        ValidatedBundle::decode_cache_payload(&wire::encode(&bundle).unwrap()),
+        Err(DecodeError::Invalid { field, .. })
+            if field == "scripts[0].members[0].parameters[1].ty"
+    ));
     // Use raw serializers to exercise both readers independently of encode's input checks.
     for bytes in [
         serde_json::to_vec(&bundle).unwrap(),

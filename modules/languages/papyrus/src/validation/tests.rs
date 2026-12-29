@@ -44,6 +44,36 @@ fn callable_defaults_can_precede_required_parameters() {
 }
 
 #[test]
+fn invalid_constants_retain_shape_diagnostics_and_expression_ranges() {
+    let source = r#"ScriptName Demo
+Int item = 1 + 2
+Int Property Amount = - ;/ signed /; 2147483649 Auto
+Function Run(Int first, String label = "bad\q", Bool flag = False, Int amount = +1) Native
+"#;
+    let parsed = parse(source, PapyrusDialect::Skyrim);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let issues = validate_declarations(&parsed, Some(&[]));
+    let actual = issues
+        .iter()
+        .map(|issue| {
+            (
+                issue.code,
+                source[issue.range.start..issue.range.end].trim(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [
+            ("semantic.variable-initializer", "1 + 2"),
+            ("semantic.initializer-type", "- ;/ signed /; 2147483649"),
+            ("semantic.parameter-default", r#""bad\q""#),
+            ("semantic.parameter-default", "+1"),
+        ]
+    );
+}
+
+#[test]
 fn declaration_literals_are_checked_before_any_calls() {
     for source in [
         "ScriptName A\nFunction F(Int x = True) Native\n",

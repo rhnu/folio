@@ -192,10 +192,6 @@ pub enum ParameterDefault {
 }
 
 impl ParameterDefault {
-    pub fn from_literal(text: Option<&str>) -> Self {
-        text.map_or(Self::Required, |value| Self::Literal(value.into()))
-    }
-
     pub fn literal(&self) -> Option<&str> {
         match self {
             Self::Literal(value) => Some(value.spelling()),
@@ -221,7 +217,7 @@ pub struct MemberFact {
     pub ty: Type,
     pub parameters: Vec<ParameterFact>,
     pub flags: Vec<String>,
-    pub initial_literal: Option<String>,
+    pub initial_literal: Option<Constant>,
     pub span: SourceSpan,
 }
 

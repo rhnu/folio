@@ -119,6 +119,21 @@ pub(super) fn member_from_source(
     declaration: &Declaration,
     dialect: PapyrusDialect,
 ) -> Option<MemberInfo> {
+    let source_parameters = |parameters: &[folio_papyrus::Parameter]| {
+        parameters
+            .iter()
+            .map(|parameter| {
+                (
+                    parameter.name.clone(),
+                    Type::from_spelling(&parameter.ty, dialect),
+                    parameter
+                        .default
+                        .clone()
+                        .map_or(ParameterDefault::Required, ParameterDefault::Literal),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
     let (name, ty, kind, parameters, global) = match declaration {
         Declaration::Function {
             name,
@@ -131,16 +146,7 @@ pub(super) fn member_from_source(
                 .as_deref()
                 .map_or(Type::Void, |text| Type::from_spelling(text, dialect)),
             MemberKind::Function,
-            parameters
-                .iter()
-                .map(|parameter| {
-                    (
-                        parameter.name.clone(),
-                        Type::from_spelling(&parameter.ty, dialect),
-                        ParameterDefault::from_literal(parameter.default.as_deref()),
-                    )
-                })
-                .collect(),
+            source_parameters(parameters),
             modifiers
                 .iter()
                 .any(|modifier| modifier.eq_ignore_ascii_case("global")),
@@ -165,16 +171,7 @@ pub(super) fn member_from_source(
             name,
             Type::Void,
             MemberKind::Event,
-            parameters
-                .iter()
-                .map(|parameter| {
-                    (
-                        parameter.name.clone(),
-                        Type::from_spelling(&parameter.ty, dialect),
-                        ParameterDefault::from_literal(parameter.default.as_deref()),
-                    )
-                })
-                .collect(),
+            source_parameters(parameters),
             false,
         ),
         _ => return None,

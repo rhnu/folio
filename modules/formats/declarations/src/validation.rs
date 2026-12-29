@@ -4,7 +4,7 @@ use folio_profiles::PapyrusDialect;
 
 use crate::{
     DeclarationBundle, DecodeError, FORMAT, Member, MemberData, MemberNamespace, ParameterDefault,
-    PropertyAccess, SCHEMA_VERSION,
+    PropertyAccess, SCHEMA_VERSION, Script, State,
 };
 
 pub(crate) const MAX_BYTES: usize = 128 * 1024 * 1024;
@@ -42,7 +42,10 @@ pub fn validate(bundle: &DeclarationBundle) -> Result<(), DecodeError> {
         text(&format!("{field}.name"), &script.name)?;
         documentation(&field, script.documentation.as_deref())?;
         if !names.insert(script.name.to_ascii_lowercase()) {
-            return Err(invalid(field, "duplicate script identity"));
+            return Err(invalid(
+                duplicate_field(&field, script, None, None),
+                "duplicate script identity",
+            ));
         }
         if let Some(parent) = &script.parent {
             text(&format!("{field}.parent"), parent)?;
@@ -74,8 +77,8 @@ pub fn validate(bundle: &DeclarationBundle) -> Result<(), DecodeError> {
         }
         validate_members(
             &format!("{field}.members"),
-            &script.members,
-            false,
+            script,
+            None,
             dialect,
             &mut values,
         )?;
@@ -87,7 +90,10 @@ pub fn validate(bundle: &DeclarationBundle) -> Result<(), DecodeError> {
             text(&format!("{field}.name"), &state.name)?;
             documentation(&field, state.documentation.as_deref())?;
             if !states.insert(state.name.to_ascii_lowercase()) {
-                return Err(invalid(field, "duplicate state identity"));
+                return Err(invalid(
+                    duplicate_field(&field, script, Some(state), None),
+                    "duplicate state identity",
+                ));
             }
             if state.auto && auto_state {
                 return Err(invalid(field, "multiple auto states"));
@@ -95,8 +101,8 @@ pub fn validate(bundle: &DeclarationBundle) -> Result<(), DecodeError> {
             auto_state |= state.auto;
             validate_members(
                 &format!("{field}.members"),
-                &state.members,
-                true,
+                script,
+                Some(state),
                 dialect,
                 &mut values,
             )?;
@@ -135,13 +141,30 @@ fn validate_origin(origin: &crate::Origin) -> Result<(), DecodeError> {
     Ok(())
 }
 
+/// Resolve the indexed field back to its source only when an identity collides.
+fn duplicate_field(
+    field: &str,
+    script: &Script,
+    state: Option<&State>,
+    member: Option<&Member>,
+) -> String {
+    let source = script
+        .source
+        .as_ref()
+        .map_or_else(String::new, |s| format!(" in {:?}", s.path));
+    let state = state.map_or_else(String::new, |s| format!(", state {:?}", s.name));
+    let member = member.map_or_else(String::new, |m| format!(", member {:?}", m.name));
+    format!("{field} (script {:?}{source}{state}{member})", script.name)
+}
+
 fn validate_members(
     field: &str,
-    members: &[Member],
-    state: bool,
+    script: &Script,
+    state: Option<&State>,
     dialect: PapyrusDialect,
     values: &mut usize,
 ) -> Result<(), DecodeError> {
+    let members = state.map_or(&script.members, |s| &s.members);
     container(field, members.len())?;
     let mut names = BTreeSet::new();
     for (index, member) in members.iter().enumerate() {
@@ -150,12 +173,15 @@ fn validate_members(
         documentation(&field, member.documentation.as_deref())?;
         let namespace = member.kind().namespace();
         if !names.insert((namespace, member.name.to_ascii_lowercase())) {
-            return Err(invalid(field, "duplicate member in the same namespace"));
+            return Err(invalid(
+                duplicate_field(&field, script, state, Some(member)),
+                "duplicate member in the same namespace",
+            ));
         }
-        if state && namespace != MemberNamespace::Callable {
+        if state.is_some() && namespace != MemberNamespace::Callable {
             return Err(invalid(field, "states contain only callables"));
         }
-        if state && member.is_global() {
+        if state.is_some() && member.is_global() {
             return Err(invalid(field, "state callables cannot be global"));
         }
         strings(&format!("{field}.flags"), &member.flags)?;
@@ -194,7 +220,10 @@ fn validate_members(
             text(&format!("{field}.name"), &parameter.name)?;
             type_spelling(dialect, &format!("{field}.ty"), &parameter.ty)?;
             if !names.insert(parameter.name.to_ascii_lowercase()) {
-                return Err(invalid(field, "duplicate parameter name"));
+                return Err(invalid(
+                    duplicate_field(&field, script, state, Some(member)),
+                    "duplicate parameter name",
+                ));
             }
             if let ParameterDefault::Literal(literal) = &parameter.default {
                 text(&format!("{field}.default"), literal)?;

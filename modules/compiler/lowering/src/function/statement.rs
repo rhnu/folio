@@ -4,7 +4,7 @@ use folio_mir::Terminator;
 
 use super::{
     BinaryOperatorToken, ExprId, ExpressionFact, ExpressionKind, Feature, FunctionLowerer, Op,
-    SlotId, SourceSpan, Statement, Type, Value, literal,
+    SlotId, SourceSpan, Statement, Type, Value,
 };
 
 /// The address of a place after evaluating its receiver and index, if any.
@@ -277,7 +277,7 @@ impl FunctionLowerer<'_> {
             },
             BoundPlace::AutoProperty { read_only: true } if !writing => {
                 let member = self.layout.constants.get(&binding.symbol)?;
-                let value = literal(member.initial_literal.as_deref()?, &member.ty)?;
+                let value = crate::constant(member.initial_literal.as_ref()?, &member.ty)?;
                 Some(Place::Constant(value))
             },
             BoundPlace::Property { receiver } => {

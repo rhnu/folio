@@ -58,19 +58,6 @@ fn located_declarations(
     Arc::new(folio_papyrus::declarations(parse))
 }
 
-#[salsa::tracked]
-fn declaration_summary(db: &dyn salsa::Database, input: SourceInput) -> Arc<Vec<Declaration>> {
-    let declarations = located_declarations(db, input)
-        .iter()
-        .map(|item| item.declaration.clone())
-        .collect::<Vec<_>>();
-    tracing::trace!(
-        count = declarations.len(),
-        "analysis declaration query executed"
-    );
-    Arc::new(declarations)
-}
-
 struct ActiveFile {
     input: SourceInput,
     revision: Revision,
@@ -314,7 +301,7 @@ impl AnalysisHost {
                 input.set_text(&mut self.db).to(Arc::clone(&empty));
                 // Replace the derived CST and declarations too. Displaced memo
                 // values otherwise survive until a later database write.
-                declaration_summary(&self.db, input);
+                located_declarations(&self.db, input);
             }
             salsa::Database::trigger_lru_eviction(&mut self.db);
         }
@@ -330,7 +317,6 @@ impl AnalysisHost {
         let mut files = BTreeMap::new();
         for (&file, active) in &self.active {
             let parse = Arc::clone(parsed(&self.db, active.input));
-            let declarations = Arc::clone(declaration_summary(&self.db, active.input));
             let located = Arc::clone(located_declarations(&self.db, active.input));
             files.insert(
                 file,
@@ -339,7 +325,7 @@ impl AnalysisHost {
                     dialect: active.input.dialect(&self.db),
                     text: active.input.text(&self.db),
                     parse,
-                    declarations,
+                    declarations: OnceLock::new(),
                     located,
                 },
             );
@@ -366,7 +352,7 @@ struct ViewFile {
     dialect: PapyrusDialect,
     text: Arc<str>,
     parse: Arc<Parse>,
-    declarations: Arc<Vec<Declaration>>,
+    declarations: OnceLock<Arc<Vec<Declaration>>>,
     located: Arc<Vec<LocatedDeclaration>>,
 }
 
@@ -463,10 +449,19 @@ impl AnalysisView {
         self.files.get(&file).map(|item| Arc::clone(&item.parse))
     }
 
+    /// Materialize a location-free summary only for clients that need an owned list.
     pub fn declarations(&self, file: FileId) -> Option<Arc<Vec<Declaration>>> {
-        self.files
-            .get(&file)
-            .map(|item| Arc::clone(&item.declarations))
+        let input = self.files.get(&file)?;
+        let summary = input.declarations.get_or_init(|| {
+            Arc::new(
+                input
+                    .located
+                    .iter()
+                    .map(|item| item.declaration.clone())
+                    .collect(),
+            )
+        });
+        Some(Arc::clone(summary))
     }
 
     pub fn located_declarations(&self, file: FileId) -> Option<Arc<Vec<LocatedDeclaration>>> {

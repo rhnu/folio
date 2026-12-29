@@ -3,8 +3,8 @@ use folio_mir::{BasicBlock, FunctionOrigin, Terminator};
 
 use super::{
     Diagnostic, Feature, FlagScope, Function, FunctionLowerer, LoweringError, MemberKind, MirType,
-    Property, Script, SlotId, Symbol, TargetProfile, UserFlag, Variable, default_value, flag_bits,
-    literal, member_name, reject, target_type,
+    Property, Script, SlotId, Symbol, TargetProfile, UserFlag, Variable, constant, default_value,
+    flag_bits, member_name, reject, target_type,
 };
 
 /// Lower variable and property declarations before attaching executable bodies.
@@ -42,8 +42,8 @@ pub(super) fn lower_members(
         }
         match &member.kind {
             MemberKind::Variable => {
-                let initial = if let Some(text) = &member.initial_literal {
-                    if let Some(value) = literal(text, &member.ty) {
+                let initial = if let Some(initializer) = &member.initial_literal {
+                    if let Some(value) = constant(initializer, &member.ty) {
                         value
                     } else {
                         errors.push(reject(
@@ -283,8 +283,8 @@ fn lower_auto_property(
 ) -> Result<Option<Function>, ()> {
     let mut getter = None;
     {
-        let initial = if let Some(text) = &member.initial_literal {
-            if let Some(value) = literal(text, &member.ty) {
+        let initial = if let Some(initializer) = &member.initial_literal {
+            if let Some(value) = constant(initializer, &member.ty) {
                 value
             } else {
                 errors.push(reject(

@@ -152,3 +152,27 @@ fn generation_keeps_docs_for_scripts_and_members() {
         Some("Event docs")
     );
 }
+
+#[test]
+fn duplicate_members_are_reported_with_their_source_after_state_merging() {
+    for body in [
+        "Function Work() Native\nFunction work() Native\n",
+        "State Busy\nFunction Work() Native\nEndState\nState BUSY\nFunction work() Native\nEndState\n",
+    ] {
+        let text = format!("ScriptName Example\n{body}");
+        let message = generate_validated(
+            OPTIONS,
+            &[SourceInput {
+                path: "Sub/Example.psc",
+                text: &text,
+            }],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(message.contains("Sub/Example.psc"), "{message}");
+        assert!(message.to_ascii_lowercase().contains("work"), "{message}");
+        if body.starts_with("State") {
+            assert!(message.to_ascii_lowercase().contains("busy"), "{message}");
+        }
+    }
+}

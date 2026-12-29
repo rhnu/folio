@@ -5,15 +5,13 @@ use std::{
     sync::{Mutex, Weak},
 };
 
-use folio_format_declarations::{decode_cache_payload, encode_cache_payload};
-
 use super::{
-    Arc, BTreeMap, DeclarationBundle, FolioHome, GenerationOptions, Inputs, LoadError,
-    PapyrusDialect, Path, SourceEncoding,
+    Arc, BTreeMap, FolioHome, GenerationOptions, Inputs, LoadError, PapyrusDialect, Path,
+    SourceEncoding, ValidatedBundle,
 };
 
 pub(super) struct Projection {
-    pub bundle: Arc<DeclarationBundle>,
+    pub bundle: ValidatedBundle,
     pub digest: String,
     pub pex_paths: Option<Vec<String>>,
 }
@@ -145,9 +143,9 @@ impl Projection {
                 return None;
             },
         };
-        match decode_cache_payload(payload) {
+        match ValidatedBundle::decode_cache_payload(payload) {
             Ok(bundle) => Some(Self {
-                bundle: Arc::new(bundle),
+                bundle,
                 digest,
                 pex_paths: None,
             }),
@@ -159,7 +157,7 @@ impl Projection {
     }
 
     fn write(&self, home: &FolioHome, key: &str) {
-        match encode_cache_payload(&self.bundle) {
+        match self.bundle.encode_cache_payload() {
             Ok(payload) => {
                 let mut bytes = Vec::with_capacity(self.digest.len() + payload.len());
                 bytes.extend_from_slice(self.digest.as_bytes());

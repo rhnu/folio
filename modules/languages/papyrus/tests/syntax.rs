@@ -318,7 +318,7 @@ fn auto_state_marker_and_hex_default_remain_in_declaration_facts() {
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let facts = declarations(&parsed);
     assert!(facts.iter().any(|item| matches!(&item.declaration, Declaration::State { name, flags } if name == "Ready" && flags == &["auto"])));
-    assert!(facts.iter().any(|item| matches!(&item.declaration, Declaration::Function { parameters, .. } if parameters[0].default.as_deref() == Some("0xFF"))));
+    assert!(facts.iter().any(|item| matches!(&item.declaration, Declaration::Function { parameters, .. } if parameters[0].default.as_ref().map(Constant::spelling) == Some("0xFF"))));
 }
 
 #[test]

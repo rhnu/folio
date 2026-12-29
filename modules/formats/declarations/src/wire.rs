@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DeclarationBundle, DecodeError, FORMAT, Member, MemberData, MemberKind, Origin, Parameter,
-    ParameterDefault, PropertyAccess, Script, SourceLocation, State, codec::binary,
+    ParameterDefault, PropertyAccess, Script, SourceLocation, State,
+    codec::binary,
+    validation::{MAX_BYTES, invalid},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -57,6 +59,9 @@ pub(crate) fn encode(bundle: &DeclarationBundle) -> Result<Vec<u8>, DecodeError>
     );
     let payload = rmp_serde::to_vec(&wire).map_err(binary)?;
     // A successful encoder must never produce a carrier its reader rejects.
+    if payload.len() > MAX_BYTES {
+        return Err(invalid("payload", "payload exceeds capacity limit"));
+    }
     guards::guard_messagepack(&payload)?;
     Ok(payload)
 }

@@ -4,12 +4,25 @@ use std::sync::Arc;
 
 use crate::{PapyrusDialect, SyntaxKind, SyntaxNode, lexer::literal_tokens};
 
-/// Extract a declaration literal while preserving spaces inside string tokens.
-/// Trivia between a numeric minus and its value is not part of the stored value.
-pub fn constant_literal_text(node: &SyntaxNode) -> Option<String> {
-    crate::is_constant_literal(node)
-        .then(|| normalize_constant_literal_text(&node.text().to_string()))
-        .flatten()
+/// The parser already classified literal expressions. Only unary minus needs
+/// a shape check, and trivia between the sign and its number is insignificant.
+fn source_literal(node: &SyntaxNode) -> Option<(SyntaxKind, String)> {
+    let mut tokens = node
+        .descendants_with_tokens()
+        .filter_map(rowan::NodeOrToken::into_token)
+        .filter(|token| !token.kind().is_trivia());
+    match node.kind() {
+        SyntaxKind::LiteralExpr => {
+            let token = tokens.next()?;
+            Some((token.kind(), token.text().to_owned()))
+        },
+        SyntaxKind::UnaryExpr if tokens.next()?.kind() == SyntaxKind::Minus => {
+            let token = tokens.next()?;
+            (token.kind() == SyntaxKind::Number && tokens.next().is_none())
+                .then(|| (SyntaxKind::Number, format!("-{}", token.text())))
+        },
+        _ => None,
+    }
 }
 
 /// Normalize literal syntax from either source or an external declaration carrier.
@@ -42,16 +55,22 @@ fn normalized_literal(text: &str) -> Option<(SyntaxKind, String)> {
 
 /// Declaration spelling and its decoded value are shared by every use, including
 /// calls that omit a default. Malformed literals retain their spelling for diagnostics.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Constant(Arc<ConstantData>);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 struct ConstantData {
     spelling: String,
-    value: Option<ConstantValue>,
+    value: Result<ConstantValue, InvalidConstant>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum InvalidConstant {
+    NonLiteral,
+    Malformed,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub enum ConstantValue {
     None,
     Bool(bool),
@@ -63,7 +82,8 @@ pub enum ConstantValue {
 
 impl From<String> for Constant {
     fn from(spelling: String) -> Self {
-        let value = ConstantValue::decode(&spelling);
+        // External declarations supply untrusted text and need full tokenization.
+        let value = ConstantValue::parse(&spelling);
         Self(Arc::new(ConstantData { spelling, value }))
     }
 }
@@ -73,9 +93,25 @@ impl From<&str> for Constant {
 }
 
 impl Constant {
+    pub(crate) fn from_source(node: &SyntaxNode) -> Self {
+        let (spelling, value) = match source_literal(node) {
+            Some((kind, spelling)) => {
+                let value =
+                    ConstantValue::from_token(kind, &spelling).ok_or(InvalidConstant::Malformed);
+                (spelling, value)
+            },
+            None => (node.text().to_string(), Err(InvalidConstant::NonLiteral)),
+        };
+        Self(Arc::new(ConstantData { spelling, value }))
+    }
+
+    pub(crate) fn is_literal(&self) -> bool {
+        !matches!(self.0.value, Err(InvalidConstant::NonLiteral))
+    }
+
     pub fn spelling(&self) -> &str { &self.0.spelling }
 
-    pub fn value(&self) -> Option<&ConstantValue> { self.0.value.as_ref() }
+    pub fn value(&self) -> Option<&ConstantValue> { self.0.value.as_ref().ok() }
 
     pub fn matches_type(&self, ty: &str, dialect: PapyrusDialect) -> bool {
         self.value()
@@ -98,16 +134,22 @@ impl ConstantValue {
     }
 
     /// Decode an expression literal without retaining its spelling.
-    pub fn decode(text: &str) -> Option<Self> {
-        let (kind, spelling) = normalized_literal(text)?;
+    pub fn decode(text: &str) -> Option<Self> { Self::parse(text).ok() }
+
+    fn parse(text: &str) -> Result<Self, InvalidConstant> {
+        let (kind, spelling) = normalized_literal(text).ok_or(InvalidConstant::NonLiteral)?;
+        Self::from_token(kind, &spelling).ok_or(InvalidConstant::Malformed)
+    }
+
+    fn from_token(kind: SyntaxKind, spelling: &str) -> Option<Self> {
         match kind {
             SyntaxKind::Number if spelling.contains('.') => spelling
                 .parse::<f32>()
                 .ok()
                 .filter(|n| n.is_finite())
                 .map(|n| Self::FloatBits(n.to_bits())),
-            SyntaxKind::Number => integer_value(&spelling).map(Self::Int),
-            SyntaxKind::String => string_value(&spelling).map(|s| Self::String(s.into())),
+            SyntaxKind::Number => integer_value(spelling).map(Self::Int),
+            SyntaxKind::String => string_value(spelling).map(|s| Self::String(s.into())),
             SyntaxKind::Ident if spelling.eq_ignore_ascii_case("none") => Some(Self::None),
             SyntaxKind::Ident => Some(Self::Bool(spelling.eq_ignore_ascii_case("true"))),
             _ => None,

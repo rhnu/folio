@@ -168,9 +168,9 @@ fn depends_on_change(
     if changed_lineage(current) {
         return Ok(true);
     }
-    if let Some(declarations) = view.declarations(file) {
-        for declaration in declarations.iter() {
-            if let Declaration::Import { name } = declaration
+    if let Some(input) = view.files.get(&file) {
+        for item in input.located.iter() {
+            if let Declaration::Import { name } = &item.declaration
                 && changed_lineage(name)
             {
                 return Ok(true);

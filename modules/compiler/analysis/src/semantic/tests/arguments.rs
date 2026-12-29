@@ -2,14 +2,42 @@ use super::*;
 
 #[test]
 fn omitted_arguments_reuse_the_declarations_decoded_string() {
-    let (diagnostics, scripts) = analyze_sources(&[
-        "ScriptName Example\nFunction Note(String value = \"a\\nb\") Native\nFunction Run()\n Note()\n Note()\nEndFunction\n",
-    ]);
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let script = &scripts[0];
+    let file = FileId(0);
+    let mut host = crate::AnalysisHost::new();
+    let source = r#"ScriptName Example
+Function Note(String value = "a\nb") Native
+String Property Label = "雪\t!" AutoReadOnly
+Function Run()
+ Note()
+ Note()
+EndFunction
+"#;
+    host.upsert(
+        file,
+        folio_source::Revision(1),
+        source.into(),
+        PapyrusDialect::Skyrim,
+    )
+    .unwrap();
+    let view = host.view();
+    assert_eq!(view.diagnostics(file).unwrap(), []);
+    let located = view.located_declarations(file).unwrap();
+    let script = view.hir(file).unwrap();
+    let Declaration::Function { parameters, .. } = &located[1].declaration else {
+        panic!("missing function declaration")
+    };
     let ParameterDefault::Literal(default) = &script.members[0].parameters[0].default else {
         panic!("missing default")
     };
+    for (syntax, hir) in [
+        (parameters[0].default.as_ref().unwrap(), default),
+        (
+            located[2].initializer.as_ref().unwrap(),
+            script.members[1].initial_literal.as_ref().unwrap(),
+        ),
+    ] {
+        assert!(std::ptr::eq(syntax.value().unwrap(), hir.value().unwrap()));
+    }
     assert_eq!(default.spelling(), r#""a\nb""#);
     let Some(folio_hir::ConstantValue::String(decoded)) = default.value() else {
         panic!("expected string")

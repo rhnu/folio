@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn read_only_getter_and_inlined_read_share_the_decoded_string() {
+    let mut member = property(true);
+    member.ty = Type::String;
+    let initializer = folio_hir::Constant::from(r#""雪\t!""#);
+    let Some(folio_hir::ConstantValue::String(expected)) = initializer.value() else {
+        panic!("expected a string")
+    };
+    member.initial_literal = Some(initializer.clone());
+    let mut body = TestBody::default();
+    let read = body.bound(
+        "Amount",
+        Type::String,
+        ExpressionKind::Place(Place::AutoProperty { read_only: true }),
+        member.symbol.clone(),
+    );
+    let mut input = body.returns(read);
+    input.members.push(member);
+    let output = support::lower(&input);
+    for function in [
+        output.properties[0].getter.as_ref().unwrap(),
+        source_function(&output, "Use"),
+    ] {
+        let Terminator::Return(Value::String(actual)) = &function.blocks[0].terminator else {
+            panic!("expected a literal string return")
+        };
+        assert_eq!(actual.as_ref(), "雪\t!");
+        assert!(std::sync::Arc::ptr_eq(expected, actual));
+    }
+}
+
+#[test]
 fn read_only_none_keeps_the_declared_array_type_for_length_and_indexing() {
     let mut member = property(true);
     member.ty = Type::Array(Box::new(Type::Int));

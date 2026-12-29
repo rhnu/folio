@@ -1,5 +1,7 @@
 //! Portable declaration facts with parallel JSON and compressed binary carriers.
 
+use std::sync::Arc;
+
 mod codec;
 mod model;
 mod validation;
@@ -11,6 +13,65 @@ pub use validation::validate;
 
 pub const FORMAT: &str = "folio-declarations";
 pub const SCHEMA_VERSION: u32 = 2;
+
+/// A complete declaration model checked once and shared without mutable access.
+/// Only this type can skip semantic validation when writing a carrier or cache record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatedBundle(Arc<DeclarationBundle>);
+
+impl TryFrom<DeclarationBundle> for ValidatedBundle {
+    type Error = DecodeError;
+
+    fn try_from(bundle: DeclarationBundle) -> Result<Self, Self::Error> {
+        validate(&bundle)?;
+        Ok(Self(Arc::new(bundle)))
+    }
+}
+
+impl std::ops::Deref for ValidatedBundle {
+    type Target = DeclarationBundle;
+
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
+
+impl ValidatedBundle {
+    /// Share the model with project readers. Any edits through the returned handle
+    /// require a separate copy while this validated snapshot is alive.
+    #[must_use]
+    pub fn shared(&self) -> Arc<DeclarationBundle> { Arc::clone(&self.0) }
+
+    /// Return an editable model without carrying its validation status.
+    #[must_use]
+    pub fn into_inner(self) -> DeclarationBundle { Arc::unwrap_or_clone(self.0) }
+
+    /// Mixed disk and editor inputs have no single on-disk digest. Omitting this
+    /// optional provenance field preserves every declaration invariant.
+    #[must_use]
+    pub fn without_input_digest(mut self) -> Self {
+        Arc::make_mut(&mut self.0).origin.input_digest = None;
+        self
+    }
+
+    /// Encode the checked declarations as an uncompressed local cache payload.
+    ///
+    /// # Errors
+    /// Rejects unrepresentable payloads and tuple capacity violations.
+    pub fn encode_cache_payload(&self) -> Result<Vec<u8>, DecodeError> { wire::encode(self) }
+
+    /// Read and validate an untrusted tuple stream from the local cache.
+    ///
+    /// # Errors
+    /// Rejects oversized, malformed, or unsupported declaration tuples.
+    pub fn decode_cache_payload(bytes: &[u8]) -> Result<Self, DecodeError> {
+        if bytes.len() > validation::MAX_BYTES {
+            return Err(validation::invalid(
+                "payload",
+                "cached declarations exceed capacity limit",
+            ));
+        }
+        Self::try_from(wire::decode(bytes)?)
+    }
+}
 
 /// Encode the declaration tuples without DEFLATE for a local, integrity-checked cache.
 /// This internal payload is not a portable declaration carrier.
@@ -27,15 +88,7 @@ pub fn encode_cache_payload(bundle: &DeclarationBundle) -> Result<Vec<u8>, Decod
 /// # Errors
 /// Rejects oversized, malformed, or unsupported declaration tuples.
 pub fn decode_cache_payload(bytes: &[u8]) -> Result<DeclarationBundle, DecodeError> {
-    if bytes.len() > validation::MAX_BYTES {
-        return Err(validation::invalid(
-            "payload",
-            "cached declarations exceed capacity limit",
-        ));
-    }
-    let bundle = wire::decode(bytes)?;
-    validate(&bundle)?;
-    Ok(bundle)
+    ValidatedBundle::decode_cache_payload(bytes).map(ValidatedBundle::into_inner)
 }
 
 /// API identity excludes provenance and ordering of unordered declarations.

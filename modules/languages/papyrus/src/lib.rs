@@ -14,12 +14,12 @@ pub use folio_profiles::{MemberNamespace, PapyrusDialect};
 use folio_source::TextRange;
 pub use lexer::{LexToken, lex};
 pub use literals::{
-    Constant, ConstantValue, constant_literal_matches_type, constant_literal_text,
-    decode_integer_literal, decode_string_literal, normalize_constant_literal_text,
+    Constant, ConstantValue, constant_literal_matches_type, decode_integer_literal,
+    decode_string_literal, normalize_constant_literal_text,
 };
 pub use parser::parse;
 use rowan::{GreenNode, Language};
-pub use validation::{DeclarationIssue, is_constant_literal, validate_declarations};
+pub use validation::{DeclarationIssue, validate_declarations, validate_located};
 
 /// Kinds cover both source tokens and lossless syntax nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -274,7 +274,7 @@ pub enum Declaration {
 pub struct Parameter {
     pub name: String,
     pub ty: String,
-    pub default: Option<String>,
+    pub default: Option<Constant>,
 }
 
 /// A declaration's current location accompanies its stable semantic summary.
@@ -282,6 +282,19 @@ pub struct Parameter {
 pub struct LocatedDeclaration {
     pub declaration: Declaration,
     pub range: TextRange,
+    /// Variable and property initializers belong to the implementation, outside the signature.
+    pub initializer: Option<Constant>,
+}
+
+impl LocatedDeclaration {
+    /// Find a node in the source-ordered declarations extracted from the same parse.
+    pub fn for_node<'a>(items: &'a [Self], node: &SyntaxNode) -> Option<&'a Self> {
+        let start = usize::from(node.text_range().start());
+        let index = items
+            .binary_search_by_key(&start, |item| item.range.start)
+            .ok()?;
+        items.get(index)
+    }
 }
 
 /// Extracts available signatures even when other syntax is damaged.
@@ -351,6 +364,9 @@ pub fn declarations(parse: &Parse) -> Vec<LocatedDeclaration> {
             let range = node.text_range();
             out.push(LocatedDeclaration {
                 declaration,
+                initializer: declaration_initializer(&node)
+                    .as_ref()
+                    .map(Constant::from_source),
                 range: TextRange {
                     start: usize::from(range.start()),
                     end: usize::from(range.end()),

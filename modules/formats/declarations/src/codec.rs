@@ -1,7 +1,7 @@
 use std::io::Write;
 
 use crate::{
-    DeclarationBundle, SCHEMA_VERSION, validate,
+    DeclarationBundle, SCHEMA_VERSION, ValidatedBundle, validate,
     validation::{MAX_BYTES, invalid},
     wire,
 };
@@ -52,22 +52,41 @@ impl std::error::Error for DecodeError {
 /// # Errors
 /// Returns an error for malformed, unsupported, oversized, or structurally invalid carriers.
 pub fn decode(input: &[u8]) -> Result<DeclarationBundle, DecodeError> {
-    if input.len() > MAX_BYTES {
-        return Err(invalid("input", "carrier exceeds capacity limit"));
+    ValidatedBundle::decode(input).map(ValidatedBundle::into_inner)
+}
+
+impl ValidatedBundle {
+    /// Detect a carrier and retain its validated model for later encoding.
+    ///
+    /// # Errors
+    /// Returns an error for malformed, unsupported, oversized, or structurally invalid carriers.
+    pub fn decode(input: &[u8]) -> Result<Self, DecodeError> {
+        if input.len() > MAX_BYTES {
+            return Err(invalid("input", "carrier exceeds capacity limit"));
+        }
+        let binary = input.starts_with(MAGIC);
+        let bundle = if binary {
+            decode_binary(input)?
+        } else {
+            wire::guard_json(input)?;
+            serde_json::from_slice(input).map_err(DecodeError::Syntax)?
+        };
+        let bundle = Self::try_from(bundle)?;
+        tracing::debug!(
+            scripts = bundle.scripts.len(),
+            binary,
+            "decoded declarations"
+        );
+        Ok(bundle)
     }
-    let bundle = if input.starts_with(MAGIC) {
-        decode_binary(input)?
-    } else {
-        wire::guard_json(input)?;
-        serde_json::from_slice(input).map_err(DecodeError::Syntax)?
-    };
-    validate(&bundle)?;
-    tracing::debug!(
-        scripts = bundle.scripts.len(),
-        binary = input.starts_with(MAGIC),
-        "decoded declarations"
-    );
-    Ok(bundle)
+
+    /// Write the checked model with all carrier-specific limits still enforced.
+    ///
+    /// # Errors
+    /// Returns an error if serialization, compression, or carrier size checks fail.
+    pub fn encode(&self, format: DeclarationFormat) -> Result<Vec<u8>, DecodeError> {
+        encode_validated(self, format)
+    }
 }
 
 /// Validate and encode a declaration model in either supported carrier.
@@ -79,6 +98,13 @@ pub fn encode(
     format: DeclarationFormat,
 ) -> Result<Vec<u8>, DecodeError> {
     validate(bundle)?;
+    encode_validated(bundle, format)
+}
+
+fn encode_validated(
+    bundle: &DeclarationBundle,
+    format: DeclarationFormat,
+) -> Result<Vec<u8>, DecodeError> {
     let bytes = match format {
         DeclarationFormat::Json => {
             serde_json::to_vec_pretty(bundle).map_err(DecodeError::Syntax)?
@@ -102,9 +128,6 @@ pub fn encode(
 
 fn encode_binary(bundle: &DeclarationBundle) -> Result<Vec<u8>, DecodeError> {
     let payload = wire::encode(bundle)?;
-    if payload.len() > MAX_BYTES {
-        return Err(invalid("payload", "payload exceeds capacity limit"));
-    }
     let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(6));
     encoder.write_all(&payload).map_err(binary)?;
     let compressed = encoder.finish().map_err(binary)?;

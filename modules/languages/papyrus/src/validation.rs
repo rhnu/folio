@@ -1,12 +1,13 @@
 //! Pure declaration checks shared by source analysis and API extraction.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use folio_profiles::{FlagScope, PapyrusDialect, UserFlag};
 use folio_source::TextRange;
 
 use crate::{
-    Declaration, FunctionAst, Parse, SyntaxKind, SyntaxNode, declaration_initializer, declarations,
+    Constant, Declaration, LocatedDeclaration, Parameter, Parse, SyntaxKind, SyntaxNode,
+    declaration_initializer, declarations,
 };
 
 /// A source contract violation; adapters attach file identity and render the message.
@@ -39,12 +40,17 @@ pub fn validate_declarations(
     parse: &Parse,
     user_flags: Option<&[UserFlag]>,
 ) -> Vec<DeclarationIssue> {
+    validate_located(parse, &declarations(parse), user_flags)
+}
+
+/// Check an existing set of source-ordered declarations from this parse.
+pub fn validate_located(
+    parse: &Parse,
+    summaries: &[LocatedDeclaration],
+    user_flags: Option<&[UserFlag]>,
+) -> Vec<DeclarationIssue> {
     let root = parse.syntax();
-    let summaries = declarations(parse)
-        .into_iter()
-        .map(|item| (item.range.start, item.declaration))
-        .collect::<BTreeMap<_, _>>();
-    let conditional = summaries.values().any(|decl| matches!(decl, Declaration::Script { flags, .. } if flags.iter().any(|flag| flag.eq_ignore_ascii_case("conditional"))));
+    let conditional = summaries.iter().any(|item| matches!(&item.declaration, Declaration::Script { flags, .. } if flags.iter().any(|flag| flag.eq_ignore_ascii_case("conditional"))));
     let rules = FlagRules {
         dialect: parse.dialect,
         user_flags,
@@ -64,7 +70,6 @@ pub fn validate_declarations(
         ) {
             continue;
         }
-        let declaration = summaries.get(&usize::from(node.text_range().start()));
         let local = node.kind() == SyntaxKind::VariableDecl
             && node
                 .parent()
@@ -78,9 +83,10 @@ pub fn validate_declarations(
             }
             continue;
         }
-        let Some(declaration) = declaration else {
+        let Some(located) = LocatedDeclaration::for_node(summaries, &node) else {
             continue;
         };
+        let declaration = &located.declaration;
         let (flags, scope, auto) = match declaration {
             Declaration::Script { flags, .. } => (flags, FlagScope::Script, false),
             Declaration::Variable { flags, .. } => (flags, FlagScope::Variable, false),
@@ -101,30 +107,32 @@ pub fn validate_declarations(
         rules.check(&node, flags, Some(scope), auto, &mut out);
         match declaration {
             Declaration::Property { ty, flags, .. } => {
-                check_property(&node, ty, flags, parse.dialect, &mut out);
+                check_property(
+                    &node,
+                    ty,
+                    flags,
+                    located.initializer.as_ref(),
+                    parse.dialect,
+                    summaries,
+                    &mut out,
+                );
             },
             Declaration::Variable { ty, .. } => {
-                if let Some(value) = declaration_initializer(&node) {
-                    if is_constant_literal(&value) {
-                        check_constant_type(
-                            &value,
-                            ty,
-                            parse.dialect,
-                            "semantic.initializer-type",
-                            &mut out,
-                        );
+                if let Some(value) = &located.initializer {
+                    if value.is_literal() {
+                        check_initializer(&node, value, ty, parse.dialect, &mut out);
                     } else {
-                        issue(
+                        initializer_issue(
                             &mut out,
-                            &value,
+                            &node,
                             "semantic.variable-initializer",
                             "script variable initializer must be a literal",
                         );
                     }
                 }
             },
-            Declaration::Function { .. } | Declaration::Event { .. } => {
-                check_parameters(&node, parse.dialect, &mut out);
+            Declaration::Function { parameters, .. } | Declaration::Event { parameters, .. } => {
+                check_parameters(&node, parameters, parse.dialect, &mut out);
             },
             _ => {},
         }
@@ -228,34 +236,38 @@ impl FlagRules<'_> {
     }
 }
 
-fn check_parameters(node: &SyntaxNode, dialect: PapyrusDialect, out: &mut Vec<DeclarationIssue>) {
-    let Some(parameters) = node
-        .children()
-        .find(|child| child.kind() == SyntaxKind::ParameterList)
-    else {
-        return;
-    };
+fn check_parameters(
+    node: &SyntaxNode,
+    parameters: &[Parameter],
+    dialect: PapyrusDialect,
+    out: &mut Vec<DeclarationIssue>,
+) {
+    let mut locations = crate::ast::parameter_parts(node).enumerate();
     // Named calls can omit a defaulted slot before a required parameter.
-    for parameter in parameters
-        .children()
-        .filter(|child| child.kind() == SyntaxKind::Parameter)
-    {
-        if let Some(value) = declaration_initializer(&parameter) {
-            if !is_constant_literal(&value) {
-                issue(
-                    out,
-                    &value,
-                    "semantic.parameter-default",
-                    "parameter default must be a literal constant",
-                );
-            } else if let Some(ty) = parameter
-                .children()
-                .find(|child| child.kind() == SyntaxKind::TypeRef)
-                .map(|node| crate::ast::type_text(&node))
-            {
-                check_constant_type(&value, &ty, dialect, "semantic.parameter-default", out);
-            }
+    for (index, parameter) in parameters.iter().enumerate() {
+        let Some(default) = &parameter.default else {
+            continue;
+        };
+        if default.matches_type(&parameter.ty, dialect) {
+            continue;
         }
+        let parameter_node = locations
+            .find(|(ordinal, _)| *ordinal == index)
+            .map(|(_, (node, ..))| node);
+        let message = if default.is_literal() {
+            format!(
+                "constant must be a valid literal compatible with {}",
+                parameter.ty
+            )
+        } else {
+            "parameter default must be a literal constant".into()
+        };
+        initializer_issue(
+            out,
+            parameter_node.as_ref().unwrap_or(node),
+            "semantic.parameter-default",
+            message,
+        );
     }
 }
 
@@ -263,7 +275,9 @@ fn check_property(
     node: &SyntaxNode,
     ty: &str,
     flags: &[String],
+    value: Option<&Constant>,
     dialect: PapyrusDialect,
+    summaries: &[LocatedDeclaration],
     out: &mut Vec<DeclarationIssue>,
 ) {
     let auto = flags.iter().any(|flag| flag.eq_ignore_ascii_case("auto"));
@@ -278,7 +292,6 @@ fn check_property(
             "Auto and AutoReadOnly are mutually exclusive",
         );
     }
-    let value = declaration_initializer(node);
     if readonly && value.is_none() {
         issue(
             out,
@@ -288,15 +301,15 @@ fn check_property(
         );
     }
     if let Some(value) = value {
-        if !(auto || readonly) || !is_constant_literal(&value) {
-            issue(
+        if !(auto || readonly) || !value.is_literal() {
+            initializer_issue(
                 out,
-                &value,
+                node,
                 "semantic.property-initializer",
                 "only generated properties accept literal initializers",
             );
         } else {
-            check_constant_type(&value, ty, dialect, "semantic.initializer-type", out);
+            check_initializer(node, value, ty, dialect, out);
         }
     }
     if auto || readonly {
@@ -307,11 +320,15 @@ fn check_property(
         .children()
         .filter(|child| child.kind() == SyntaxKind::Block)
         .flat_map(|block| block.children())
+        .filter(|child| child.kind() == SyntaxKind::FunctionDecl)
     {
-        let Some(accessor) = FunctionAst::cast(child.clone()) else {
-            continue;
-        };
-        let Some(name) = accessor.name() else {
+        let Some(Declaration::Function {
+            name,
+            return_type,
+            parameters,
+            ..
+        }) = LocatedDeclaration::for_node(summaries, &child).map(|item| &item.declaration)
+        else {
             continue;
         };
         let name = name.to_ascii_lowercase();
@@ -323,16 +340,15 @@ fn check_property(
                 format!("duplicate property accessor {name}"),
             );
         }
-        let parameters = accessor.parameters();
         let valid = match name.as_str() {
             "get" => {
                 parameters.is_empty()
-                    && accessor
-                        .return_type()
+                    && return_type
+                        .as_ref()
                         .is_some_and(|result| result.eq_ignore_ascii_case(ty))
             },
             "set" => {
-                accessor.return_type().is_none()
+                return_type.is_none()
                     && parameters.len() == 1
                     && parameters[0].ty.eq_ignore_ascii_case(ty)
                     && parameters[0].default.is_none()
@@ -358,41 +374,32 @@ fn check_property(
     }
 }
 
-fn check_constant_type(
+fn check_initializer(
     node: &SyntaxNode,
+    value: &Constant,
     ty: &str,
     dialect: PapyrusDialect,
-    code: &'static str,
     out: &mut Vec<DeclarationIssue>,
 ) {
-    let valid = crate::constant_literal_text(node)
-        .is_some_and(|text| crate::constant_literal_matches_type(&text, ty, dialect));
-    if !valid {
-        issue(
+    if !value.matches_type(ty, dialect) {
+        initializer_issue(
             out,
             node,
-            code,
+            "semantic.initializer-type",
             format!("constant must be a valid literal compatible with {ty}"),
         );
     }
 }
 
-/// Constant source declarations accept literals or a single numeric minus.
-pub fn is_constant_literal(node: &SyntaxNode) -> bool {
-    if node.kind() == SyntaxKind::LiteralExpr {
-        return true;
-    }
-    if node.kind() != SyntaxKind::UnaryExpr {
-        return false;
-    }
-    let tokens = node
-        .descendants_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token)
-        .filter(|token| !token.kind().is_trivia())
-        .collect::<Vec<_>>();
-    tokens.len() == 2
-        && tokens[0].kind() == SyntaxKind::Minus
-        && tokens[1].kind() == SyntaxKind::Number
+/// Resolve the original expression range only when a diagnostic needs it.
+fn initializer_issue(
+    out: &mut Vec<DeclarationIssue>,
+    node: &SyntaxNode,
+    code: &'static str,
+    message: impl Into<String>,
+) {
+    let expression = declaration_initializer(node);
+    issue(out, expression.as_ref().unwrap_or(node), code, message);
 }
 
 #[cfg(test)]

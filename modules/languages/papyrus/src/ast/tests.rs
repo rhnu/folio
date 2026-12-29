@@ -14,7 +14,7 @@ fn parameter_defaults_preserve_string_spaces_and_remove_numeric_trivia() {
     let defaults = function
         .parameters()
         .into_iter()
-        .map(|parameter| parameter.default.unwrap())
+        .map(|parameter| parameter.default.unwrap().spelling().to_owned())
         .collect::<Vec<_>>();
     assert_eq!(defaults, ["-2", "-3", "\"two words\""]);
 }

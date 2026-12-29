@@ -4,16 +4,17 @@
 #[cfg(test)]
 extern crate self as folio_declaration_tools;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use folio_format_declarations::{
     DeclarationBundle, DecodeError, FORMAT, Member, MemberData, Origin, Parameter,
-    ParameterDefault, PropertyAccess, SCHEMA_VERSION, Script, SourceLocation, State, validate,
+    ParameterDefault, PropertyAccess, SCHEMA_VERSION, Script, SourceLocation, State,
+    ValidatedBundle,
 };
 use folio_format_pex::PexReadError;
 use folio_papyrus::{
-    Declaration, PapyrusDialect, SyntaxKind, SyntaxNode, declaration_documentation, declarations,
-    parse,
+    Declaration, LocatedDeclaration, PapyrusDialect, SyntaxKind, SyntaxNode,
+    declaration_documentation, declarations, parse,
 };
 
 mod pex;
@@ -38,7 +39,7 @@ impl GenerationOptions<'_> {
         self,
         input_digest: blake3::Hash,
         scripts: Vec<Script>,
-    ) -> Result<DeclarationBundle, GenerationError> {
+    ) -> Result<ValidatedBundle, GenerationError> {
         let bundle = DeclarationBundle {
             format: FORMAT.into(),
             schema: SCHEMA_VERSION,
@@ -49,8 +50,7 @@ impl GenerationOptions<'_> {
             },
             scripts,
         };
-        validate(&bundle).map_err(GenerationError::Declarations)?;
-        Ok(bundle)
+        ValidatedBundle::try_from(bundle).map_err(GenerationError::Declarations)
     }
 }
 
@@ -88,6 +88,17 @@ pub fn generate(
     options: GenerationOptions<'_>,
     sources: &[SourceInput<'_>],
 ) -> Result<DeclarationBundle, GenerationError> {
+    generate_validated(options, sources).map(ValidatedBundle::into_inner)
+}
+
+/// Retain the complete carrier validation result through encoding or cache storage.
+///
+/// # Errors
+/// Reports invalid source identities, declaration headers or carrier constraints.
+pub fn generate_validated(
+    options: GenerationOptions<'_>,
+    sources: &[SourceInput<'_>],
+) -> Result<ValidatedBundle, GenerationError> {
     let mut sorted = sources.iter().collect::<Vec<_>>();
     sorted.sort_by(|a, b| a.path.cmp(b.path));
     let mut digest = blake3::Hasher::new();
@@ -140,11 +151,8 @@ fn error(path: &str, reason: impl Into<String>) -> GenerationError {
 
 fn extract(input: &SourceInput<'_>, dialect: PapyrusDialect) -> Result<Script, GenerationError> {
     let parsed = parse(input.text, dialect);
-    validate_headers(input, &parsed)?;
-    let summaries = declarations(&parsed)
-        .into_iter()
-        .map(|item| (item.range.start, item.declaration))
-        .collect::<BTreeMap<_, _>>();
+    let summaries = declarations(&parsed);
+    validate_headers(input, &parsed, &summaries)?;
     let root = parsed.syntax();
     let mut script = None;
     let mut imports = Vec::new();
@@ -159,7 +167,9 @@ fn extract(input: &SourceInput<'_>, dialect: PapyrusDialect) -> Result<Script, G
                 script = Some(extract_header(&summaries, &node, input)?);
             },
             SyntaxKind::ImportDecl => {
-                if let Declaration::Import { name } = declaration(&summaries, &node, input.path)? {
+                if let Declaration::Import { name } =
+                    &declaration(&summaries, &node, input.path)?.declaration
+                {
                     imports.push(name.clone());
                 }
             },
@@ -180,26 +190,8 @@ fn extract(input: &SourceInput<'_>, dialect: PapyrusDialect) -> Result<Script, G
     }
     let (name, parent, flags, documentation, source) =
         script.ok_or_else(|| error(input.path, "missing ScriptName declaration"))?;
-    let mut member_names = BTreeSet::new();
-    for member in &members {
-        if !member_names.insert((member.name.to_ascii_lowercase(), member.kind().namespace())) {
-            return Err(error(
-                input.path,
-                format!("duplicate root member {}", member.name),
-            ));
-        }
-    }
-    for state in &states {
-        let mut state_names = BTreeSet::new();
-        for member in &state.members {
-            if !state_names.insert((member.name.to_ascii_lowercase(), member.kind().namespace())) {
-                return Err(error(
-                    input.path,
-                    format!("duplicate member {} in state {}", member.name, state.name),
-                ));
-            }
-        }
-    }
+    // Duplicate identities, including merged state blocks, are checked across
+    // the complete carrier together with the other structural constraints.
     tracing::debug!(
         path = input.path,
         members = members.len(),
@@ -224,37 +216,40 @@ fn extract(input: &SourceInput<'_>, dialect: PapyrusDialect) -> Result<Script, G
 fn validate_headers(
     input: &SourceInput<'_>,
     parsed: &folio_papyrus::Parse,
+    summaries: &[LocatedDeclaration],
 ) -> Result<(), GenerationError> {
-    let body_ranges = parsed
-        .syntax()
-        .descendants()
-        .filter(|node| {
-            node.kind() == SyntaxKind::Block
-                && node.parent().is_some_and(|parent| {
-                    matches!(
-                        parent.kind(),
-                        SyntaxKind::FunctionDecl | SyntaxKind::EventDecl
-                    )
-                })
-        })
-        .map(|node| node.text_range())
-        .collect::<Vec<_>>();
-    if let Some(cause) = parsed.errors.iter().find(|cause| {
-        !body_ranges.iter().any(|range| {
-            usize::from(range.start()) <= cause.range.start
-                && cause.range.start < usize::from(range.end())
-        })
-    }) {
-        let (line, column) = line_column(input.text, cause.range.start);
-        return Err(error(
-            input.path,
-            format!(
-                "{line}:{column}: invalid declaration syntax: {}",
-                cause.message
-            ),
-        ));
+    if !parsed.errors.is_empty() {
+        let body_ranges = parsed
+            .syntax()
+            .descendants()
+            .filter(|node| {
+                node.kind() == SyntaxKind::Block
+                    && node.parent().is_some_and(|parent| {
+                        matches!(
+                            parent.kind(),
+                            SyntaxKind::FunctionDecl | SyntaxKind::EventDecl
+                        )
+                    })
+            })
+            .map(|node| node.text_range())
+            .collect::<Vec<_>>();
+        if let Some(cause) = parsed.errors.iter().find(|cause| {
+            !body_ranges.iter().any(|range| {
+                usize::from(range.start()) <= cause.range.start
+                    && cause.range.start < usize::from(range.end())
+            })
+        }) {
+            let (line, column) = line_column(input.text, cause.range.start);
+            return Err(error(
+                input.path,
+                format!(
+                    "{line}:{column}: invalid declaration syntax: {}",
+                    cause.message
+                ),
+            ));
+        }
     }
-    if let Some(cause) = folio_papyrus::validate_declarations(parsed, None).first() {
+    if let Some(cause) = folio_papyrus::validate_located(parsed, summaries, None).first() {
         let (line, column) = line_column(input.text, cause.range.start);
         return Err(error(
             input.path,
@@ -273,7 +268,7 @@ type ScriptHeader = (
 );
 
 fn extract_header(
-    summaries: &BTreeMap<usize, Declaration>,
+    summaries: &[LocatedDeclaration],
     node: &SyntaxNode,
     input: &SourceInput<'_>,
 ) -> Result<ScriptHeader, GenerationError> {
@@ -281,7 +276,7 @@ fn extract_header(
         name,
         parent,
         flags,
-    } = declaration(summaries, node, input.path)?
+    } = &declaration(summaries, node, input.path)?.declaration
     else {
         return Err(error(input.path, "invalid ScriptName declaration"));
     };
@@ -315,12 +310,13 @@ fn extract_header(
 }
 
 fn extract_state(
-    summaries: &BTreeMap<usize, Declaration>,
+    summaries: &[LocatedDeclaration],
     node: &SyntaxNode,
     path: &str,
     states: &mut Vec<State>,
 ) -> Result<(), GenerationError> {
-    let Declaration::State { name, flags } = declaration(summaries, node, path)? else {
+    let Declaration::State { name, flags } = &declaration(summaries, node, path)?.declaration
+    else {
         return Err(error(path, "invalid State declaration"));
     };
     let mut state_members = Vec::new();
@@ -363,21 +359,27 @@ fn extract_state(
 }
 
 fn declaration<'a>(
-    summaries: &'a BTreeMap<usize, Declaration>,
+    summaries: &'a [LocatedDeclaration],
     node: &SyntaxNode,
     path: &str,
-) -> Result<&'a Declaration, GenerationError> {
-    summaries
-        .get(&usize::from(node.text_range().start()))
+) -> Result<&'a LocatedDeclaration, GenerationError> {
+    LocatedDeclaration::for_node(summaries, node)
         .ok_or_else(|| error(path, format!("incomplete {:?} signature", node.kind())))
 }
 
 fn member(
-    summaries: &BTreeMap<usize, Declaration>,
+    summaries: &[LocatedDeclaration],
     node: &SyntaxNode,
     path: &str,
 ) -> Result<Member, GenerationError> {
-    let (name, flags, data) = match declaration(summaries, node, path)? {
+    let located = declaration(summaries, node, path)?;
+    let initial_literal = || {
+        located
+            .initializer
+            .as_ref()
+            .map(|value| value.spelling().to_owned())
+    };
+    let (name, flags, data) = match &located.declaration {
         Declaration::Function {
             name,
             return_type,
@@ -411,7 +413,7 @@ fn member(
             MemberData::Property {
                 ty: ty.clone(),
                 access: property_access(summaries, node, path, flags)?,
-                initial_literal: initial_literal(node, path)?,
+                initial_literal: initial_literal(),
             },
         ),
         Declaration::Variable { name, ty, flags } => (
@@ -419,7 +421,7 @@ fn member(
             flags,
             MemberData::Variable {
                 ty: ty.clone(),
-                initial_literal: initial_literal(node, path)?,
+                initial_literal: initial_literal(),
             },
         ),
         _ => return Err(error(path, "unexpected declaration kind")),
@@ -432,18 +434,9 @@ fn member(
     })
 }
 
-fn initial_literal(node: &SyntaxNode, path: &str) -> Result<Option<String>, GenerationError> {
-    folio_papyrus::declaration_initializer(node)
-        .map(|value| {
-            folio_papyrus::constant_literal_text(&value)
-                .ok_or_else(|| error(path, "invalid declaration initializer"))
-        })
-        .transpose()
-}
-
 /// Only direct property-body functions describe manual accessor permissions.
 fn property_access(
-    summaries: &BTreeMap<usize, Declaration>,
+    summaries: &[LocatedDeclaration],
     node: &SyntaxNode,
     path: &str,
     flags: &[String],
@@ -462,7 +455,8 @@ fn property_access(
         .flat_map(|block| block.children())
         .filter(|child| child.kind() == SyntaxKind::FunctionDecl)
     {
-        let Declaration::Function { name, .. } = declaration(summaries, &child, path)? else {
+        let Declaration::Function { name, .. } = &declaration(summaries, &child, path)?.declaration
+        else {
             return Err(error(path, "invalid property accessor"));
         };
         readable |= name.eq_ignore_ascii_case("get");
@@ -477,8 +471,10 @@ fn parameter(source: &folio_papyrus::Parameter) -> Parameter {
         ty: source.ty.clone(),
         default: source
             .default
-            .clone()
-            .map_or(ParameterDefault::Required, ParameterDefault::Literal),
+            .as_ref()
+            .map_or(ParameterDefault::Required, |value| {
+                ParameterDefault::Literal(value.spelling().to_owned())
+            }),
     }
 }
 

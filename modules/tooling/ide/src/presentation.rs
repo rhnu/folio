@@ -26,7 +26,7 @@ pub(crate) fn intrinsic_hover(name: &str, receiver: Option<&folio_hir::Type>) ->
                 crate::display_type(ty),
                 name,
                 default
-                    .as_ref()
+                    .literal()
                     .map_or(String::new(), |value| format!(" = {value}"))
             )
         })
@@ -92,7 +92,7 @@ pub(crate) fn intrinsic_call_member(
             .map(|(name, ty, default)| folio_hir::ParameterFact {
                 name,
                 ty,
-                default: folio_hir::ParameterDefault::from_literal(default.as_deref()),
+                default,
                 span,
             })
             .collect(),

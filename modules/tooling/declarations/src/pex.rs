@@ -1,8 +1,7 @@
 //! Pure conversion of Skyrim PEX binaries into the API facts they actually retain.
 
 use folio_format_declarations::{
-    DeclarationBundle, Member, MemberData, Parameter, ParameterDefault, PropertyAccess, Script,
-    State,
+    Member, MemberData, Parameter, ParameterDefault, PropertyAccess, Script, State, ValidatedBundle,
 };
 use folio_format_pex::{PexFile, PexFunction, PexTarget};
 use folio_papyrus::PapyrusDialect;
@@ -17,7 +16,7 @@ pub struct PexInput<'a> {
 
 /// Converted API plus exact binary file for each script in bundle order.
 pub struct ExtractedPex {
-    pub bundle: DeclarationBundle,
+    pub bundle: ValidatedBundle,
     pub paths: Vec<String>,
 }
 

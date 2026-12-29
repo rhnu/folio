@@ -190,7 +190,7 @@ The current declaration model's `native` flag identifies an implementation suppl
 
 ## Declaration encoding
 
-JSON and binary `.fdecl` use the same model and validator. Decoding identifies the encoding by contents.
+JSON and binary `.fdecl` use the same model and validator. Decoding identifies the encoding by contents. [PSC generation](../../modules/tooling/declarations/src/lib.rs) reuses one declaration list for header checks and extraction. The complete bundle is checked after reopened state blocks have been merged. [ValidatedBundle](../../modules/formats/declarations/src/lib.rs) retains that result through encoding and cache writes. Decoded files, local cache payloads and editable models each require their own validation.
 
 The binary payload uses MessagePack arrays with fixed field positions and numeric tags, compressed with raw DEFLATE. A 60-byte header precedes the complete compressed stream:
 

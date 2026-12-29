@@ -18,8 +18,12 @@ pub(super) fn analyze_file(
     let Some(script) = world.scripts.get(script_key) else {
         return Ok(());
     };
-    if let Some(parse) = view.parse(file) {
-        for issue in folio_papyrus::validate_declarations(&parse, Some(view.user_flags.as_ref())) {
+    if let Some(input) = view.files.get(&file) {
+        for issue in folio_papyrus::validate_located(
+            &input.parse,
+            &input.located,
+            Some(view.user_flags.as_ref()),
+        ) {
             result.diagnostics.push(diagnostic(
                 issue.code,
                 issue.message,

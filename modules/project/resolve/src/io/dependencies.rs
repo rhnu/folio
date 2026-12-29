@@ -1,6 +1,8 @@
 //! Declaration loading, physical snapshot reuse, and extraction from source directories.
-use folio_declaration_tools::{GenerationOptions, PexInput, SourceInput, extract_pex, generate};
-use folio_format_declarations::{DeclarationBundle, decode, semantic_digest};
+use folio_declaration_tools::{
+    GenerationOptions, PexInput, SourceInput, extract_pex, generate_validated,
+};
+use folio_format_declarations::{DeclarationBundle, ValidatedBundle, semantic_digest};
 use folio_project_model::{DeclarationLocation, DeclaredScript, DependencySpec};
 use tracing::debug;
 
@@ -150,7 +152,7 @@ pub(super) fn load_dependencies(
             scripts,
         };
         dependencies.push(dependency);
-        bundles.insert(source_key, Arc::clone(bundle));
+        bundles.insert(source_key, bundle.shared());
     }
     if !progress(LoadProgress::Dependency {
         completed: manifest.dependencies.len(),
@@ -268,13 +270,14 @@ impl Inputs {
                     .zip(&decoded)
                     .map(|((path, _), text)| SourceInput { path, text })
                     .collect::<Vec<_>>();
-                let mut bundle =
-                    generate(options, &inputs).map_err(|cause| LoadError::PscDeclarations {
+                let mut bundle = generate_validated(options, &inputs).map_err(|cause| {
+                    LoadError::PscDeclarations {
                         path: path.to_owned(),
                         cause,
-                    })?;
+                    }
+                })?;
                 if !buffers.is_empty() {
-                    bundle.origin.input_digest = None;
+                    bundle = bundle.without_input_digest();
                 }
                 (bundle, None)
             },
@@ -291,16 +294,17 @@ impl Inputs {
                 (extracted.bundle, Some(extracted.paths))
             },
             Self::Carrier(bytes) => {
-                let bundle = decode(bytes).map_err(|cause| LoadError::Declaration {
-                    path: path.to_owned(),
-                    cause,
-                })?;
+                let bundle =
+                    ValidatedBundle::decode(bytes).map_err(|cause| LoadError::Declaration {
+                        path: path.to_owned(),
+                        cause,
+                    })?;
                 (bundle, None)
             },
         };
         Ok(Projection {
             digest: semantic_digest(&bundle),
-            bundle: Arc::new(bundle),
+            bundle,
             pex_paths,
         })
     }
@@ -315,7 +319,7 @@ pub fn generate_psc_directory(
     source: &str,
     dialect: PapyrusDialect,
     encoding: SourceEncoding,
-) -> Result<DeclarationBundle, LoadError> {
+) -> Result<ValidatedBundle, LoadError> {
     let mut snapshots = Snapshots::default();
     let (_, inputs) = collect_sources(
         root,
@@ -344,7 +348,7 @@ fn psc_declarations(
     source: &str,
     dialect: PapyrusDialect,
     inputs: &[LoadedSourceInput],
-) -> Result<DeclarationBundle, folio_declaration_tools::GenerationError> {
+) -> Result<ValidatedBundle, folio_declaration_tools::GenerationError> {
     let sources = inputs
         .iter()
         .map(|input| SourceInput {
@@ -352,7 +356,7 @@ fn psc_declarations(
             text: &input.text,
         })
         .collect::<Vec<_>>();
-    generate(GenerationOptions { source, dialect }, &sources)
+    generate_validated(GenerationOptions { source, dialect }, &sources)
 }
 
 #[cfg(test)]

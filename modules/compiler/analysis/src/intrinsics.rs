@@ -1,11 +1,18 @@
 //! Authoritative compiler intrinsic signatures shared by checking and editor queries.
-use folio_hir::{Symbol, Type};
+use std::sync::LazyLock;
+
+use folio_hir::{ParameterDefault, Symbol, Type};
+
+static FIND_START: LazyLock<ParameterDefault> =
+    LazyLock::new(|| ParameterDefault::Literal("0".into()));
+static RFIND_START: LazyLock<ParameterDefault> =
+    LazyLock::new(|| ParameterDefault::Literal("-1".into()));
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IntrinsicSignature {
     pub name: String,
     pub result: Type,
-    pub parameters: Vec<(String, Type, Option<String>)>,
+    pub parameters: Vec<(String, Type, ParameterDefault)>,
     pub callable: bool,
 }
 
@@ -24,11 +31,19 @@ pub fn intrinsic_signature(name: &str, receiver: Option<&Type>) -> Option<Intrin
                 if reverse { "RFind" } else { "Find" },
                 Type::Int,
                 vec![
-                    ("akElement".into(), *element.clone(), None),
+                    (
+                        "akElement".into(),
+                        *element.clone(),
+                        ParameterDefault::Required,
+                    ),
                     (
                         "aiStartIndex".into(),
                         Type::Int,
-                        Some(if reverse { "-1" } else { "0" }.into()),
+                        if reverse {
+                            RFIND_START.clone()
+                        } else {
+                            FIND_START.clone()
+                        },
                     ),
                 ],
                 true,
@@ -40,7 +55,11 @@ pub fn intrinsic_signature(name: &str, receiver: Option<&Type>) -> Option<Intrin
         None | Some(Type::Script(_)) if name.eq_ignore_ascii_case(goto_state) => (
             goto_state,
             Type::Void,
-            vec![("asNewState".into(), Type::String, None)],
+            vec![(
+                "asNewState".into(),
+                Type::String,
+                ParameterDefault::Required,
+            )],
             true,
         ),
         _ => return None,

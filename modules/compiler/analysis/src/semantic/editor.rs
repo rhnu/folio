@@ -86,7 +86,7 @@ pub(crate) fn completion_candidates(
     collector.collect_members(receiver_name, state.as_deref(), kind, globals_only)?;
     if receiver.is_none() {
         let imports = view
-            .declarations(file)
+            .located_declarations(file)
             .expect("semantic source files retain declaration inputs");
         collector.collect_globals(&imports)?;
     }
@@ -288,7 +288,10 @@ impl<'a> CandidateCollector<'a> {
     }
 
     /// Collect globals using the shared shadowing map and cancellation batches.
-    fn collect_globals(&mut self, imports: &[Declaration]) -> Result<(), AnalysisCancelled> {
+    fn collect_globals(
+        &mut self,
+        imports: &[folio_papyrus::LocatedDeclaration],
+    ) -> Result<(), AnalysisCancelled> {
         for (script_key, script) in prefix_entries(&self.world.scripts, &self.indexed_prefix) {
             self.cancellation.check()?;
             self.names.entry(script_key.clone()).or_insert_with(|| {
@@ -302,7 +305,7 @@ impl<'a> CandidateCollector<'a> {
         let mut imported: BTreeMap<String, Vec<(&ScriptInfo, &MemberInfo)>> = BTreeMap::new();
         for declaration in imports {
             self.cancellation.check()?;
-            let Declaration::Import { name: import } = declaration else {
+            let Declaration::Import { name: import } = &declaration.declaration else {
                 continue;
             };
             let mut lineage = Some(key(import));

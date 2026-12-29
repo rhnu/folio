@@ -114,14 +114,13 @@ impl Scope<'_> {
                 reverse: signature.name.eq_ignore_ascii_case("rfind"),
             };
         }
-        let parameters = signature
-            .parameters
-            .into_iter()
-            .map(|(name, ty, default)| {
-                (name, ty, ParameterDefault::from_literal(default.as_deref()))
-            })
-            .collect::<Vec<_>>();
-        self.bind_arguments(signature.name, dispatch, &parameters, args, location)
+        self.bind_arguments(
+            signature.name,
+            dispatch,
+            &signature.parameters,
+            args,
+            location,
+        )
     }
 
     fn bind_arguments(

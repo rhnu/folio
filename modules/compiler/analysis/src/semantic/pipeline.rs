@@ -1,4 +1,6 @@
 //! Ordered declaration collection and export phases for coherent semantic views.
+use folio_papyrus::LocatedDeclaration;
+
 use super::{
     AnalysisCancelled, AnalysisView, Arc, BTreeMap, Declaration, DeclarationFact, Diagnostic,
     FileAnalysis, FileId, HashSet, HirMemberKind, MemberFact, MemberInfo, MemberKind, NameRef,
@@ -199,8 +201,7 @@ pub(super) fn collect_source_members(
             {
                 if let Some(property) = enclosing_name(&node, SyntaxKind::PropertyDecl, "property")
                 {
-                    let mut accessor =
-                        source_member_fact(&node, &item.declaration, &script.name, &member);
+                    let mut accessor = source_member_fact(&node, item, &script.name, &member);
                     accessor.symbol = Symbol::PropertyAccessor {
                         script: script.name.clone(),
                         property,
@@ -209,7 +210,7 @@ pub(super) fn collect_source_members(
                     file_analysis.push_member(&node, accessor);
                     continue;
                 }
-                register_source_member(script, file_analysis, &node, &item.declaration, member);
+                register_source_member(script, file_analysis, &node, item, member);
             }
         }
     }
@@ -220,7 +221,7 @@ fn register_source_member(
     script: &mut ScriptInfo,
     file_analysis: &mut FileAnalysis,
     node: &SyntaxNode,
-    declaration: &Declaration,
+    declaration: &LocatedDeclaration,
     member: MemberInfo,
 ) {
     let member_key = key(&member.name);
@@ -335,7 +336,7 @@ impl FileAnalysis {
 /// Preserve the source member shape and origin independently of signature indexing.
 fn source_member_fact(
     node: &SyntaxNode,
-    declaration: &Declaration,
+    declaration: &LocatedDeclaration,
     script_name: &str,
     member: &MemberInfo,
 ) -> MemberFact {
@@ -352,7 +353,7 @@ fn source_member_fact(
             name: member.name.clone(),
         }
     };
-    let (kind, flags) = source_member_shape(declaration);
+    let (kind, flags) = source_member_shape(&declaration.declaration);
     let mut parameters = parameter_facts(
         member,
         member
@@ -376,15 +377,13 @@ fn source_member_fact(
             }
         }
     }
-    let initial_literal = folio_papyrus::declaration_initializer(node)
-        .and_then(|expr| folio_papyrus::constant_literal_text(&expr));
     MemberFact {
         symbol: source_symbol,
         kind,
         ty: member.ty.clone(),
         parameters,
         flags,
-        initial_literal,
+        initial_literal: declaration.initializer.clone(),
         span: member
             .definition
             .expect("source members retain declaration spans"),

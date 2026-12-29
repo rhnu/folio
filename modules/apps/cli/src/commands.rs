@@ -142,7 +142,8 @@ fn run_declarations_generate(
     };
     let bundle = generate_psc_directory(source_root, source, dialect, encoding)
         .map_err(CliError::Project)?;
-    let bytes = folio_format_declarations::encode(&bundle, format)
+    let bytes = bundle
+        .encode(format)
         .map_err(|error| CliError::Declarations(error.to_string()))?;
     let path = if let (Some(home), Some(key)) = (home, repo) {
         home.publish_repo(key, &bytes, format)

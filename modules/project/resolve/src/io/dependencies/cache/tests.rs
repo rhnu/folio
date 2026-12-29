@@ -39,7 +39,7 @@ fn projects_share_active_declarations_and_release_unused_entries() {
     };
     let one = load(&mut first, 0, "Original");
     let two = load(&mut second, 1, "Original");
-    assert!(Arc::ptr_eq(&one.bundle, &two.bundle));
+    assert!(Arc::ptr_eq(&one.bundle.shared(), &two.bundle.shared()));
     let changed = load(&mut second, 1, "Updated");
     assert_eq!(
         changed.bundle.scripts[0].documentation.as_deref(),
@@ -50,7 +50,7 @@ fn projects_share_active_declarations_and_release_unused_entries() {
         Some("Original")
     );
     assert_eq!(changed.digest, one.digest);
-    let weak = Arc::downgrade(&one.bundle);
+    let weak = Arc::downgrade(&one.bundle.shared());
     drop((one, two, first));
     assert!(weak.upgrade().is_none());
 }

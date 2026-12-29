@@ -1,4 +1,4 @@
-use crate::{Parameter, SyntaxKind, SyntaxNode};
+use crate::{Constant, Parameter, SyntaxKind, SyntaxNode, SyntaxToken};
 
 /// Typed access to a possibly incomplete script header.
 #[derive(Debug, Clone)]
@@ -105,6 +105,22 @@ impl FunctionAst {
 }
 
 pub(crate) fn node_parameters(node: &SyntaxNode) -> Vec<Parameter> {
+    parameter_parts(node)
+        .map(|(node, ty, name)| Parameter {
+            name: name.text().to_owned(),
+            ty,
+            default: declaration_initializer(&node)
+                .as_ref()
+                .map(Constant::from_source),
+        })
+        .collect()
+}
+
+/// Recovery may omit an incomplete parameter. Keep diagnostic ordinals aligned
+/// with the signatures by selecting the same parameter nodes in both places.
+pub(crate) fn parameter_parts(
+    node: &SyntaxNode,
+) -> impl Iterator<Item = (SyntaxNode, String, SyntaxToken)> {
     node.children()
         .find(|child| child.kind() == SyntaxKind::ParameterList)
         .into_iter()
@@ -121,23 +137,9 @@ pub(crate) fn node_parameters(node: &SyntaxNode) -> Vec<Parameter> {
             let name = node
                 .children_with_tokens()
                 .filter_map(rowan::NodeOrToken::into_token)
-                .find(|token| token.kind() == SyntaxKind::Ident)?
-                .text()
-                .to_string();
-            let default = declaration_initializer(&node)
-                .into_iter()
-                .flat_map(|expression| expression.descendants_with_tokens())
-                .filter_map(rowan::NodeOrToken::into_token)
-                .filter(|token| !token.kind().is_trivia())
-                .map(|token| token.text().to_string())
-                .collect::<String>();
-            Some(Parameter {
-                name,
-                ty,
-                default: (!default.is_empty()).then_some(default),
-            })
+                .find(|token| token.kind() == SyntaxKind::Ident)?;
+            Some((node, ty, name))
         })
-        .collect()
 }
 
 pub(crate) fn node_modifiers(node: &SyntaxNode) -> Vec<String> {
