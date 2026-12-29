@@ -1,4 +1,4 @@
-use crate::{Constant, Parameter, SyntaxKind, SyntaxNode, SyntaxToken};
+use crate::{Parameter, SyntaxKind, SyntaxNode, SyntaxToken, constant_from_source};
 
 /// Typed access to a possibly incomplete script header.
 #[derive(Debug, Clone)]
@@ -115,7 +115,7 @@ pub(crate) fn node_parameters(node: &SyntaxNode) -> impl Iterator<Item = (Parame
             ty,
             default: declaration_initializer(&node)
                 .as_ref()
-                .map(Constant::from_source),
+                .map(constant_from_source),
         };
         (parameter, name)
     })

@@ -1,10 +1,12 @@
 //! Validated source language rules and generation targets, independent of projects.
 
 mod capabilities;
+mod constants;
 mod flags;
 mod papyrus;
 
 pub use capabilities::{Feature, Implementation, Rewrite, Selection, Unsupported};
+pub use constants::{Constant, ConstantValue, decode_integer_token, decode_string_token};
 pub use flags::{FlagScope, StandardFlag, UserFlag, UserFlagError};
 pub use papyrus::PapyrusDialect;
 
@@ -16,9 +18,7 @@ pub enum SourceLanguage {
 }
 
 impl Default for SourceLanguage {
-    fn default() -> Self {
-        Self::Papyrus(PapyrusDialect::default())
-    }
+    fn default() -> Self { Self::Papyrus(PapyrusDialect::default()) }
 }
 
 impl SourceLanguage {
@@ -73,7 +73,7 @@ impl TargetAbi {
                 let (name, suffix) = slot.strip_prefix("::")?.rsplit_once('_')?;
                 (suffix.eq_ignore_ascii_case("var") && PapyrusDialect::Skyrim.is_identifier(name))
                     .then_some(name)
-            }
+            },
         }
     }
 

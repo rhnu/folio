@@ -5,8 +5,8 @@ use std::{
     sync::Arc,
 };
 
-pub use folio_papyrus::{Constant, ConstantValue, MemberNamespace};
-pub use folio_profiles::SourceLanguage;
+use folio_profiles::PapyrusDialect;
+pub use folio_profiles::{Constant, ConstantValue, MemberNamespace, SourceLanguage};
 use folio_source::{FileId, SourceSpan};
 
 /// A script's main declaration or a compile-time module, scoped to one view.
@@ -18,9 +18,7 @@ pub struct OwnerId {
 }
 
 impl OwnerId {
-    pub const fn papyrus(file: FileId) -> Self {
-        Self { file, ordinal: 0 }
-    }
+    pub const fn papyrus(file: FileId) -> Self { Self { file, ordinal: 0 } }
 }
 
 /// Lookup key for a signature and its optional body, independent of the file of use.
@@ -74,12 +72,12 @@ impl Type {
                 } else {
                     Self::Int
                 }
-            }
+            },
         }
     }
 
     /// Validate the declaration shape before constructing a semantic type.
-    pub fn from_spelling(text: &str, dialect: folio_papyrus::PapyrusDialect) -> Self {
+    pub fn from_spelling(text: &str, dialect: PapyrusDialect) -> Self {
         let Some((name, array)) = dialect.type_shape(text.trim()) else {
             return Self::Error;
         };
@@ -161,7 +159,7 @@ impl SymbolKey {
                 Symbol::Member { script, name, .. } => {
                     script.make_ascii_lowercase();
                     name.make_ascii_lowercase();
-                }
+                },
                 Symbol::StateMember {
                     script,
                     state,
@@ -170,7 +168,7 @@ impl SymbolKey {
                     script.make_ascii_lowercase();
                     state.make_ascii_lowercase();
                     name.make_ascii_lowercase();
-                }
+                },
                 Symbol::PropertyAccessor {
                     script,
                     property,
@@ -179,11 +177,11 @@ impl SymbolKey {
                     script.make_ascii_lowercase();
                     property.make_ascii_lowercase();
                     name.make_ascii_lowercase();
-                }
+                },
                 Symbol::Parameter { owner, name } | Symbol::Local { owner, name, .. } => {
                     normalize(owner);
                     name.make_ascii_lowercase();
-                }
+                },
             }
         }
         let mut symbol = symbol.clone();
@@ -297,7 +295,7 @@ pub enum InlinePolicy {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Script {
     pub language: SourceLanguage,
-    pub dialect: folio_papyrus::PapyrusDialect,
+    pub dialect: PapyrusDialect,
     pub name: Option<NameRef>,
     pub documentation: Option<Arc<str>>,
     /// Only local declarations own documentation. Inherited signatures never copy it.
@@ -321,9 +319,7 @@ pub struct Script {
 
 impl Script {
     /// Editing an owned model must leave published ancestors and descendants intact.
-    pub fn members_mut(&mut self) -> &mut Vec<MemberFact> {
-        Arc::make_mut(&mut self.members)
-    }
+    pub fn members_mut(&mut self) -> &mut Vec<MemberFact> { Arc::make_mut(&mut self.members) }
 
     pub fn inherited_members(&self) -> impl Iterator<Item = &MemberFact> {
         self.ancestor_members.iter().flat_map(|group| group.iter())

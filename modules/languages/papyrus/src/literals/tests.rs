@@ -199,18 +199,39 @@ fn rejects_incomplete_or_invalid_string_literals() {
 }
 
 #[test]
-fn direct_negation_uses_signed_magnitude_even_for_unsigned_bit_patterns() {
+fn external_defaults_keep_the_original_spelling_and_require_a_complete_literal() {
     for (text, expected) in [
-        ("0", Some(0)),
-        ("2147483647", Some(-i32::MAX)),
-        ("2147483648", Some(i32::MIN)),
-        ("0x80000000", Some(i32::MIN)),
-        ("2147483649", None),
-        ("0xffffffff", None),
-        ("-1", None),
-        ("1+2", None),
-        ("True", None),
+        ("- ;/ note /; 0x10", ConstantValue::Int(-16)),
+        ("- 1.5", ConstantValue::FloatBits((-1.5_f32).to_bits())),
+        (" True ", ConstantValue::Bool(true)),
+        (" \"a b\" ", ConstantValue::String("a b".into())),
+        (
+            "- \\ ; continue\r\n 0x10 ; trailing",
+            ConstantValue::Int(-16),
+        ),
     ] {
-        assert_eq!(Constant::from(text).negated_integer(), expected, "{text}");
+        let value = constant_from_text(text);
+        assert_eq!(value.spelling(), text);
+        assert_eq!(value.value(), Some(&expected));
+    }
+
+    for text in [
+        "-\n2",
+        "- ;/ hidden\n/;2",
+        "1 + 2",
+        "1 ;/ unclosed",
+        "1 2",
+        "name",
+    ] {
+        let value = constant_from_text(text);
+        assert_eq!(value.spelling(), text);
+        assert!(!value.is_literal(), "{text}");
+        assert!(value.value().is_none(), "{text}");
+    }
+
+    for text in ["2147483648", r#""bad\q""#, "0x100000000"] {
+        let value = constant_from_text(text);
+        assert!(value.is_literal(), "{text}");
+        assert!(value.value().is_none(), "{text}");
     }
 }

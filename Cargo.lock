@@ -473,7 +473,6 @@ dependencies = [
 name = "folio-hir"
 version = "0.4.0"
 dependencies = [
- "folio-papyrus",
  "folio-profiles",
  "folio-source",
 ]

@@ -95,18 +95,20 @@ impl Scope<'_> {
                 if matches!(access, Access::Read | Access::Update | Access::Receiver)
                     && !property.property.readable()
                 {
-                    self.issue(
+                    self.issue_related(
                         "semantic.write-only-property",
                         "property has no readable accessor",
                         at,
+                        property.definition,
                     );
                 }
                 if matches!(access, Access::Write | Access::Update) && property.property.read_only()
                 {
-                    self.issue(
+                    self.issue_related(
                         "semantic.read-only-property",
                         "property has no writable accessor",
                         at,
+                        property.definition,
                     );
                 }
                 if receiver.is_none() && property.property.auto() && script == &self.script.name {
@@ -116,7 +118,7 @@ impl Scope<'_> {
                 } else {
                     Some(Place::Property { receiver })
                 }
-            }
+            },
             Symbol::Intrinsic { .. }
             | Symbol::StateMember { .. }
             | Symbol::Member {
@@ -129,7 +131,7 @@ impl Scope<'_> {
                     at,
                 );
                 None
-            }
+            },
             Symbol::Script(_)
                 if access == Access::Read && !binding.name.text.eq_ignore_ascii_case("self") =>
             {
@@ -139,14 +141,14 @@ impl Scope<'_> {
                     at,
                 );
                 None
-            }
+            },
             _ => None,
         }
     }
 
     /// Analyze the literal expression and retain its bindings and conversions.
     fn literal_expression(node: &SyntaxNode) -> ExpressionParts {
-        let literal = folio_hir::Constant::from_source(node);
+        let literal = folio_papyrus::constant_from_source(node);
         (
             Type::of_literal(&literal),
             None,
@@ -227,10 +229,10 @@ impl Scope<'_> {
             (ty, UnaryOperator::Not) if implicitly_convertible(self.world, ty, &Type::Bool) => {
                 self.expect(operand, &Type::Bool, "semantic.operator-type");
                 Type::Bool
-            }
+            },
             (ty @ (Type::Int | Type::Float), UnaryOperator::Positive | UnaryOperator::Negative) => {
                 ty.clone()
-            }
+            },
             _ => {
                 self.issue(
                     "semantic.operator-type",
@@ -238,7 +240,7 @@ impl Scope<'_> {
                     location,
                 );
                 Type::Error
-            }
+            },
         };
         Some((ty, None, ExpressionKind::Unary { operator, operand }))
     }
@@ -357,7 +359,7 @@ impl Scope<'_> {
                         location,
                     );
                     Type::Error
-                }
+                },
             };
             (
                 ty,
@@ -506,22 +508,22 @@ impl Scope<'_> {
                 || (rhs == &Type::String && matches!(lhs, Type::Int | Type::Float)) =>
             {
                 (Type::String, Some(Type::String))
-            }
+            },
             Add | Subtract | Multiply | Divide | Remainder if numeric => {
                 (wider.clone(), Some(wider))
-            }
+            },
             Less | LessEqual | Greater | GreaterEqual if numeric => (Type::Bool, Some(wider)),
             Equal | NotEqual
                 if assignable(self.world, lhs, rhs) || assignable(self.world, rhs, lhs) =>
             {
                 (Type::Bool, numeric.then_some(wider))
-            }
+            },
             And | Or
                 if implicitly_convertible(self.world, lhs, &Type::Bool)
                     && implicitly_convertible(self.world, rhs, &Type::Bool) =>
             {
                 (Type::Bool, Some(Type::Bool))
-            }
+            },
             _ => {
                 self.issue(
                     "semantic.operator-type",
@@ -529,7 +531,7 @@ impl Scope<'_> {
                     location,
                 );
                 return Type::Error;
-            }
+            },
         };
         if let Some(expected) = coerce {
             for id in [left, right] {

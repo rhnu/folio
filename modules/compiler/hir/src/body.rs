@@ -1,5 +1,8 @@
 //! Function-local, source-mapped expression and statement storage.
-use std::ops::{Index, IndexMut};
+use std::{
+    ops::{Index, IndexMut},
+    sync::Arc,
+};
 
 use folio_source::SourceSpan;
 
@@ -16,22 +19,23 @@ pub struct StmtId(usize);
 pub type Block = Vec<StmtId>;
 
 /// Each expression occurs once, including a conversion inserted by its parent.
+/// Reused bodies share storage until a module copy needs new dispatch names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BodyNodes {
-    expressions: Vec<ExpressionFact>,
-    statements: Vec<Statement>,
+    expressions: Arc<Vec<ExpressionFact>>,
+    statements: Arc<Vec<Statement>>,
 }
 
 impl BodyNodes {
     pub fn push_expr(&mut self, expression: ExpressionFact) -> ExprId {
         let id = ExprId(self.expressions.len());
-        self.expressions.push(expression);
+        Arc::make_mut(&mut self.expressions).push(expression);
         id
     }
 
     pub fn push_stmt(&mut self, statement: Statement) -> StmtId {
         let id = StmtId(self.statements.len());
-        self.statements.push(statement);
+        Arc::make_mut(&mut self.statements).push(statement);
         id
     }
 
@@ -39,31 +43,35 @@ impl BodyNodes {
         self.expressions.iter()
     }
 
-    pub fn statements(&self) -> impl ExactSizeIterator<Item = &Statement> {
-        self.statements.iter()
+    /// Rebind a copied function without changing its local expression IDs.
+    pub fn expressions_mut(&mut self) -> impl ExactSizeIterator<Item = &mut ExpressionFact> {
+        Arc::make_mut(&mut self.expressions).iter_mut()
+    }
+
+    pub fn statements(&self) -> impl ExactSizeIterator<Item = &Statement> { self.statements.iter() }
+
+    /// Declaration symbols share the same owner as the references in the body.
+    pub fn statements_mut(&mut self) -> impl ExactSizeIterator<Item = &mut Statement> {
+        Arc::make_mut(&mut self.statements).iter_mut()
     }
 }
 
 impl Index<ExprId> for BodyNodes {
     type Output = ExpressionFact;
 
-    fn index(&self, id: ExprId) -> &Self::Output {
-        &self.expressions[id.0]
-    }
+    fn index(&self, id: ExprId) -> &Self::Output { &self.expressions[id.0] }
 }
 
 impl IndexMut<ExprId> for BodyNodes {
     fn index_mut(&mut self, id: ExprId) -> &mut Self::Output {
-        &mut self.expressions[id.0]
+        &mut Arc::make_mut(&mut self.expressions)[id.0]
     }
 }
 
 impl Index<StmtId> for BodyNodes {
     type Output = Statement;
 
-    fn index(&self, id: StmtId) -> &Self::Output {
-        &self.statements[id.0]
-    }
+    fn index(&self, id: StmtId) -> &Self::Output { &self.statements[id.0] }
 }
 
 /// Position of a callable in the owning script's declarations.
@@ -86,17 +94,13 @@ impl Body {
 impl Index<ExprId> for Body {
     type Output = ExpressionFact;
 
-    fn index(&self, id: ExprId) -> &Self::Output {
-        &self.nodes[id]
-    }
+    fn index(&self, id: ExprId) -> &Self::Output { &self.nodes[id] }
 }
 
 impl Index<StmtId> for Body {
     type Output = Statement;
 
-    fn index(&self, id: StmtId) -> &Self::Output {
-        &self.nodes[id]
-    }
+    fn index(&self, id: StmtId) -> &Self::Output { &self.nodes[id] }
 }
 
 /// A semantic use. Retain the original type for IDE queries after conversion.
@@ -110,9 +114,7 @@ pub struct ExpressionFact {
 }
 
 impl ExpressionFact {
-    pub fn result_type(&self) -> &Type {
-        self.conversion.as_ref().unwrap_or(&self.ty)
-    }
+    pub fn result_type(&self) -> &Type { self.conversion.as_ref().unwrap_or(&self.ty) }
 
     /// A receiver keeps its binding through parentheses. Two expressions of
     /// the same script type need not have access to the same storage.
@@ -128,7 +130,7 @@ impl ExpressionFact {
                 } else {
                     ReceiverKind::Script
                 }
-            }
+            },
             Some(Binding {
                 symbol: Symbol::ParentReceiver { .. },
                 ..

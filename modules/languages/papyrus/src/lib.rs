@@ -10,12 +10,12 @@ mod validation;
 
 pub use ast::{FunctionAst, ScriptAst, declaration_initializer, is_expression, type_text};
 pub use documentation::{declaration_documentation, declaration_header};
-pub use folio_profiles::{MemberNamespace, PapyrusDialect};
+pub use folio_profiles::{Constant, ConstantValue, MemberNamespace, PapyrusDialect};
 use folio_source::TextRange;
 pub use lexer::{LexToken, lex};
 pub use literals::{
-    Constant, ConstantValue, constant_literal_matches_type, decode_integer_literal,
-    decode_string_literal, normalize_constant_literal_text,
+    constant_from_source, constant_from_text, constant_literal_matches_type,
+    decode_integer_literal, decode_string_literal, normalize_constant_literal_text,
 };
 pub use parser::parse;
 use rowan::{GreenNode, Language};
@@ -382,7 +382,7 @@ pub fn declarations(parse: &Parse) -> Vec<LocatedDeclaration> {
                 parameter_name_ranges: parameter_name_ranges.into_boxed_slice(),
                 initializer: declaration_initializer(&node)
                     .as_ref()
-                    .map(Constant::from_source),
+                    .map(constant_from_source),
                 range: TextRange {
                     start: usize::from(range.start()),
                     end: usize::from(range.end()),

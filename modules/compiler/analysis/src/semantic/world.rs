@@ -81,13 +81,13 @@ fn member_from_external(
                     match &parameter.default {
                         folio_format_declarations::ParameterDefault::Required => {
                             ParameterDefault::Required
-                        }
+                        },
                         folio_format_declarations::ParameterDefault::Unknown => {
                             ParameterDefault::Unknown
-                        }
+                        },
                         folio_format_declarations::ParameterDefault::Literal(text) => {
-                            ParameterDefault::Literal(text.as_str().into())
-                        }
+                            ParameterDefault::Literal(folio_papyrus::constant_from_text(text))
+                        },
                     },
                 )
             })
@@ -198,10 +198,10 @@ fn source_property(node: &SyntaxNode, declaration: &Declaration) -> PropertyForm
     match declaration {
         Declaration::Property { flags, .. } if flags.iter().any(|flag| flag == "autoreadonly") => {
             PropertyForm::AutoReadOnly
-        }
+        },
         Declaration::Property { flags, .. } if flags.iter().any(|flag| flag == "auto") => {
             PropertyForm::Auto
-        }
+        },
         Declaration::Property { .. } => {
             let mut readable = false;
             let mut writable = false;
@@ -216,7 +216,7 @@ fn source_property(node: &SyntaxNode, declaration: &Declaration) -> PropertyForm
                 writable |= name.eq_ignore_ascii_case("set");
             }
             PropertyForm::Manual { readable, writable }
-        }
+        },
         _ => PropertyForm::NotProperty,
     }
 }
@@ -227,14 +227,14 @@ pub(super) fn known_type(world: &World, ty: &Type) -> bool {
         Type::Array(element) => {
             !matches!(**element, Type::Array(_) | Type::None | Type::Void)
                 && known_type(world, element)
-        }
+        },
         Type::Error | Type::None => false,
         _ => true,
     }
 }
 
 /// Search the receiving script first and stop at missing or cyclic parents.
-fn lineage<'a>(world: &'a World, script: &str) -> impl Iterator<Item = &'a ScriptInfo> {
+pub(super) fn lineage<'a>(world: &'a World, script: &str) -> impl Iterator<Item = &'a ScriptInfo> {
     let mut current = Some(key(script));
     let mut visited = BTreeSet::new();
     std::iter::from_fn(move || {
