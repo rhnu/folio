@@ -157,7 +157,7 @@ EndState
     );
     let info = patch.file.debug_info.as_ref().unwrap();
     assert_eq!(info.functions[0].instruction_line_map, [42]);
-    assert!(info.functions[1].instruction_line_map.is_empty());
+    assert_eq!(info.functions[1].instruction_line_map, [] as [u16; 0]);
     assert!(
         patch
             .diagnostics
@@ -181,7 +181,7 @@ fn a_bare_member_keeps_compiler_specific_parameter_slots_and_gets_new_locals() {
     let body = patch.file.function(target).unwrap();
     let base = original.function(target).unwrap();
     assert_eq!(body.parameters, base.parameters);
-    assert!(!body.locals.is_empty());
+    assert_ne!(body.locals, [] as [folio_format_pex::PexLocal; 0]);
     let op = body
         .instructions
         .iter()

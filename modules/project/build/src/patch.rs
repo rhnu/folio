@@ -61,7 +61,12 @@ pub fn replace_member(
     let (script, mut diagnostics) = snapshot
         .view()
         .analysis
-        .analyze_member(&owner, context.dialect, PATCH_FILE, fragment.text.clone())
+        .analyze_member(
+            &owner,
+            context.dialect,
+            PATCH_FILE,
+            std::sync::Arc::clone(&fragment.text),
+        )
         .map_err(|issues| fragment.remap(issues))?;
     diagnostics = fragment.remap(diagnostics);
     target.check_signature(&script)?;

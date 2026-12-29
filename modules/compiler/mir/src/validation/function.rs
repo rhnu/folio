@@ -12,6 +12,7 @@ mod members;
 mod operations;
 
 /// Imported parameter slots are part of the host ABI, not freshly assigned source names.
+#[derive(Clone, Copy)]
 pub(super) enum Parameters {
     Generated,
     Existing,

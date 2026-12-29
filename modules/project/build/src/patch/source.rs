@@ -1,6 +1,6 @@
 //! Select the implementation by syntax and enclosing declaration. The body is
 //! then bound in isolation, so unrelated functions need not be recoverable.
-use std::sync::Arc;
+use std::{fmt::Write, sync::Arc};
 
 use folio_papyrus::{Declaration, LocatedDeclaration, SyntaxErrorKind, declarations, parse};
 use folio_source::{SourceSpan, TextRange};
@@ -142,8 +142,16 @@ pub(super) fn select(target: &Target<'_>, source: &str) -> Result<Fragment> {
         ]);
     }
 
-    // A declaration-only shell preserves parser validation, implicit Self,
-    // current-state dispatch, property accessor rules and explicit imports.
+    Ok(isolate(target, source, imports, body))
+}
+
+/// Preserve parser validation, implicit Self, dispatch and explicit imports.
+fn isolate(
+    target: &Target<'_>,
+    source: &str,
+    imports: Vec<TextRange>,
+    body: TextRange,
+) -> Fragment {
     let mut text = format!("ScriptName {}", target.script);
     if !target.parent.is_empty() {
         text.push_str(" Extends ");
@@ -157,20 +165,20 @@ pub(super) fn select(target: &Target<'_>, source: &str) -> Result<Fragment> {
         text.push('\n');
     }
     let closing = if let Some((name, ty)) = target.property {
-        text.push_str(&format!("{ty} Property {name}\n"));
+        writeln!(text, "{ty} Property {name}").expect("String writes are infallible");
         "EndProperty\n"
     } else if target.state.is_empty() {
         ""
     } else {
-        text.push_str(&format!("State {}\n", target.state));
+        writeln!(text, "State {}", target.state).expect("String writes are infallible");
         "EndState\n"
     };
     origins.push((text.len(), body));
     text.push_str(&source[body.start..body.end]);
     text.push('\n');
     text.push_str(closing);
-    Ok(Fragment {
+    Fragment {
         text: Arc::from(text),
         origins,
-    })
+    }
 }

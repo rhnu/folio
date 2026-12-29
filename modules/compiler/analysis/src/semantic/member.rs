@@ -18,6 +18,9 @@ impl AnalysisView {
     ///
     /// # Errors
     /// Rejects invalid source, ambiguous contracts and missing declarations needed by the body.
+    ///
+    /// # Panics
+    /// Panics if the immutable host loses the sole inserted file or cancels an unconditional query.
     pub fn analyze_member(
         &self,
         owner: &ExternalScript,

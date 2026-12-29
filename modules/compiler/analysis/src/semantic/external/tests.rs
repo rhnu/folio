@@ -131,11 +131,9 @@ fn external_dispatch_accepts_matching_void_functions_and_events_through_pex_pare
     let override_ = r#"{"name":"Base","members":[{"name":"OnUpdate","kind":"event"}]},
         {"name":"Child","parent":"Base","members":[{"name":"OnUpdate","kind":"function"}],
         "states":[{"name":"Running","members":[{"name":"OnUpdate","kind":"event"}]}]}"#;
-    assert!(
-        with_external(override_)
-            .view()
-            .project_diagnostics()
-            .is_empty()
+    assert_eq!(
+        with_external(override_).view().project_diagnostics(),
+        [] as [Diagnostic; 0]
     );
     let mismatch = override_.replace(
         r#""kind":"function""#,
