@@ -118,6 +118,22 @@ fn unknown_pex_kinds_preserve_known_callable_and_lifecycle_signature_checks() {
 }
 
 #[test]
+fn unknown_intermediate_callables_preserve_the_known_ancestor_kind() {
+    let scripts = r#"{"name":"Base","members":[{"name":"Read","kind":"function"}]},
+        {"name":"Mid","parent":"Base","members":[{"name":"Read","kind":"unknown-callable"}]},
+        {"name":"Child","parent":"Mid","states":[{"name":"Busy","members":[
+            {"name":"Read","kind":"event"}
+        ]}]}"#;
+    let issues = with_external(scripts).view().project_diagnostics();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].code, "semantic.state-contract");
+    for compatible in ["function", "unknown-callable"] {
+        let valid = with_external(&scripts.replace("event", compatible));
+        assert_eq!(valid.view().project_diagnostics(), [] as [Diagnostic; 0]);
+    }
+}
+
+#[test]
 fn matching_local_states_cannot_hide_an_incompatible_inherited_signature() {
     let host = with_external(
         r#"{"name":"Base","members":[

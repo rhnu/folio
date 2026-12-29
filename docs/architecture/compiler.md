@@ -35,7 +35,7 @@ their own signatures and native flags. A compound update requires both read
 and write access. Calls select a callable independently of a same-named
 external property. A call result cannot be invoked as another function.
 Skyrim state entry and exit handlers are parameterless instance events in
-both the empty state and named states. Selected dependencies obey the same lifecycle and named-state contracts. For PEX declarations the checker compares known types and arity without inferring a missing event/function distinction.
+both the empty state and named states. Selected dependencies obey the same lifecycle and named-state contracts. For PEX declarations the checker compares known types and arity without inferring a missing event/function distinction. An intermediate PEX declaration with unknown callable kind cannot hide a known ancestor contract from a named state.
 
 ## Diagnostics and generation gates
 

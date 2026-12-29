@@ -256,17 +256,7 @@ fn validate_contracts(
             let valid = if lifecycle(&member.name) {
                 valid_lifecycle(member)
             } else {
-                let mut matched = false;
-                for owner in std::iter::once(script).chain(parents.iter().copied()) {
-                    checks.check()?;
-                    if let Some(contract) = owner.members.callables.get(name)
-                        && !contract.global
-                    {
-                        matched = matches_contract(member, contract, checks)?;
-                        break;
-                    }
-                }
-                matched
+                matches_empty_state(script, parents, name, member, checks)?
             };
             if member.global || !valid {
                 report(
@@ -281,6 +271,39 @@ fn validate_contracts(
         }
     }
     Ok(())
+}
+
+/// A PEX member can confirm the signature while leaving the callable kind unknown.
+/// In that case continue to the nearest ancestor that actually identifies the kind.
+fn matches_empty_state(
+    script: &ScriptInfo,
+    parents: &[&ScriptInfo],
+    name: &str,
+    member: &MemberInfo,
+    checks: &mut Cancellation<'_>,
+) -> Result<bool, AnalysisCancelled> {
+    let mut found = false;
+    for owner in std::iter::once(script).chain(parents.iter().copied()) {
+        checks.check()?;
+        let Some(contract) = owner
+            .members
+            .callables
+            .get(name)
+            .filter(|item| !item.global)
+        else {
+            continue;
+        };
+        if !matches_contract(member, contract, checks)? {
+            return Ok(false);
+        }
+        if contract.kind != MemberKind::UnknownCallable
+            || member.kind == MemberKind::UnknownCallable
+        {
+            return Ok(true);
+        }
+        found = true;
+    }
+    Ok(found)
 }
 
 /// PEX retains the signature but cannot distinguish a function from an event.
