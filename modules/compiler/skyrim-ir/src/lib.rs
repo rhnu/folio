@@ -39,6 +39,15 @@ impl Type {
     }
 }
 
+const SELF_SLOT: &str = "self";
+const STATE_SLOT: &str = "::State";
+
+/// Both special slots share the case-insensitive VM namespace with frame
+/// identifiers. A source-level binding must never mask either slot.
+pub fn is_reserved_slot_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(SELF_SLOT) || name.eq_ignore_ascii_case(STATE_SLOT)
+}
+
 /// Storage identity stays independent of the final PEX spelling. Each index
 /// belongs to exactly one of the script's or the current function's tables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -294,8 +303,8 @@ impl Script {
     ) -> Option<(&'a str, std::borrow::Cow<'a, Type>)> {
         use std::borrow::Cow;
         Some(match id {
-            SlotId::SelfRef => ("self", Cow::Owned(Type::Object(self.name.clone()))),
-            SlotId::State => ("::State", Cow::Borrowed(&Type::String)),
+            SlotId::SelfRef => (SELF_SLOT, Cow::Owned(Type::Object(self.name.clone()))),
+            SlotId::State => (STATE_SLOT, Cow::Borrowed(&Type::String)),
             SlotId::Field(index) => {
                 let slot = self.variables.get(index)?;
                 (slot.name.as_str(), Cow::Borrowed(&slot.ty))

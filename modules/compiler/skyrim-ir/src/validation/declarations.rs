@@ -45,9 +45,7 @@ pub(super) fn name(value: &str, at: SourceSpan, errors: &mut Vec<ValidationError
 }
 
 pub(super) fn storage_name(value: &str, at: SourceSpan, errors: &mut Vec<ValidationError>) {
-    if value.eq_ignore_ascii_case("self")
-        || value.eq_ignore_ascii_case("::State")
-        || !identifier(value.strip_prefix("::").unwrap_or(value))
+    if crate::is_reserved_slot_name(value) || !identifier(value.strip_prefix("::").unwrap_or(value))
     {
         error(errors, at, Kind::InvalidName(value.into()));
     }

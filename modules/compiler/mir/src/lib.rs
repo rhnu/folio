@@ -225,6 +225,8 @@ pub enum Storage {
 #[derive(Clone, Debug)]
 pub enum Operand {
     Unit,
+    /// The only value of the untyped null literal. It needs no storage at a join.
+    None,
     SelfRef,
     Storage(Storage),
     Constant {

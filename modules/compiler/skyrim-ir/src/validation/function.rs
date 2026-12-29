@@ -46,10 +46,7 @@ pub(super) fn validate(
             Parameters::Generated => declarations::storage_name(&parameter.name, at, errors),
             Parameters::Existing => {
                 let name = &parameter.name;
-                if name.is_empty()
-                    || name.eq_ignore_ascii_case("self")
-                    || name.eq_ignore_ascii_case("::State")
-                {
+                if name.is_empty() || crate::is_reserved_slot_name(name) {
                     error(errors, at, Kind::InvalidName(name.clone()));
                 }
             },

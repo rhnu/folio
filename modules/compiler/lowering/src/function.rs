@@ -162,17 +162,23 @@ impl<'a> FunctionLowerer<'a> {
             source: member.span,
         };
 
-        // Only a field actually accessed in this body can conflict with a parameter.
+        // The VM reserves its built-in slots in every frame. An ordinary
+        // field can conflict only when this body actually accesses it.
         let mut shadowing_parameters = HashMap::new();
         let mut used_names = BTreeSet::new();
         for (index, parameter) in member.parameters.iter().enumerate() {
-            let key = parameter.name.to_ascii_lowercase();
+            let name = if folio_skyrim_ir::is_reserved_slot_name(&parameter.name) {
+                format!("::folio_arg{index}")
+            } else {
+                parameter.name.clone()
+            };
+            let key = name.to_ascii_lowercase();
             if !global && !native && layout.fields.contains(&key) {
                 shadowing_parameters.insert(key.clone(), index);
             }
             used_names.insert(key);
             function.parameters.push(Local {
-                name: parameter.name.clone(),
+                name,
                 ty: required_type(&parameter.ty, parameter.span)?,
             });
         }
@@ -359,7 +365,10 @@ impl<'a> FunctionLowerer<'a> {
         let slot = if let Some(name) = &local.name {
             let index = self.function.locals.len();
             let key = name.to_ascii_lowercase();
-            let name = if self.layout.fields.contains(&key) || !self.used_names.insert(key) {
+            let name = if folio_skyrim_ir::is_reserved_slot_name(name)
+                || self.layout.fields.contains(&key)
+                || !self.used_names.insert(key)
+            {
                 format!("::folio_local{index}")
             } else {
                 name.clone()
@@ -411,7 +420,7 @@ impl<'a> FunctionLowerer<'a> {
 
     fn value(&mut self, operand: &Operand, at: SourceSpan) -> Option<Value> {
         match operand {
-            Operand::Unit => Some(Value::None),
+            Operand::Unit | Operand::None => Some(Value::None),
             Operand::SelfRef => Some(Value::Slot(SlotId::SelfRef)),
             Operand::Storage(storage) => self.slot(storage, at).map(Value::Slot),
             Operand::SignedInt(value) => Some(Value::Int(*value)),

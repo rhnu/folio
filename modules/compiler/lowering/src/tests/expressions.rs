@@ -434,3 +434,168 @@ fn folded_names_keep_frame_field_and_property_storage_distinct() {
         .push(parameter("x", Type::Int));
     assert!(lower_script(&input, TargetProfile::skyrim_se(), &[]).is_err());
 }
+
+#[test]
+fn a_none_result_needs_no_frame_slot_and_retains_each_selected_effect() {
+    for (selected, early) in [(true, true), (false, true), (true, false), (false, false)] {
+        let mut body = TestBody::default();
+        let condition = body.literal(Type::Bool, selected);
+        let none = body.literal(Type::None, "none");
+        let yes = if early {
+            let ret = body.nodes.push_stmt(Statement::Return {
+                span: span(),
+                value: Some(none),
+            });
+            body.expr(
+                Type::Never,
+                ExpressionKind::Block {
+                    statements: vec![ret],
+                    tail: None,
+                },
+            )
+        } else {
+            none
+        };
+        let tick = body.method("Tick", Type::Int, vec![], &[]);
+        let effect = body.nodes.push_stmt(Statement::Expression(tick));
+        let other = body.literal(Type::None, "none");
+        let no = body.expr(
+            Type::None,
+            ExpressionKind::Block {
+                statements: vec![effect],
+                tail: Some(other),
+            },
+        );
+        let choice = body.expr(
+            Type::None,
+            ExpressionKind::If {
+                condition,
+                then_branch: yes,
+                else_if: vec![],
+                else_branch: Some(no),
+            },
+        );
+        let mut input = body.program(
+            vec![Statement::Return {
+                span: span(),
+                value: Some(choice),
+            }],
+            Type::Nullable(Box::new(Type::Script(hir::SCRIPT.into()))),
+        );
+        input.language = SourceLanguage::Folio;
+        input.members_mut().push(callable("Tick", Type::Int, true));
+        let (value, machine) = support::Machine::run(&support::lower(&input));
+        assert_eq!(value, Value::None);
+        assert_eq!(machine.ticks, i32::from(!selected));
+    }
+}
+
+#[test]
+fn an_exiting_argument_retains_earlier_effects_and_never_invokes_the_callee() {
+    let mut body = TestBody::default();
+    let tick = body.method("Tick", Type::Int, vec![], &[]);
+    let result = body.literal(Type::Int, 7);
+    let exit = body.nodes.push_stmt(Statement::Return {
+        span: span(),
+        value: Some(result),
+    });
+    let second = body.expr(
+        Type::Never,
+        ExpressionKind::Block {
+            statements: vec![exit],
+            tail: None,
+        },
+    );
+    let call = body.method(
+        "Combine",
+        Type::Never,
+        vec![argument(tick, 0, None), argument(second, 1, None)],
+        &[(Type::Int, None), (Type::Int, None)],
+    );
+    let mut input = body.program(vec![Statement::Expression(call)], Type::Int);
+    input.language = SourceLanguage::Folio;
+    input.members_mut().push(callable("Tick", Type::Int, true));
+    input.members_mut().push(support::combine());
+    let (value, machine) = support::Machine::run(&support::lower(&input));
+    assert_eq!(value, Value::Int(7));
+    assert_eq!(machine.ticks, 1);
+}
+
+#[test]
+fn vm_reserved_names_do_not_hide_a_setter_parameter_or_a_local() {
+    let mut property = property(false);
+    property.kind = MemberKind::Property {
+        auto: false,
+        read_only: false,
+    };
+    property.flags.clear();
+    property.initial_literal = None;
+    let mut input = script(vec![property]);
+    input.language = SourceLanguage::Folio;
+    support::with_field(&mut input);
+
+    let mut setter = callable("Set", Type::Void, false);
+    setter.symbol = Symbol::PropertyAccessor {
+        script: hir::SCRIPT.into(),
+        property: "Amount".into(),
+        name: "Set".into(),
+    };
+    setter.parameters.push(parameter("sELF", Type::Int));
+    let mut body = TestBody::default();
+    let value = read_argument(&mut body, &setter.symbol, "sELF", Type::Int);
+    let local = Symbol::Local {
+        owner: Box::new(setter.symbol.clone()),
+        name: "Self".into(),
+        identity: 5,
+    };
+    let read = body.bound(
+        "Self",
+        Type::Int,
+        ExpressionKind::Place(Place::Frame),
+        local.clone(),
+    );
+    let field = body.field("x", Type::Int);
+    body.define(
+        &mut input,
+        setter,
+        vec![
+            Statement::Variable {
+                declaration: DeclarationFact {
+                    symbol: local,
+                    ty: Type::Int,
+                    span: span(),
+                },
+                value: Some(value),
+            },
+            Statement::Assignment {
+                span: span(),
+                target: field,
+                value: read,
+                compound: None,
+            },
+        ],
+    );
+    let target = support::lower(&input);
+    let function = target.properties[0].setter.as_ref().unwrap();
+    let mut instructions = operations(function);
+    let Some(Op::Assign(local, Value::Slot(SlotId::Parameter(0)))) = instructions.next() else {
+        panic!("expected the setter argument to initialize the local");
+    };
+    assert!(matches!(local, SlotId::Local(_)));
+    assert_eq!(
+        instructions.next(),
+        Some(&Op::Assign(
+            support::field(&target, "x"),
+            Value::Slot(*local)
+        ))
+    );
+    for slot in [SlotId::Parameter(0), *local] {
+        assert!(
+            !target
+                .slot(function, slot)
+                .unwrap()
+                .0
+                .eq_ignore_ascii_case("self")
+        );
+    }
+}

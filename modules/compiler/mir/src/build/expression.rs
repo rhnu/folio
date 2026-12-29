@@ -60,6 +60,9 @@ impl Builder<'_> {
                 }
                 if matches!(literal.value(), Some(folio_hir::ConstantValue::None)) {
                     self.check_presence(&Type::None, &expr.ty, expr.span);
+                    if expr.ty == Type::None {
+                        return Some(Operand::None);
+                    }
                 }
                 Operand::Constant {
                     literal: literal.clone(),
@@ -274,8 +277,9 @@ impl Builder<'_> {
         Some(Operand::Storage(Storage::Local(dest)))
     }
 
-    /// Each arm that reaches the join initializes the same result local.
-    /// A return in an arm terminates the enclosing callable directly.
+    /// Continuing arms initialize one shared result. When the only possible
+    /// result is none, evaluate the arms for effects and forward that literal.
+    /// A returning arm has no edge to the join.
     fn conditional(
         &mut self,
         expr: &ExpressionFact,
@@ -285,8 +289,13 @@ impl Builder<'_> {
         else_branch: Option<ExprId>,
     ) -> Option<Operand> {
         let (yes, mut no) = self.fork(condition)?;
-        let result =
-            (!matches!(expr.ty, Type::Void | Type::Never)).then(|| self.temp(&expr.ty, expr.span));
+        let result = (!matches!(expr.ty, Type::Void | Type::Never | Type::None))
+            .then(|| self.temp(&expr.ty, expr.span));
+        let value = match result {
+            Some(dest) => Operand::Storage(Storage::Local(dest)),
+            None if expr.ty == Type::None => Operand::None,
+            None => Operand::Unit,
+        };
         let mut merge = None;
         self.arm(yes, Some(then_branch), expr, result, &mut merge);
         for &(test, branch) in else_if {
@@ -294,16 +303,14 @@ impl Builder<'_> {
             let Some((selected, otherwise)) = self.fork(test) else {
                 self.end_detached(expr.span);
                 self.flow.enter(merge?);
-                return Some(
-                    result.map_or(Operand::Unit, |dest| Operand::Storage(Storage::Local(dest))),
-                );
+                return Some(value);
             };
             self.arm(selected, Some(branch), expr, result, &mut merge);
             no = otherwise;
         }
         self.arm(no, else_branch, expr, result, &mut merge);
         self.flow.enter(merge?);
-        Some(result.map_or(Operand::Unit, |dest| Operand::Storage(Storage::Local(dest))))
+        Some(value)
     }
 
     fn arm(
@@ -316,13 +323,20 @@ impl Builder<'_> {
     ) {
         self.flow.enter(block);
         if let Some(id) = arm {
-            if let Some(value) = self.expr(id)
-                && let Some(dest) = result
-            {
-                self.check_presence(self.body[id].result_type(), &expr.ty, self.body[id].span);
-                self.assign(dest, value, self.body[id].span);
+            if let Some(value) = self.expr(id) {
+                let branch = &self.body[id];
+                if let Some(dest) = result {
+                    self.check_presence(branch.result_type(), &expr.ty, branch.span);
+                    self.assign(dest, value, branch.span);
+                } else if expr.ty == Type::None && branch.result_type() != &Type::None {
+                    self.issue(
+                        "lowering.invalid-branch",
+                        "a none-valued conditional requires none on every continuing branch",
+                        branch.span,
+                    );
+                }
             }
-        } else if result.is_some() {
+        } else if !matches!(expr.ty, Type::Void | Type::Never) {
             self.issue(
                 "lowering.missing-else",
                 "a value-producing conditional needs an else branch",
