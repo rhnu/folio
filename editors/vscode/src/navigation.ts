@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import type { LanguageClient } from 'vscode-languageclient/node';
 import { DeclarationRefresh } from './declarationRefresh';
 import {
-  declarationProject, declarationText, isLocation, isNavigationUri, isPosition, isRange, ProtocolPosition, ProtocolRange,
+  declarationText, isLocation, isNavigationUri, isPosition, isRange, ProtocolPosition, ProtocolRange,
 } from './editorOptions';
 
 function navigationUri(value: unknown): vscode.Uri {
@@ -22,12 +22,17 @@ function range(value: ProtocolRange): vscode.Range {
   return new vscode.Range(position(value.start), position(value.end));
 }
 
+function* openDeclarations(): Iterable<vscode.Uri> {
+  for (const document of vscode.workspace.textDocuments) {
+    if (document.uri.scheme === 'folio-declaration' && !document.isClosed) { yield document.uri; }
+  }
+}
+
 /** Fetches declaration snapshots on demand; buffers belong exclusively to the server. */
 export class DeclarationDocuments implements vscode.TextDocumentContentProvider, vscode.Disposable {
   private readonly changes = new vscode.EventEmitter<vscode.Uri>();
   private readonly refreshes = new DeclarationRefresh();
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private session = 0;
   readonly onDidChange = this.changes.event;
 
   constructor(private readonly activeClient: () => LanguageClient | undefined) {}
@@ -35,14 +40,21 @@ export class DeclarationDocuments implements vscode.TextDocumentContentProvider,
   async provideTextDocumentContent(uri: vscode.Uri, token: vscode.CancellationToken): Promise<string> {
     const client = this.activeClient();
     if (!client) { throw new Error('The Folio language server is not connected.'); }
-    const session = this.session;
-    const result = await client.sendRequest<unknown>(
-      'folio/declarationContent', { uri: uri.toString() }, token,
-    );
-    if (token.isCancellationRequested || session !== this.session || client !== this.activeClient()) {
+    const read = this.refreshes.begin(uri.toString());
+    const cancelled = () => token.isCancellationRequested || client !== this.activeClient();
+    let text: string;
+    try {
+      text = declarationText(await client.sendRequest<unknown>(
+        'folio/declarationContent', { uri: read.uri }, token,
+      ));
+    } catch (error) {
+      const action = this.refreshes.fail(read, error, cancelled());
+      if (action === 'error') { throw error; }
+      if (action === 'retry') { this.scheduleRefresh(); }
       throw new vscode.CancellationError();
     }
-    return declarationText(result);
+    if (!this.refreshes.complete(read) || cancelled()) { throw new vscode.CancellationError(); }
+    return text;
   }
 
   /** Requery only open declaration buffers when the server's project inputs change. */
@@ -50,28 +62,28 @@ export class DeclarationDocuments implements vscode.TextDocumentContentProvider,
     if (this.refreshes.request(project, generation)) { this.scheduleRefresh(); }
   }
 
+  ready(project: string, generation: number): void {
+    if (this.refreshes.ready(project, generation)) { this.scheduleRefresh(); }
+  }
+
   remove(project: string): void {
     this.refreshes.remove(project);
     this.scheduleRefresh();
   }
+
+  close(uri: vscode.Uri): void { this.refreshes.close(uri.toString()); }
 
   private scheduleRefresh(): void {
     if (this.timer !== undefined) { return; }
     // Keep the first deadline so sustained edits cannot postpone a refresh forever.
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      const changed = this.refreshes.take();
       if (!this.activeClient()) { return; }
-      for (const document of vscode.workspace.textDocuments) {
-        if (document.uri.scheme !== 'folio-declaration') { continue; }
-        const owner = declarationProject(document.uri.toString());
-        if (owner && changed.has(owner)) { this.changes.fire(document.uri); }
-      }
+      for (const uri of this.refreshes.notifications(openDeclarations())) { this.changes.fire(uri); }
     }, 40);
   }
 
   reset(): void {
-    this.session += 1;
     if (this.timer !== undefined) { clearTimeout(this.timer); this.timer = undefined; }
     this.refreshes.reset();
   }

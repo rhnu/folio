@@ -46,6 +46,7 @@ class FolioSession {
         if (!this.client) { void this.startIfNeeded(document); }
       }),
       vscode.workspace.onDidCloseTextDocument((document) => {
+        if (document.uri.scheme === 'folio-declaration') { this.declarations.close(document.uri); }
         if (!isSource(document)) { return; }
         this.projects.forget(document.uri.toString());
         if (!vscode.workspace.getWorkspaceFolder(document.uri)) { this.discovery.updateLooseFiles(); }
@@ -188,7 +189,9 @@ class FolioSession {
         this.showActiveStatus();
       }),
       client.onNotification('folio/status', (params: unknown) => {
-        if (this.projects.accept(params)) { this.showActiveStatus(params.project); }
+        if (!this.projects.accept(params)) { return; }
+        if (params.state === 'ready') { this.declarations.ready(params.project, params.generation); }
+        this.showActiveStatus(params.project);
       }),
       client.onNotification('folio/projectChanged', ({ project, generation }: { project: string; generation: number }) => {
         this.declarations.refresh(project, generation);
