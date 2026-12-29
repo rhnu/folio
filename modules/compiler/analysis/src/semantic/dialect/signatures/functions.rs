@@ -191,6 +191,7 @@ impl<'a> Collector<'a, '_> {
     fn export_parameters(&mut self, function: &ast::Function, parameters: &[ParameterFact]) {
         let mut seen = std::collections::BTreeMap::new();
         for (parameter, runtime) in function.parameters.iter().zip(parameters) {
+            self.exported_input(&parameter.ty, &runtime.ty);
             let name = &parameter.name.text;
             if let Some(first) = seen.insert(key(name), runtime.span) {
                 self.facts.conflict(

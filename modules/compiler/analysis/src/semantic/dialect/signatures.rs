@@ -360,6 +360,17 @@ impl<'a> Collector<'a, '_> {
         )
     }
 
+    /// A Papyrus caller may supply None even when all Folio callers pass a value.
+    fn exported_input(&mut self, node: &ast::TypeRef, ty: &Type) {
+        if matches!(ty, Type::Script(_) | Type::Array(_)) {
+            self.facts.error(
+                span(self.part.file, node.range),
+                "folio.nullable-input",
+                "Papyrus can supply None here. Mark the reference or array type with ?",
+            );
+        }
+    }
+
     fn module(&self) -> bool { self.part.fragment.kind == ast::FragmentKind::Module }
 
     fn add(
