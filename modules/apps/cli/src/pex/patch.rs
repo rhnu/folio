@@ -131,14 +131,8 @@ fn diagnostics(row: &mut Record, issues: Vec<Diagnostic>, source: &Path, text: &
     }
 }
 
-fn compile(
-    input: &Input,
-    options: Options,
-    manifest: Option<&Path>,
-    row: &mut Record,
-) -> Result<(), Failure> {
-    if options
-        .source
+fn read_patch_source(source: &Path) -> Result<String, Failure> {
+    if source
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("folio"))
     {
@@ -146,6 +140,16 @@ fn compile(
             "pex patch requires Papyrus source. Compile .folio scripts with folio build.",
         ));
     }
+    fs::read_to_string(source)
+        .map_err(|error| Failure::io(format!("{}: {error}", source.display())))
+}
+
+fn compile(
+    input: &Input,
+    options: Options,
+    manifest: Option<&Path>,
+    row: &mut Record,
+) -> Result<(), Failure> {
     let raw = input.read()?;
     let digest = blake3::hash(&raw).to_hex();
     let inspection = PexFile::inspect_bytes(&raw).map_err(|e| Failure::invalid(e.to_string()))?;
@@ -167,11 +171,7 @@ fn compile(
     let object = file
         .resolve_string(file.objects[index].name)
         .ok_or_else(|| Failure::invalid("invalid object name"))?;
-    let load = || {
-        fs::read_to_string(&options.source)
-            .map_err(|e| Failure::io(format!("{}: {e}", options.source.display())))
-    };
-    let original_source = load()?;
+    let original_source = read_patch_source(&options.source)?;
     let text = original_source.trim_start_matches('\u{feff}');
     check_source(text, &member, digest.as_str(), options.expect.as_deref())?;
     let cwd = std::env::current_dir().map_err(|e| Failure::io(e.to_string()))?;
@@ -215,7 +215,7 @@ fn compile(
         .string_table()
         .len()
         .saturating_sub(file.string_table().len());
-    if input.fresh_read()? != raw || load()? != original_source {
+    if input.fresh_read()? != raw || read_patch_source(&options.source)? != original_source {
         return Err(Failure::invalid(
             "the PEX or the source changed during compilation",
         ));

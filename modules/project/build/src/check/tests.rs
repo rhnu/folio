@@ -102,7 +102,7 @@ fn error_in_impl_does_not_suppress_an_independent_owner_in_the_same_file() {
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
     let mut emitted = Vec::new();
     let (_, issues) = analyze(&snapshot, &|| false, |key, _, _| {
-        emitted.push(key.to_owned())
+        emitted.push(key.to_owned());
     })
     .unwrap();
     assert!(issues.iter().any(|issue| issue.severity == Severity::Error
@@ -129,7 +129,7 @@ fn an_invalid_inline_body_blocks_only_scripts_using_its_module() {
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
     let mut emitted = Vec::new();
     let (_, issues) = analyze(&snapshot, &|| false, |key, _, _| {
-        emitted.push(key.to_owned())
+        emitted.push(key.to_owned());
     })
     .unwrap();
     assert!(issues.iter().any(|issue| issue.severity == Severity::Error

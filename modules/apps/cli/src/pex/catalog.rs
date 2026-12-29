@@ -92,7 +92,7 @@ impl Catalog {
         for source in selected.sources {
             match source.language() {
                 SourceLanguage::Papyrus(dialect) => {
-                    self.source(&source.canonical_path, &source.text, dialect)?
+                    self.source(&source.canonical_path, &source.text, dialect)?;
                 },
                 SourceLanguage::Folio => folio = true,
             }

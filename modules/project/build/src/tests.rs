@@ -53,7 +53,7 @@ fn physical_folio_files_survive_projection_independently_of_output_count() {
     let mut analysis = ProjectAnalysis::new();
     let snapshot = analysis.sync_project(&project).unwrap();
     let view = snapshot.view();
-    assert!(view.issues.is_empty());
+    assert_eq!(view.issues, [] as [SourceIssue; 0]);
     assert_eq!(view.sources.len(), 4);
     for (&file, input) in &view.sources {
         let expected = if input.display_path == "src/Legacy.psc" {
@@ -79,7 +79,7 @@ fn removing_a_primary_restores_the_dependency_without_attaching_local_impls() {
     let disk = loaded.resolve().unwrap();
     let mut service = ProjectAnalysis::new();
     let original = service.sync_project(&disk).unwrap();
-    assert!(original.view().diagnostics().is_empty());
+    assert_eq!(original.view().diagnostics(), [] as [Diagnostic; 0]);
 
     let edited = disk
         .with_overlays(BTreeMap::from([(
@@ -101,14 +101,17 @@ fn removing_a_primary_restores_the_dependency_without_attaching_local_impls() {
         .flat_map(|bundle| &bundle.scripts)
         .find(|script| script.name == "Sky")
         .unwrap();
-    assert!(external.members.is_empty());
+    assert_eq!(
+        external.members,
+        [] as [folio_format_declarations::Member; 0]
+    );
     let exports = view.analysis.folio_exports();
     assert_eq!(exports.len(), 1);
     assert_eq!(exports[0].name, "Other");
     assert_eq!(exports[0].members[0].name, "Live");
 
     let restored = service.sync_project(&disk).unwrap();
-    assert!(restored.view().diagnostics().is_empty());
+    assert_eq!(restored.view().diagnostics(), [] as [Diagnostic; 0]);
     assert_eq!(restored.view().analysis.folio_exports().len(), 2);
 }
 
