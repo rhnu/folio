@@ -327,7 +327,7 @@ impl QueryContext {
             return Err((-32801, "CodeLens snapshot changed".into()));
         }
         let query = json!({"textDocument":{"uri":data["uri"]},"position":data["position"]});
-        let symbol = self
+        let (symbol, _) = self
             .occurrence(&query)
             .ok_or((-32801, "CodeLens symbol changed".into()))?;
         let view = &self.project.view;

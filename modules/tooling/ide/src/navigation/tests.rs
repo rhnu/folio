@@ -2,6 +2,19 @@ use super::*;
 use crate::tests::{file, project};
 
 #[test]
+fn parent_receiver_navigates_to_the_base_without_losing_dispatch_identity() {
+    let child = "ScriptName Child Extends Base\nFunction Run()\n Parent.Work()\nEndFunction\n";
+    let base = "ScriptName Base\nFunction Work() Native\n";
+    let view = project(&[("Base", base), ("Child", child)]);
+    let fact = symbol_at(&view, file(&view, "Child"), child.find("Parent").unwrap()).unwrap();
+    assert!(matches!(fact.symbol, Symbol::ParentReceiver { .. }));
+    let at = fact.definition.unwrap();
+    assert_eq!(at.file, file(&view, "Base"));
+    assert_eq!(&base[at.range.start..at.range.end], "Base");
+    assert_eq!(definition_of(&view, &fact.symbol), Some(at));
+}
+
+#[test]
 fn outline_search_preserves_containers_and_excludes_body_locals() {
     let text = "ScriptName Sample\nInt Function GetValue(Int amount = 1) Global Native\nState On\n Event OnInit()\n  Int localValue = 0\n EndEvent\nEndState\nInt Property Value\n Int Function Get()\n  Return 2\n EndFunction\nEndProperty\n";
     let view = project(&[("Sample", text)]);

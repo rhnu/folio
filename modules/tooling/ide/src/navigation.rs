@@ -165,7 +165,10 @@ pub fn references(
 }
 
 pub fn definition_of(view: &IdeSnapshot, symbol: &Symbol) -> Option<SourceSpan> {
-    let definitions = view.definitions(symbol)?;
+    let definitions = match symbol {
+        Symbol::ParentReceiver { script } => view.definitions(&Symbol::Script(script.clone()))?,
+        _ => view.definitions(symbol)?,
+    };
     (definitions.len() == 1).then(|| definitions[0])
 }
 

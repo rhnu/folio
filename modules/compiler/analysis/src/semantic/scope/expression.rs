@@ -174,27 +174,17 @@ impl Scope<'_> {
                 text: token.text().to_string(),
                 span: token_span(self.file, &token),
             };
-            if name.text.eq_ignore_ascii_case("parent") {
-                let legal = node
-                    .parent()
-                    .filter(|parent| parent.kind() == SyntaxKind::MemberExpr)
-                    .and_then(|member| {
-                        member
-                            .parent()
-                            .filter(|parent| parent.kind() == SyntaxKind::CallExpr)
-                            .map(|call| (member, call))
-                    })
-                    .is_some_and(|(member, call)| {
-                        direct_expression(&call).as_ref() == Some(&member)
-                    });
-                if !legal || self.script.parent.is_none() || self.global {
-                    self.issue(
-                        "semantic.parent-context",
-                        "Parent requires an inherited instance function call",
-                        location,
-                    );
-                    return None;
-                }
+            // Preserve the receiver while completing Parent. or Parent.Wo.
+            // The enclosing member expression checks whether a call follows.
+            if name.text.eq_ignore_ascii_case("parent")
+                && (access != Access::Receiver || self.script.parent.is_none() || self.global)
+            {
+                self.issue(
+                    "semantic.parent-context",
+                    "Parent requires an inherited instance function call",
+                    location,
+                );
+                return None;
             }
             let (ty, binding) = self.resolve_name(&name, access);
             (ty, binding, ExpressionKind::Reference(name))

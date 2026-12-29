@@ -340,6 +340,28 @@ fn nested_and_reordered_arguments_use_their_own_bound_slots() {
 }
 
 #[test]
+fn partial_parent_receivers_complete_only_inherited_methods() {
+    let base = "ScriptName Base\nInt Property World Auto\nFunction Work() Native\n";
+    for partial in ["Parent.", "Parent.Wo"] {
+        let text =
+            format!("ScriptName Child Extends Base\nFunction Run()\n {partial}\nEndFunction\n");
+        let view = project(&[("Base", base), ("Child", &text)]);
+        let file = file(&view, "Child");
+        let at = text.find(partial).unwrap() + partial.len();
+        let candidates = completion(&view, file, at, &|| false).unwrap();
+        assert!(
+            candidates.iter().any(|item| item.label == "Work"),
+            "{partial}"
+        );
+        assert!(!candidates.iter().any(|item| item.label == "World"));
+        assert!(
+            !view.analysis.diagnostics(file).unwrap().is_empty(),
+            "an incomplete call is still invalid"
+        );
+    }
+}
+
+#[test]
 fn member_visibility_depends_on_the_bound_receiver_even_for_the_same_type() {
     let base = "ScriptName Base\nInt Property PublicValue Auto\nFunction Work() Native\n";
     let text = "ScriptName User extends Base\nInt privateField\nFunction Run(User other)\n Self.privateField = 1\n other.PublicValue = 2\n Parent.Work()\nEndFunction\nFunction Util(User obj) Global\n obj.GetState()\nEndFunction\n";

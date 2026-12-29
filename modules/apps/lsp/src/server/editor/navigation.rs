@@ -30,13 +30,14 @@ impl QueryContext {
                 Some(json!({"range":range_json(positions.range(span.range, self.encoding)?),"kind":1}))
             }).collect()));
         }
-        let Some(symbol) = self.occurrence(params) else {
+        let Some((symbol, definition)) = self.occurrence(params) else {
             return Ok(Value::Null);
         };
         let result = match method {
-            "textDocument/definition" | "textDocument/declaration" => {
-                self.declaration_location(&symbol).unwrap_or(Value::Null)
-            },
+            "textDocument/definition" | "textDocument/declaration" => definition
+                .and_then(|at| self.source_location(at))
+                .or_else(|| self.declaration_location(&symbol))
+                .unwrap_or(Value::Null),
             "textDocument/references" => Value::Array(
                 self.locations(&folio_ide::references_of(
                     view,

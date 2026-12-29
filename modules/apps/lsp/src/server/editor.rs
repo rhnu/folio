@@ -503,15 +503,15 @@ impl QueryContext {
         Some(self.project.declaration_source(owner)?.1)
     }
 
-    fn occurrence(&self, params: &Value) -> Option<Symbol> {
+    fn occurrence(&self, params: &Value) -> Option<(Symbol, Option<SourceSpan>)> {
         if let Some((file, byte)) = self.at(params) {
             let occurrence = folio_ide::symbol_at(&self.project.view, file, byte)?;
-            return Some(occurrence.symbol);
+            return Some((occurrence.symbol, occurrence.definition));
         }
         let uri = params["textDocument"]["uri"].as_str()?;
         let text = self.document_source(uri)?;
         let byte = folio_ide::offset(&text, parse_position(&params["position"])?, self.encoding)?;
-        self.external_symbol(uri, &text, byte)
+        Some((self.external_symbol(uri, &text, byte)?, None))
     }
 
     fn external_symbol(&self, uri: &str, text: &str, byte: usize) -> Option<Symbol> {

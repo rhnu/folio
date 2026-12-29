@@ -390,7 +390,11 @@ impl DeclarationDocument {
     }
 
     pub(crate) fn span(&self, symbol: &Symbol) -> Option<TextRange> {
-        self.ranges.get(&SymbolKey::new(symbol)).copied().flatten()
+        let key = match symbol {
+            Symbol::ParentReceiver { script } => SymbolKey::new(&Symbol::Script(script.clone())),
+            _ => SymbolKey::new(symbol),
+        };
+        self.ranges.get(&key).copied().flatten()
     }
 
     pub fn declaration_range(

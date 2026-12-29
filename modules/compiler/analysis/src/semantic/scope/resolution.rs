@@ -203,6 +203,14 @@ impl Scope<'_> {
     ) -> (Type, Option<Binding>) {
         let owner = &self.nodes[receiver];
         let kind = owner.receiver_kind();
+        if kind == ReceiverKind::Parent && access != Access::Callee {
+            self.issue(
+                "semantic.parent-context",
+                "Parent requires an inherited instance function call",
+                name.span,
+            );
+            return (Type::Error, None);
+        }
         if let Some(signature) = crate::intrinsic_signature(&name.text, Some(&owner.ty)) {
             if kind == ReceiverKind::Script {
                 self.issue(
@@ -246,10 +254,7 @@ impl Scope<'_> {
             return (Type::Error, None);
         };
         if kind == ReceiverKind::Parent
-            && !matches!(
-                member.kind,
-                MemberKind::Function | MemberKind::Event | MemberKind::UnknownCallable
-            )
+            && member.kind.namespace() != folio_hir::MemberNamespace::Callable
         {
             self.issue(
                 "semantic.parent-context",
