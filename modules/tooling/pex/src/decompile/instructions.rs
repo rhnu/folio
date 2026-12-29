@@ -34,7 +34,7 @@ impl Frame<'_> {
             }
             return Ok(Expr::Literal("Self".into()));
         }
-        if let Some(field) = self.context.field(raw) {
+        if let Some(field) = self.context.field(raw)? {
             return Ok(Expr::Field(identifier(field.name)?.to_owned()));
         }
         if let Some(property) = self.inherited.get(&raw.to_ascii_lowercase()) {
@@ -58,7 +58,7 @@ impl Frame<'_> {
                 } else if let Some(property) = self.inherited.get(&name.to_ascii_lowercase()) {
                     property.ty?
                 } else {
-                    self.context.field(name)?.ty
+                    self.context.field(name).ok().flatten()?.ty
                 }
             },
             Value::Float(_) => "Float",

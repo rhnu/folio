@@ -244,3 +244,43 @@ fn an_undeclared_backing_slot_without_a_parent_is_not_a_property() {
     assert!(!result.complete);
     assert!(result.source.contains("::Unknown_var"));
 }
+
+#[test]
+fn ambiguous_storage_does_not_block_an_independent_member_export() {
+    let mut file = empty_script();
+    let mut broken = function(&mut file, "Read", "Int");
+    let mut good = function(&mut file, "Constant", "Int");
+    for name in ["count", "Count"] {
+        let variable = PexVariable {
+            name: intern(&mut file, name),
+            type_name: intern(&mut file, "Int"),
+            user_flags: 0,
+            default_value: Integer(1),
+        };
+        file.objects[0].variables.push(variable);
+    }
+    broken
+        .instructions
+        .push(op(Op::Return, [id(&mut file, "count")]));
+    good.instructions.push(op(Op::Return, [Integer(7)]));
+    file.objects[0].states[0].functions.extend([broken, good]);
+    let script = decompile(&file, &DecompileOptions::default()).unwrap();
+    assert!(!script.complete);
+    assert!(script.source.contains("ambiguous storage"));
+    assert!(script.source.contains("Return 7"));
+    let member = PexMemberId {
+        object: 0,
+        kind: PexMemberKind::State {
+            state: 0,
+            function: 1,
+        },
+    };
+    let selected = source(
+        &file,
+        DecompileOptions {
+            member: Some(member),
+            ..Default::default()
+        },
+    );
+    assert!(selected.source.contains("Return 7"));
+}

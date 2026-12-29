@@ -330,7 +330,7 @@ fn validate_function_shapes(source: &folio_hir::Script, errors: &mut Vec<Diagnos
         if matches!(member.symbol, Symbol::PropertyAccessor { .. }) {
             continue;
         }
-        if (name.eq_ignore_ascii_case("OnBeginState") || name.eq_ignore_ascii_case("OnEndState"))
+        if source.dialect.is_state_callback(name)
             && (!event || global || member.ty != Type::Void || !member.parameters.is_empty())
         {
             errors.push(reject(

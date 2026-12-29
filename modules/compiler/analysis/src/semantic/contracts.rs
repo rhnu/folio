@@ -216,7 +216,7 @@ fn validate_contracts(
     }
     for (name, member) in &script.members.callables {
         checks.check()?;
-        if lifecycle(&member.name) {
+        if script.dialect.is_state_callback(&member.name) {
             if valid_lifecycle(member) {
                 continue;
             }
@@ -253,7 +253,7 @@ fn validate_contracts(
         checks.check()?;
         for (name, member) in members {
             checks.check()?;
-            let valid = if lifecycle(&member.name) {
+            let valid = if script.dialect.is_state_callback(&member.name) {
                 valid_lifecycle(member)
             } else {
                 matches_empty_state(script, parents, name, member, checks)?
@@ -329,10 +329,6 @@ fn matches_contract(
         }
     }
     Ok(true)
-}
-
-fn lifecycle(name: &str) -> bool {
-    name.eq_ignore_ascii_case("OnBeginState") || name.eq_ignore_ascii_case("OnEndState")
 }
 
 fn valid_lifecycle(member: &MemberInfo) -> bool {

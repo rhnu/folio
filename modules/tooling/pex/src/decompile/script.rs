@@ -25,16 +25,22 @@ pub(super) fn script(context: &Context<'_>, output: &mut Output) {
     documentation(context, object.documentation_string, output, 0);
     let mut variables = false;
     for variable in &object.variables {
-        let Some(field) = context
-            .file
-            .resolve_string(variable.name)
+        let field = match context
+            .text(variable.name)
             .and_then(|name| context.field(name))
-        else {
-            output.incomplete(
-                0,
-                format!("unresolved variable at string #{}", variable.name.index()),
-            );
-            continue;
+        {
+            Ok(Some(field)) => field,
+            Ok(None) => {
+                output.incomplete(
+                    0,
+                    format!("unresolved variable at string #{}", variable.name.index()),
+                );
+                continue;
+            },
+            Err(error) => {
+                output.incomplete(0, error);
+                continue;
+            },
         };
         if field.auto {
             continue;
@@ -178,7 +184,7 @@ fn property_declaration(
     let form = if property.is_auto {
         let slot = context.text(property.auto_var.ok_or("no backing slot")?)?;
         let field = context
-            .field(slot)
+            .field(slot)?
             .ok_or_else(|| format!("missing backing slot {slot:?}"))?;
         if !field.ty.eq_ignore_ascii_case(&ty) {
             return Err(format!(

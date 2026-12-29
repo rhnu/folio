@@ -8,6 +8,15 @@ pub enum PapyrusDialect {
 }
 
 impl PapyrusDialect {
+    /// Optional zero-argument events dispatched by the generated state transition.
+    pub fn is_state_callback(self, name: &str) -> bool {
+        match self {
+            Self::Skyrim => {
+                name.eq_ignore_ascii_case("OnBeginState") || name.eq_ignore_ascii_case("OnEndState")
+            },
+        }
+    }
+
     pub fn from_name(name: &str) -> Option<Self> {
         name.eq_ignore_ascii_case(Self::Skyrim.as_str())
             .then_some(Self::Skyrim)

@@ -69,11 +69,12 @@ pub(super) struct Context<'a> {
     pub object: &'a PexObject,
     pub name: &'a str,
     pub parent: &'a str,
-    fields: HashMap<String, Field<'a>>,
+    // Ambiguous storage only invalidates declarations and bodies using it.
+    fields: HashMap<String, Option<Field<'a>>>,
     properties: HashSet<String>,
     pub declaration: Option<&'a ScriptIndex<'a>>,
     parents: Vec<&'a ScriptIndex<'a>>,
-    flags: HashMap<u8, &'a str>,
+    flags: HashMap<u8, Option<&'a str>>,
 }
 
 pub(super) struct Signature<'a> {
@@ -110,37 +111,35 @@ impl<'a> Context<'a> {
             let name = string(file, property.name)?;
             properties.insert(name.to_ascii_lowercase());
             if let Some(slot) = property.auto_var {
-                let k = string(file, slot)?.to_ascii_lowercase();
-                if aliases.insert(k, name).is_some() {
-                    return Err(format!(
-                        "more than one Auto property uses backing slot {}",
-                        slot.index()
-                    ));
-                }
+                aliases
+                    .entry(string(file, slot)?.to_ascii_lowercase())
+                    .and_modify(|value| *value = None)
+                    .or_insert(Some(name));
             }
         }
         let mut fields = HashMap::new();
         for variable in &object.variables {
             let raw = string(file, variable.name)?;
             let key = raw.to_ascii_lowercase();
-            let alias = aliases.get(&key).copied();
-            let field = Field {
-                name: alias.unwrap_or(raw),
-                ty: string(file, variable.type_name)?,
+            let alias = aliases.get(&key);
+            let ty = string(file, variable.type_name)?;
+            let field = alias.copied().unwrap_or(Some(raw)).map(|name| Field {
+                name,
+                ty,
                 variable,
                 auto: alias.is_some(),
-            };
-            if fields.insert(key, field).is_some() {
-                return Err(format!("ambiguous variable {raw:?}"));
-            }
+            });
+            fields
+                .entry(key)
+                .and_modify(|value| *value = None)
+                .or_insert(field);
         }
         let mut flags = HashMap::new();
         for flag in &file.user_flags {
             let name = string(file, flag.name)?;
-            if let Some(previous) = flags.insert(flag.bit_index, name)
-                && !name.eq_ignore_ascii_case(previous)
-            {
-                return Err(format!("conflicting user flags at bit {}", flag.bit_index));
+            let entry = flags.entry(flag.bit_index).or_insert(Some(name));
+            if entry.is_some_and(|previous| !name.eq_ignore_ascii_case(previous)) {
+                *entry = None;
             }
         }
         Ok(Self {
@@ -158,8 +157,15 @@ impl<'a> Context<'a> {
 
     pub fn text(&self, id: PexStringId) -> Result<&'a str, String> { string(self.file, id) }
 
-    pub fn field(&self, name: &str) -> Option<&Field<'a>> {
-        self.fields.get(&name.to_ascii_lowercase())
+    pub fn field(&self, name: &str) -> Result<Option<&Field<'a>>, String> {
+        self.fields
+            .get(&name.to_ascii_lowercase())
+            .map(|entry| {
+                entry
+                    .as_ref()
+                    .ok_or_else(|| format!("ambiguous storage slot {name:?}"))
+            })
+            .transpose()
     }
 
     pub fn flags(&self, bits: u32, scope: FlagScope, auto: bool) -> Result<String, String> {
@@ -169,13 +175,14 @@ impl<'a> Context<'a> {
             let bit = u8::try_from(remaining.trailing_zeros())
                 .expect("a u32 has at most 32 trailing zeros");
             remaining &= remaining - 1;
+            let supplied = match self.flags.get(&bit) {
+                Some(None) => return Err(format!("conflicting user flags at bit {bit}")),
+                Some(Some(name)) => Some(*name),
+                None => None,
+            };
             let standard = SKYRIM.standard_flags().iter().find(|flag| flag.bit == bit);
             let name = if let Some(flag) = standard {
-                if self
-                    .flags
-                    .get(&bit)
-                    .is_some_and(|name| !flag.name.eq_ignore_ascii_case(name))
-                {
+                if supplied.is_some_and(|name| !flag.name.eq_ignore_ascii_case(name)) {
                     return Err(format!("flag bit {bit} conflicts with {}", flag.name));
                 }
                 if !scope.accepts(flag.scopes, auto) {
@@ -183,9 +190,7 @@ impl<'a> Context<'a> {
                 }
                 flag.name
             } else {
-                self.flags
-                    .get(&bit)
-                    .ok_or_else(|| format!("unknown user flag at bit {bit}"))?
+                supplied.ok_or_else(|| format!("unknown user flag at bit {bit}"))?
             };
             out.push(' ');
             out.push_str(identifier(name)?);
@@ -239,10 +244,8 @@ impl<'a> Context<'a> {
                 .file
                 .resolve_string(function.return_type_name)
                 .is_some_and(is_void);
-        let lifecycle = can_be_event
-            && function.parameters.is_empty()
-            && (name.eq_ignore_ascii_case("OnBeginState")
-                || name.eq_ignore_ascii_case("OnEndState"));
+        let lifecycle =
+            can_be_event && function.parameters.is_empty() && SKYRIM.is_state_callback(name);
         let event = lifecycle
             || contract.is_some_and(|member| matches!(member.data, MemberData::Event { .. }));
         Signature {
@@ -497,7 +500,7 @@ impl<'a> Frame<'a> {
     pub fn reserve(&mut self, preferred: &str) -> String {
         let mut name = preferred.to_owned();
         let mut suffix = 1usize;
-        while self.context.field(&name).is_some()
+        while self.context.fields.contains_key(&name.to_ascii_lowercase())
             || self.context.properties.contains(&name.to_ascii_lowercase())
             || !self.reserved.insert(name.to_ascii_lowercase())
         {

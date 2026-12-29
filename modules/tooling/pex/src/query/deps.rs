@@ -2,6 +2,7 @@
 use std::collections::{HashMap, HashSet};
 
 use folio_format_declarations::{Member, MemberKind, Script};
+use folio_profiles::{PapyrusDialect, TargetAbi};
 
 use super::{Call, Frame, Hit, Op, PexInstruction, Query, Value, destination, text};
 
@@ -96,6 +97,23 @@ impl Frame<'_> {
             let Some(mut call) = self.call(inst) else {
                 continue;
             };
+            // GotoState dispatches optional callbacks on Self even if the
+            // empty state, all named states and the SDK omit the declaration.
+            if inst.opcode == Op::CallMethod
+                && let Some(arity) = implicit_arity(call.name)
+            {
+                let actual = inst.variadic_arguments.len();
+                if actual != arity {
+                    let mut hit =
+                        self.hit("call", call.qualified(), Some(pc))
+                            .with_detail(format!(
+                                "state dispatch expects {arity} arguments, found {actual}"
+                            ));
+                    hit.status = Some("signature-mismatch");
+                    hits.push(hit);
+                }
+                continue;
+            }
             if call
                 .owner
                 .is_some_and(|name| name.eq_ignore_ascii_case(self.object.name))
@@ -109,8 +127,15 @@ impl Frame<'_> {
                     .iter()
                     .flat_map(|state| &state.functions)
                     .any(|function| text(self.file, function.name).eq_ignore_ascii_case(call.name))
-                    || self.object.parent.is_empty()
                 {
+                    continue;
+                }
+                if self.object.parent.is_empty() {
+                    let mut hit = self
+                        .hit("call", call.qualified(), Some(pc))
+                        .with_detail("no matching declaration or parent");
+                    hit.status = Some("missing");
+                    hits.push(hit);
                     continue;
                 }
                 call.owner = Some(self.object.parent);
@@ -119,6 +144,17 @@ impl Frame<'_> {
             index.resolve_call(self, inst, &call, &mut hit);
             hits.push(hit);
         }
+    }
+}
+
+fn implicit_arity(name: &str) -> Option<usize> {
+    let [get, goto] = TargetAbi::SkyrimSe.state_methods();
+    if name.eq_ignore_ascii_case(get) || PapyrusDialect::Skyrim.is_state_callback(name) {
+        Some(0)
+    } else if name.eq_ignore_ascii_case(goto) {
+        Some(1)
+    } else {
+        None
     }
 }
 

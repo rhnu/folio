@@ -216,3 +216,22 @@ fn unreachable_executable_instructions_remain_available_as_comments() {
     );
     assert!(!text.contains("Self.Unused()"));
 }
+
+#[test]
+fn a_cycle_with_two_entry_points_preserves_the_original_instructions() {
+    let mut file = empty_script();
+    let mut f = function(&mut file, "Crossing", "None");
+    let condition = parameter(&mut file, &mut f, "running", "Bool");
+    f.instructions = vec![
+        op(Op::JmpF, [condition, Integer(2)]),
+        call(&mut file, "One", Value::None, vec![]),
+        call(&mut file, "Two", Value::None, vec![]),
+        op(Op::JmpT, [condition, Integer(-2)]),
+        op(Op::Return, [Value::None]),
+    ];
+    file.objects[0].states[0].functions.push(f);
+    let result = decompile(&file, &DecompileOptions::default()).unwrap();
+    assert!(!result.complete);
+    assert_eq!(result.mappings.len(), 5);
+    assert!(!result.source.contains("Function Crossing("));
+}

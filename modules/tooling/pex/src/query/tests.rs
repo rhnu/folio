@@ -291,6 +291,42 @@ fn game() -> Script {
 }
 
 #[test]
+fn state_dispatch_does_not_require_a_parent_callback() {
+    let mut example = fixture();
+    let ident = |file: &mut PexFile, name: &str| Value::Identifier(file.intern(name).unwrap());
+    let owner = ident(&mut example.file, "self");
+    let dest = ident(&mut example.file, "::NoneVar");
+    let mut call = |name: &str, arguments| {
+        PexInstruction::new_variadic(
+            Op::CallMethod,
+            vec![ident(&mut example.file, name), owner, dest],
+            arguments,
+        )
+        .unwrap()
+    };
+    let instructions = vec![
+        call("onEndState", vec![]),
+        call("OnBeginState", vec![]),
+        call("OnBeginState", vec![Value::Integer(1)]),
+        call("Unrelated", vec![]),
+    ];
+    example.file.function_mut(selected()).unwrap().instructions = instructions;
+    let hits = Query::new(&example, None).deps(&DependencyIndex::new(Some(&[])));
+    let calls = hits
+        .iter()
+        .filter(|hit| hit.kind == "call")
+        .map(|hit| (hit.instruction, hit.status))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls,
+        [
+            (Some(2), Some("signature-mismatch")),
+            (Some(3), Some("missing"))
+        ]
+    );
+}
+
+#[test]
 fn dependency_status_uses_supplied_declarations_and_never_picks_a_duplicate() {
     let fixture = fixture();
     let query = Query::new(&fixture, None);
