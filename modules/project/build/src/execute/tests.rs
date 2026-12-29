@@ -1,7 +1,10 @@
 use folio_project_model::{PackageId, SourceId};
 
 use super::*;
-use crate::plan::{BuildUnit, PlannedScript};
+use crate::{
+    output::ArtifactRecord,
+    plan::{BuildUnit, PlannedScript},
+};
 
 fn fixture() -> (ProjectPlan, UnitRecord) {
     let package = PackageId {
@@ -49,6 +52,23 @@ fn fixture() -> (ProjectPlan, UnitRecord) {
         }],
     };
     (plan, record)
+}
+
+#[test]
+fn cached_pex_metadata_keeps_the_generation_digest_without_embedding_the_payload() {
+    let (plan, mut unit) = fixture();
+    let payload = b"compiled payload";
+    let mut expected = unit.artifacts.remove(0);
+    expected.digest = blake3::hash(payload).to_hex().to_string();
+    let target = &plan.units[0];
+    let artifact = PreparedArtifact::pex(&target.scripts[0], &target.format, payload.to_vec());
+    assert_eq!(
+        serde_json::to_value(&artifact).unwrap(),
+        serde_json::to_value(&expected).unwrap()
+    );
+    let (record, bytes) = artifact.into_parts();
+    assert_eq!(record, expected);
+    assert_eq!(bytes, payload);
 }
 
 #[test]

@@ -26,6 +26,8 @@ Configured user flags contribute their names, explicit or allocated bit indexes,
 
 Provenance labels, historical source locations, declaration documentation, carrier encoding, semantically irrelevant script or member ordering, and absolute host paths are excluded from the API digest. Root source text still contributes in full. Invalidation remains conservative: one changed semantic input may rebuild the entire build instance. Corrupt cache entries or mismatched digests are discarded and rebuilt.
 
+[Prepared PEX artifacts](../../modules/project/build/src/output.rs) pair immutable bytes with the digest calculated at emission or verified while reading the cache. Cache and generation writes reuse that digest. The generation and visible outputs are still checked from disk when determining whether a build can be published or reused.
+
 ## Physical snapshots and publication checks
 
 The [loader](../../modules/project/resolve/src/io/scan.rs) shares physical bytes and directory listings within one collection. Each occurrence keeps its own declared path, encoding, ordering and extension filter. The initial load verifies the captured inputs once. Before publication or an unchanged result, the [disk check](../../modules/project/resolve/src/io/project.rs) verifies discovery, workspace paths, containment in the original Folio home, candidate existence, path resolutions, directory membership and exact bytes again. An unchanged, immutable capture retains its decoded text and provider choices. Editor buffers and caller-assembled projects require comparison with a fresh disk selection and its fingerprint.

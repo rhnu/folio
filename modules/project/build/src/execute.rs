@@ -16,7 +16,8 @@ use crate::{
     ProjectAnalysisView, ProjectSnapshot, check,
     fingerprint::{DecisionKey, command_fingerprint, unit_fingerprint},
     output::{
-        self, ArtifactRecord, CacheDecision, ExternalRecord, OutputError, SuccessRecord, UnitRecord,
+        self, CacheDecision, ExternalRecord, OutputError, PreparedArtifact, SuccessRecord,
+        UnitRecord,
     },
     plan::{self, PlanError, ProjectPlan},
 };
@@ -376,16 +377,14 @@ impl BuildContext<'_> {
                 },
             };
         if matches!(cache_decision, CacheDecision::Hit)
-            && !cached
-                .iter()
-                .zip(&unit.scripts)
-                .all(|((artifact, _), script)| {
-                    artifact.kind == "pex"
-                        && artifact.format == unit.format
-                        && artifact.script == script.script
-                        && artifact.source_package == script.package.name
-                        && artifact.source_path == script.source_path
-                })
+            && !cached.iter().zip(&unit.scripts).all(|(payload, script)| {
+                let artifact = payload.record();
+                artifact.kind == "pex"
+                    && artifact.format == unit.format
+                    && artifact.script == script.script
+                    && artifact.source_package == script.package.name
+                    && artifact.source_path == script.source_path
+            })
         {
             cache_decision = CacheDecision::Invalid("artifact provenance");
             cached.clear();
@@ -406,7 +405,10 @@ impl BuildContext<'_> {
             generated
         };
         let (generation, dir) = generations.create(&unit.id, expected)?;
-        let (artifacts, contents): (Vec<_>, Vec<_>) = generated.into_iter().unzip();
+        let (artifacts, contents): (Vec<_>, Vec<_>) = generated
+            .into_iter()
+            .map(PreparedArtifact::into_parts)
+            .unzip();
         let record = UnitRecord {
             unit_id: unit.id.clone(),
             package: unit.package.name.clone(),
@@ -428,14 +430,7 @@ impl BuildContext<'_> {
             if self.cancelled.load(Ordering::Relaxed) {
                 return Err(BuildError::Cancelled);
             }
-            let digest = output::write_artifact(&dir, &artifact.path, &bytes)?;
-            if digest != artifact.digest {
-                return Err(BuildError::Output(OutputError {
-                    operation: "verify staged artifact",
-                    path: dir.join(&artifact.path),
-                    cause: "digest mismatch".into(),
-                }));
-            }
+            output::write_artifact(&dir, &artifact.path, &bytes)?;
         }
         info!(package = %unit.package.name, target = %unit.target, artifacts = record.artifacts.len(), generation = %record.generation, "staged build unit");
         Ok((record, cache_decision))
@@ -445,7 +440,7 @@ impl BuildContext<'_> {
     fn generate_artifacts(
         &self,
         unit: &plan::BuildUnit,
-    ) -> Result<Vec<output::CachedArtifact>, BuildError> {
+    ) -> Result<Vec<PreparedArtifact>, BuildError> {
         let mut generated = Vec::new();
         for script in &unit.scripts {
             if self.cancelled.load(Ordering::Relaxed) {
@@ -467,16 +462,7 @@ impl BuildContext<'_> {
             };
             let bytes = folio_backend_pex::emit_validated(mir, &options)
                 .map_err(BuildError::Diagnostics)?;
-            let artifact = ArtifactRecord {
-                kind: "pex".into(),
-                path: script.artifact_path.clone(),
-                digest: blake3::hash(&bytes).to_hex().to_string(),
-                format: unit.format.clone(),
-                script: script.script.clone(),
-                source_package: script.package.name.clone(),
-                source_path: script.source_path.clone(),
-            };
-            generated.push((artifact, bytes));
+            generated.push(PreparedArtifact::pex(script, &unit.format, bytes));
         }
         Ok(generated)
     }

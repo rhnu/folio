@@ -70,8 +70,37 @@ pub enum CacheDecision {
     Invalid(&'static str),
 }
 
-pub type CachedArtifact = (ArtifactRecord, Vec<u8>);
-pub type CacheRead = (CacheDecision, Vec<CachedArtifact>);
+/// Only a freshly emitted PEX or a verified cache read can pair a record
+/// with its payload. Cache manifests serialize the record alone.
+#[derive(Serialize)]
+#[serde(transparent)]
+pub(crate) struct PreparedArtifact {
+    record: ArtifactRecord,
+    #[serde(skip)]
+    bytes: Vec<u8>,
+}
+
+impl PreparedArtifact {
+    pub(crate) fn pex(script: &crate::plan::PlannedScript, format: &str, bytes: Vec<u8>) -> Self {
+        let record = ArtifactRecord {
+            kind: "pex".into(),
+            path: script.artifact_path.clone(),
+            digest: blake3::hash(&bytes).to_hex().to_string(),
+            format: format.into(),
+            script: script.script.clone(),
+            source_package: script.package.name.clone(),
+            source_path: script.source_path.clone(),
+        };
+        Self { record, bytes }
+    }
+
+    pub(crate) fn record(&self) -> &ArtifactRecord { &self.record }
+
+    /// The generation manifest is installed first so cleanup knows its complete file list.
+    pub(crate) fn into_parts(self) -> (ArtifactRecord, Vec<u8>) { (self.record, self.bytes) }
+}
+
+type CacheRead = (CacheDecision, Vec<PreparedArtifact>);
 
 #[derive(Debug)]
 pub struct OutputError {
@@ -301,7 +330,7 @@ pub fn create_generation(build: &Path, unit_id: &str) -> Result<(String, PathBuf
 
 /// # Errors
 /// Returns an error for unsafe artifact names, invalid directory entries, or file write failures.
-pub fn write_artifact(dir: &Path, name: &str, bytes: &[u8]) -> Result<String, OutputError> {
+pub(crate) fn write_artifact(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), OutputError> {
     if !safe_artifact_name(name) {
         return Err(error("validate artifact name", dir, name));
     }
@@ -314,8 +343,7 @@ pub fn write_artifact(dir: &Path, name: &str, bytes: &[u8]) -> Result<String, Ou
     file.write_all(bytes)
         .map_err(|cause| error("write artifact", &path, cause))?;
     file.sync_all()
-        .map_err(|cause| error("sync artifact", &path, cause))?;
-    Ok(blake3::hash(bytes).to_hex().to_string())
+        .map_err(|cause| error("sync artifact", &path, cause))
 }
 
 fn read_verified(path: &Path, digest: &str) -> Result<Option<Vec<u8>>, OutputError> {
@@ -343,17 +371,17 @@ fn existing_plain_artifact(path: &Path) -> Result<bool, OutputError> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct CacheEntry {
+struct CacheEntry<T = Vec<ArtifactRecord>> {
     schema: u32,
     fingerprint: String,
-    artifacts: Vec<ArtifactRecord>,
+    artifacts: T,
 }
 
 /// A cache hit requires an exact artifact list, valid metadata and content digests.
 ///
 /// # Errors
 /// Returns an error if the cache directory cannot be inspected safely or read.
-pub fn read_cache(
+pub(crate) fn read_cache(
     cache: &Path,
     fingerprint: &str,
     expected: &[String],
@@ -397,18 +425,22 @@ pub fn read_cache(
     if entry.schema != 1 || entry.fingerprint != fingerprint {
         return Ok((CacheDecision::Invalid("schema or fingerprint"), Vec::new()));
     }
-    let actual = entry
-        .artifacts
-        .iter()
-        .map(|artifact| artifact.path.clone())
-        .collect::<Vec<_>>();
-    if actual != expected || actual.iter().any(|name| !safe_artifact_name(name)) {
+    if entry.artifacts.len() != expected.len()
+        || entry
+            .artifacts
+            .iter()
+            .zip(expected)
+            .any(|(record, name)| record.path != *name || !safe_artifact_name(name))
+    {
         return Ok((CacheDecision::Invalid("artifact list"), Vec::new()));
     }
-    let mut artifacts = Vec::new();
+    let mut artifacts = Vec::with_capacity(expected.len());
     for artifact in entry.artifacts {
         match read_verified(&dir.join(&artifact.path), &artifact.digest)? {
-            Some(bytes) => artifacts.push((artifact, bytes)),
+            Some(bytes) => artifacts.push(PreparedArtifact {
+                record: artifact,
+                bytes,
+            }),
             None => return Ok((CacheDecision::Invalid("artifact digest"), Vec::new())),
         }
     }
@@ -444,10 +476,10 @@ pub(crate) fn discard_cache(
 ///
 /// # Errors
 /// Returns an error for invalid cache keys, unsafe paths, or cache publication failures.
-pub fn write_cache(
+pub(crate) fn write_cache(
     cache: &Path,
     fingerprint: &str,
-    artifacts: &[(ArtifactRecord, Vec<u8>)],
+    artifacts: &[PreparedArtifact],
 ) -> Result<(), OutputError> {
     if !safe_hex(fingerprint) {
         return Err(error("write cache", cache, "invalid fingerprint"));
@@ -460,7 +492,7 @@ pub fn write_cache(
     }
     if let Err(cause) = populate_cache(&dir, fingerprint, artifacts) {
         if let Err(cleanup) =
-            retention::remove_entry(&dir, artifacts.iter().map(|(a, _)| a.path.as_str()))
+            retention::remove_entry(&dir, artifacts.iter().map(|a| a.record.path.as_str()))
         {
             tracing::warn!(%cleanup, "retained incomplete artifact cache");
         }
@@ -472,16 +504,13 @@ pub fn write_cache(
 fn populate_cache(
     dir: &Path,
     fingerprint: &str,
-    artifacts: &[CachedArtifact],
+    artifacts: &[PreparedArtifact],
 ) -> Result<(), OutputError> {
     // An interrupted write is a miss. Its manifest still identifies the permitted files.
     let entry = CacheEntry {
         schema: 1,
         fingerprint: fingerprint.to_owned(),
-        artifacts: artifacts
-            .iter()
-            .map(|(artifact, _)| artifact.clone())
-            .collect(),
+        artifacts,
     };
     let bytes =
         serde_json::to_vec(&entry).map_err(|cause| error("encode cache manifest", dir, cause))?;
@@ -495,8 +524,8 @@ fn populate_cache(
         .map_err(|cause| error("write cache manifest", &path, cause))?;
     file.sync_all()
         .map_err(|cause| error("sync cache manifest", &path, cause))?;
-    for (artifact, bytes) in artifacts {
-        write_artifact(dir, &artifact.path, bytes)?;
+    for artifact in artifacts {
+        write_artifact(dir, &artifact.record.path, &artifact.bytes)?;
     }
     Ok(())
 }
