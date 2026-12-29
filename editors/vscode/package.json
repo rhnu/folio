@@ -2,7 +2,7 @@
   "name": "folio-vscode",
   "displayName": "Folio",
   "description": "Papyrus language support powered by the Folio language server",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "folio-local",
   "private": true,
   "extensionKind": [

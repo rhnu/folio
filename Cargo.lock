@@ -296,7 +296,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "folio-analysis"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "folio-diagnostics",
  "folio-format-declarations",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "folio-backend-pex"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "folio-diagnostics",
  "folio-format-pex",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "folio-build"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "folio-analysis",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "folio-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "clap",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "folio-declaration-tools"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "folio-format-declarations",
@@ -381,14 +381,14 @@ dependencies = [
 
 [[package]]
 name = "folio-diagnostics"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "folio-source",
 ]
 
 [[package]]
 name = "folio-format"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "folio-papyrus",
  "tracing",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "folio-format-declarations"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "flate2",
@@ -409,14 +409,14 @@ dependencies = [
 
 [[package]]
 name = "folio-format-pex"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "tracing",
 ]
 
 [[package]]
 name = "folio-hir"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "folio-papyrus",
  "folio-source",
@@ -424,7 +424,7 @@ dependencies = [
 
 [[package]]
 name = "folio-ide"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "folio-analysis",
  "folio-build",
@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "folio-lint"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "folio-diagnostics",
  "folio-hir",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "folio-lowering"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "folio-diagnostics",
  "folio-hir",
@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "folio-lsp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "folio-build",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "folio-mir"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "folio-profiles",
  "folio-source",
@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "folio-papyrus"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "folio-profiles",
  "folio-source",
@@ -502,14 +502,14 @@ dependencies = [
 
 [[package]]
 name = "folio-profiles"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "folio-project-model"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "folio-profiles",
  "serde",
@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "folio-project-resolve"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "encoding_rs",
@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "folio-source"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "hashbrown"
