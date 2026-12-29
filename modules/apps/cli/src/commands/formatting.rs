@@ -10,6 +10,8 @@ use std::{
     },
 };
 
+use folio_project_resolve::io::is_link;
+
 use super::CliError;
 
 const BOM: &[u8] = "\u{feff}".as_bytes();
@@ -51,7 +53,7 @@ impl Change {
 
     fn check(&self, path: &Path) -> io::Result<File> {
         let metadata = fs::symlink_metadata(path)?;
-        if !metadata.is_file() || metadata.permissions().readonly() {
+        if !metadata.is_file() || is_link(&metadata) || metadata.permissions().readonly() {
             return Err(io::Error::other("expected a writable regular source file"));
         }
         let mut options = OpenOptions::new();
