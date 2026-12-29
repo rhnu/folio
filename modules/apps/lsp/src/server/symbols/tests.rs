@@ -42,6 +42,7 @@ fn cold_search_includes_unsaved_roots_without_treating_them_as_disk_inputs() {
         package_name: "sample".into(),
         dialect: PapyrusDialect::Skyrim,
         inputs: Vec::new(),
+        with_bom: std::collections::BTreeSet::new(),
     };
     let mut project = ProjectSources {
         fallback: Some(Arc::new(Mutex::new(Some(Arc::new(root))))),

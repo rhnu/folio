@@ -36,6 +36,8 @@ use super::{
     scaffold::{create_project, scaffold},
 };
 
+mod formatting;
+
 /// Computes every candidate before a write, so invalid syntax never causes partial formatting.
 fn run_fmt(
     output: &mut impl Write,
@@ -49,7 +51,13 @@ fn run_fmt(
     for source in roots.inputs {
         match format_source(&source.text, roots.dialect) {
             Ok(candidate) if candidate != source.text.as_ref() => {
-                changes.push((source.canonical_path, source.text, candidate));
+                let bom = roots.with_bom.contains(&source.canonical_path);
+                changes.push(formatting::Change::new(
+                    source.canonical_path,
+                    source.text,
+                    candidate,
+                    bom,
+                ));
             },
             Ok(_) => {},
             Err(folio_format::FormatError::Syntax(errors)) => {
@@ -80,23 +88,19 @@ fn run_fmt(
     }
     if write {
         // Verify the whole batch against the loaded revision before touching any source.
-        for (path, original, _) in &changes {
-            let current = fs::read_to_string(path).map_err(CliError::Output)?;
-            if current != original.as_ref() {
-                return Err(CliError::Format(format!(
-                    "source changed during formatting: {}",
-                    path.display()
-                )));
-            }
+        for change in &changes {
+            change.preflight()?;
         }
-        for (path, _, candidate) in &changes {
-            fs::write(path, candidate).map_err(CliError::Output)?;
+        for change in &changes {
+            let path = change.path();
+            change.install()?;
             tracing::info!(path = %path.display(), "formatted source written");
             writeln!(output, "formatted {}", path.display()).map_err(CliError::Output)?;
         }
         Ok(ExitCode::SUCCESS)
     } else {
-        for (path, ..) in &changes {
+        for change in &changes {
+            let path = change.path();
             writeln!(output, "needs formatting: {}", path.display()).map_err(CliError::Output)?;
         }
         Ok(if changes.is_empty() {

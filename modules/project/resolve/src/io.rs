@@ -61,6 +61,8 @@ pub struct RootSources {
     pub package_name: String,
     pub dialect: PapyrusDialect,
     pub inputs: Vec<LoadedSourceInput>,
+    /// Canonical paths whose decoded text excludes an initial UTF-8 BOM.
+    pub with_bom: BTreeSet<PathBuf>,
 }
 
 /// The syntax tools and compiler share one manifest reader, including BOM handling.
@@ -108,14 +110,24 @@ pub fn load_root_sources(start: &Path, explicit: Option<&Path>) -> Result<RootSo
     let key = path_key(&path)?;
     let manifest = read_manifest(&path, &mut Vec::new())?;
     validate_workspace_directory(base, &manifest.source_path.value, true)?;
+    let mut snapshots = Vec::new();
     let (_, inputs) = collect_sources(
         base,
         &manifest.source_path.value,
         &manifest.extensions,
         &key,
         SourceEncoding::Utf8,
-        &mut Vec::new(),
+        &mut snapshots,
     )?;
+    let with_bom = snapshots
+        .into_iter()
+        .filter_map(|snapshot| match snapshot {
+            InputSnapshot::File { path, bytes } if bytes.starts_with("\u{feff}".as_bytes()) => {
+                Some(path)
+            },
+            _ => None,
+        })
+        .collect();
     info!(
         sources = inputs.len(),
         "loaded root sources for syntax tool"
@@ -124,6 +136,7 @@ pub fn load_root_sources(start: &Path, explicit: Option<&Path>) -> Result<RootSo
         package_name: manifest.name,
         dialect: manifest.compilation.dialect,
         inputs,
+        with_bom,
     })
 }
 

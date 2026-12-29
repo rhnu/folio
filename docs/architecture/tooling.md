@@ -26,7 +26,7 @@ Exit status is 0 on success, 2 for project or source errors, and 1 for I/O or pr
 
 The formatter uses lossless CST and does not require complete dependency APIs or a successful semantic build. Its current style uses four-space indentation, basic token spacing, and a final newline. It preserves existing blank lines, each line's existing newline style, comments, string contents, and keyword and identifier spelling.
 
-Each candidate is parsed again and checked against the original non-whitespace tokens. Invalid syntax, changed tokens, or an inability to establish safety prevents modification of that file. Writes recheck the input content. LSP document formatting uses the same formatter and rejects stale results if the buffer version or project generation changes.
+Each candidate is parsed again and checked against the original non-whitespace tokens. The CLI checks all candidates and their original bytes before writing. It preserves the UTF-8 BOM, stages each complete file beside its destination, checks the displaced original and uses a hard link to install without overwriting a concurrent save. A conflict stops the batch. If the original cannot be restored safely, the error identifies its recovery path. Earlier successful writes are retained. LSP document formatting uses the same formatter and rejects stale results if the buffer version or project generation changes.
 
 ## Lint
 
