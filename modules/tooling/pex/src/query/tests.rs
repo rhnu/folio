@@ -392,6 +392,54 @@ fn inherited_auto_receiver_needs_an_unambiguous_property_and_no_local_slot() {
 }
 
 #[test]
+fn call_verification_uses_the_inspected_parent_and_keeps_missing_evidence_unknown() {
+    let mut input = fixture();
+    let this = Value::Identifier(input.file.intern("Self").unwrap());
+    input.file.function_mut(selected()).unwrap().instructions[2].variadic_arguments[0] = this;
+    let mut api = game();
+    let MemberData::Function { parameters, .. } = &mut api.members[0].data else {
+        unreachable!()
+    };
+    parameters[0].ty = "Actor".into();
+    let check = |input: &PexInspection, api: &Script, others: &[&Script]| {
+        let candidates = std::iter::once(api)
+            .chain(others.iter().copied())
+            .map(|script| Candidate {
+                source: "SDK",
+                script,
+            })
+            .collect::<Vec<_>>();
+        Query::new(input, Some(&[selected()]))
+            .deps(&DependencyIndex::new(Some(&candidates)))
+            .into_iter()
+            .find(|hit| hit.instruction == Some(2))
+            .unwrap()
+            .status
+    };
+    let base: Script =
+        serde_json::from_str(r#"{"name":"Base","parent":"Actor","members":[]}"#).unwrap();
+    let cycle: Script =
+        serde_json::from_str(r#"{"name":"Base","parent":"Sample","members":[]}"#).unwrap();
+    assert_eq!(check(&input, &api, &[]), Some("unknown"));
+    assert_eq!(check(&input, &api, &[&base]), Some("resolved"));
+    assert_eq!(check(&input, &api, &[&base, &base]), Some("unknown"));
+    assert_eq!(check(&input, &api, &[&cycle]), Some("unknown"));
+    input.file.objects[1].parent_class_name = input.file.intern("").unwrap();
+    assert_eq!(check(&input, &api, &[]), Some("signature-mismatch"));
+    input.file.objects[1].parent_class_name = input.file.intern("Actor").unwrap();
+    assert_eq!(check(&input, &api, &[]), Some("resolved"));
+    let MemberData::Function { return_type, .. } = &mut api.members[0].data else {
+        unreachable!()
+    };
+    *return_type = Some("Spell".into());
+    assert_eq!(check(&input, &api, &[]), Some("unknown"));
+    input.file.objects[1].parent_class_name = input.file.intern("Absent").unwrap();
+    input.file.function_mut(selected()).unwrap().instructions[2].variadic_arguments[1] =
+        Value::Bool(false);
+    assert_eq!(check(&input, &api, &[]), Some("signature-mismatch"));
+}
+
+#[test]
 fn dependency_status_uses_supplied_declarations_and_never_picks_a_duplicate() {
     let fixture = fixture();
     let query = Query::new(&fixture, None);

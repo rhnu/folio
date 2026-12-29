@@ -18,6 +18,12 @@ pub struct DependencyIndex<'a> {
     scripts: HashMap<String, Vec<Candidate<'a>>>,
 }
 
+enum Compatibility {
+    Compatible,
+    Incompatible,
+    Unknown,
+}
+
 impl Query<'_> {
     /// No supplied declarations is distinct from an explicit empty set.
     /// Script names and candidate locations are retained for ambiguous results.
@@ -312,10 +318,16 @@ impl<'a> DependencyIndex<'a> {
                 })
                 .peekable();
             if declarations.peek().is_some() {
+                // A proven mismatch takes precedence over missing evidence in
+                // another argument, the return slot or a state implementation.
+                let mut unknown = None;
                 if let Some(reason) =
-                    declarations.find_map(|member| self.mismatch(frame, inst, member))
+                    declarations.find_map(|member| self.mismatch(frame, inst, member, &mut unknown))
                 {
                     hit.status = Some("signature-mismatch");
+                    hit.detail = Some(reason);
+                } else if let Some(reason) = unknown {
+                    hit.status = Some("unknown");
                     hit.detail = Some(reason);
                 } else if visited.len() > 1 {
                     hit.detail = Some(format!("inherited from {name}"));
@@ -339,6 +351,7 @@ impl<'a> DependencyIndex<'a> {
         frame: &Frame<'_>,
         inst: &PexInstruction,
         member: &Member,
+        unknown: &mut Option<String>,
     ) -> Option<String> {
         if member.is_global() != (inst.opcode == Op::CallStatic) {
             return Some("static and instance dispatch differ".into());
@@ -352,64 +365,113 @@ impl<'a> DependencyIndex<'a> {
             ));
         }
         for (index, (parameter, value)) in member.parameters().iter().zip(args).enumerate() {
-            if let Some(ty) = self.operand_type(frame, *value)
-                && !self.compatible(ty, &parameter.ty, matches!(value, Value::None))
-            {
-                return Some(format!(
-                    "argument {} expects {}, found {ty}",
-                    index + 1,
-                    parameter.ty
-                ));
+            let Some(ty) = self.operand_type(frame, *value) else {
+                unknown.get_or_insert_with(|| format!("unknown type for argument {}", index + 1));
+                continue;
+            };
+            match self.compatibility(frame, ty, &parameter.ty, matches!(value, Value::None)) {
+                Compatibility::Compatible => {},
+                Compatibility::Incompatible => {
+                    return Some(format!(
+                        "argument {} expects {}, found {ty}",
+                        index + 1,
+                        parameter.ty
+                    ));
+                },
+                Compatibility::Unknown => {
+                    unknown.get_or_insert_with(|| {
+                        format!(
+                            "cannot verify argument {} from {ty} to {}",
+                            index + 1,
+                            parameter.ty
+                        )
+                    });
+                },
             }
         }
-        if let Some(dest) = destination(inst.opcode).and_then(|i| inst.arguments.get(i))
-            && let Some(expected) = self.operand_type(frame, *dest)
-            && !expected.eq_ignore_ascii_case("None")
-        {
+        if let Some(dest) = destination(inst.opcode).and_then(|i| inst.arguments.get(i)) {
+            let Some(expected) = self.operand_type(frame, *dest) else {
+                if !frame
+                    .ident(*dest)
+                    .is_some_and(|name| name.eq_ignore_ascii_case("::NoneVar"))
+                {
+                    unknown.get_or_insert_with(|| "unknown return slot type".into());
+                }
+                return None;
+            };
+            if expected.eq_ignore_ascii_case("None") {
+                return None;
+            }
             let actual = member.ty().unwrap_or("None");
-            if !self.compatible(actual, expected, false) {
-                return Some(format!(
-                    "return slot expects {expected}, declaration returns {actual}"
-                ));
+            match self.compatibility(frame, actual, expected, false) {
+                Compatibility::Compatible => {},
+                Compatibility::Incompatible => {
+                    return Some(format!(
+                        "return slot expects {expected}, declaration returns {actual}"
+                    ));
+                },
+                Compatibility::Unknown => {
+                    unknown.get_or_insert_with(|| {
+                        format!("cannot verify return type {actual} against {expected}")
+                    });
+                },
             }
         }
         None
     }
 
-    /// Incomplete inheritance information is insufficient evidence to report
-    /// two distinct object types as incompatible.
-    fn compatible(&self, actual: &str, expected: &str, null: bool) -> bool {
+    fn compatibility(
+        &self,
+        frame: &Frame<'_>,
+        actual: &str,
+        expected: &str,
+        null: bool,
+    ) -> Compatibility {
+        use Compatibility::{Compatible, Incompatible, Unknown};
         if actual.eq_ignore_ascii_case(expected) {
-            return true;
+            return Compatible;
         }
         if null {
-            return !primitive(expected);
+            return if primitive(expected) {
+                Incompatible
+            } else {
+                Compatible
+            };
+        }
+        if actual.eq_ignore_ascii_case("Int") && expected.eq_ignore_ascii_case("Float") {
+            return Compatible;
         }
         if primitive(actual)
             || primitive(expected)
             || actual.ends_with("[]")
             || expected.ends_with("[]")
         {
-            return actual.eq_ignore_ascii_case("Int") && expected.eq_ignore_ascii_case("Float");
+            return Incompatible;
         }
         let mut current = actual;
         let mut seen = HashSet::new();
         while seen.insert(current.to_ascii_lowercase()) {
-            let Some([candidate]) = self
+            // The object under inspection owns its ancestry even if the
+            // external declaration set omits it or describes an older binary.
+            let parent = if current.eq_ignore_ascii_case(frame.object.name) {
+                (!frame.object.parent.is_empty()).then_some(frame.object.parent)
+            } else if let Some([candidate]) = self
                 .scripts
                 .get(&current.to_ascii_lowercase())
                 .map(Vec::as_slice)
-            else {
-                return true;
+            {
+                candidate.script.parent.as_deref()
+            } else {
+                return Unknown;
             };
-            let Some(parent) = candidate.script.parent.as_deref() else {
-                return false;
+            let Some(parent) = parent else {
+                return Incompatible;
             };
             if parent.eq_ignore_ascii_case(expected) {
-                return true;
+                return Compatible;
             }
             current = parent;
         }
-        true
+        Unknown
     }
 }
