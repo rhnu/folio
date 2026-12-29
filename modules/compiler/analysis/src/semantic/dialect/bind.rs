@@ -46,7 +46,6 @@ struct Binder<'a> {
     scope: &'a Scope,
     member: &'a MemberFact,
     file: FileId,
-    text: &'a str,
     global: bool,
     block_end: usize,
     nodes: BodyNodes,
@@ -243,7 +242,6 @@ impl<'a> Binder<'a> {
             scope: &world.folio.scopes[job.part.scope],
             member,
             file,
-            text,
             global: matches!(member.kind, HirMemberKind::Function { global: true, .. }),
             block_end: extent.end,
             nodes: BodyNodes::default(),
@@ -292,16 +290,17 @@ impl<'a> Binder<'a> {
             definition: Some(d.span),
             declaration: true,
         };
-        self.facts.locals.push((
-            span(
+        self.facts.locals.push(super::ScopedLocal {
+            scope: span(
                 self.file,
                 TextRange {
                     start,
                     end: self.block_end,
                 },
             ),
-            item.clone(),
-        ));
+            declaration: item.clone(),
+            mutable: local.mutable,
+        });
         self.facts
             .occurrences
             .entry(self.file)
@@ -404,17 +403,5 @@ impl<'a> Binder<'a> {
             );
         }
         self.push(at, Type::of_literal(&value), E::Literal(value), None)
-    }
-
-    fn operator_span(&self, left: usize, right: usize, op: &str) -> SourceSpan {
-        let start = self
-            .text
-            .get(left..right)
-            .and_then(|s| s.find(op))
-            .map_or(left, |i| left + i);
-        self.at(TextRange {
-            start,
-            end: (start + op.len()).min(right).max(start),
-        })
     }
 }

@@ -129,7 +129,9 @@ impl Scope<'_> {
                 Type::Script(self.script.name.clone()),
                 Some(Binding {
                     name: name.clone(),
-                    symbol: Symbol::Script(self.script.name.clone()),
+                    symbol: Symbol::SelfReceiver {
+                        script: self.script.name.clone(),
+                    },
                     definition: self.script.definition,
                 }),
             ));

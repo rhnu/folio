@@ -207,7 +207,10 @@ fn preserve_labels_safe_receivers_and_expression_precedence() {
     let Body::Expr(expr) = &function.body else {
         panic!()
     };
-    let ExprKind::Binary { left, right, op } = &expr.kind else {
+    let ExprKind::Binary {
+        left, right, op, ..
+    } = &expr.kind
+    else {
         panic!()
     };
     assert_eq!(op, "??");

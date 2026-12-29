@@ -10,6 +10,23 @@ use super::{
 mod functions;
 mod properties;
 
+impl super::Catalog {
+    /// An isolated member can only use signatures without declaration errors.
+    /// Keep the original diagnostic, including both locations of a collision.
+    pub(in super::super) fn signature_errors(
+        &self,
+    ) -> super::HashMap<SourceSpan, Vec<&super::Diagnostic>> {
+        let mut errors = super::HashMap::new();
+        for issue in &self.facts.diagnostics {
+            if let Some(at) = issue.primary {
+                let retained = self.signature_owners.get(&at).copied().unwrap_or(at);
+                errors.entry(retained).or_insert_with(Vec::new).push(issue);
+            }
+        }
+        errors
+    }
+}
+
 impl Program<'_> {
     pub(in super::super) fn signatures(
         &mut self,
@@ -43,19 +60,7 @@ impl Program<'_> {
                     jobs: &mut self.jobs,
                     facts: &mut facts,
                 };
-                match &member.kind {
-                    ast::MemberKind::Function(f) | ast::MemberKind::Event(f) => {
-                        collect.function(member, f, None);
-                    },
-                    ast::MemberKind::Property(property) => collect.property(member, property),
-                    ast::MemberKind::Binding(binding)
-                        if binding.kind != ast::BindingKind::Const =>
-                    {
-                        collect.field(member, binding);
-                    },
-                    ast::MemberKind::State(_) => collect.state(member),
-                    ast::MemberKind::Binding(_) => {},
-                }
+                collect.member(member, None);
             }
         }
         for &part in &ordered {
@@ -70,16 +75,14 @@ impl Program<'_> {
                 };
                 for member in members {
                     checkpoint(cancelled)?;
-                    if let ast::MemberKind::Function(f) | ast::MemberKind::Event(f) = &member.kind {
-                        Collector {
-                            part,
-                            world,
-                            script,
-                            jobs: &mut self.jobs,
-                            facts: &mut facts,
-                        }
-                        .function(member, f, Some(&state.name.text));
+                    Collector {
+                        part,
+                        world,
+                        script,
+                        jobs: &mut self.jobs,
+                        facts: &mut facts,
                     }
+                    .member(member, Some(&state.name.text));
                 }
             }
         }
@@ -273,6 +276,9 @@ pub(super) fn insert(
         names.members.get(name)
     };
     if let Some(previous) = previous {
+        if let Some(retained) = previous.info.definition {
+            world.folio.signature_owners.insert(at, retained);
+        }
         facts.conflict(
             at,
             "folio.duplicate-member",
@@ -294,6 +300,9 @@ pub(super) fn insert(
             names.members.values().find(collides)
         };
         if let Some(previous) = previous {
+            if let Some(retained) = previous.info.definition {
+                world.folio.signature_owners.insert(at, retained);
+            }
             facts.conflict(
                 at,
                 "folio.abi-collision",
@@ -323,6 +332,35 @@ struct Collector<'a, 'b> {
 }
 
 impl<'a> Collector<'a, '_> {
+    fn member(&mut self, member: &'a ast::Member, state: Option<&str>) {
+        let start = self.facts.diagnostics.len();
+        match &member.kind {
+            ast::MemberKind::Function(f) | ast::MemberKind::Event(f) => {
+                self.function(member, f, state);
+            },
+            _ if state.is_some() => return,
+            ast::MemberKind::Property(property) => self.property(member, property),
+            ast::MemberKind::Binding(binding) if binding.kind != ast::BindingKind::Const => {
+                self.field(member, binding);
+            },
+            ast::MemberKind::State(_) => self.state(member),
+            ast::MemberKind::Binding(_) => {},
+        }
+        if start == self.facts.diagnostics.len() {
+            return;
+        }
+        let name = self.part.at(&member.name);
+        let owners = &mut self.world.folio.signature_owners;
+        let retained = owners.get(&name).copied().unwrap_or(name);
+        for error in &self.facts.diagnostics[start..] {
+            if let Some(at) = error.primary
+                && at != retained
+            {
+                owners.insert(at, retained);
+            }
+        }
+    }
+
     fn ty(&mut self, node: &ast::TypeRef) -> Type {
         check_type(
             self.world,
@@ -430,6 +468,7 @@ impl<'a> Collector<'a, '_> {
             access: Access::Private,
             read: Some(Access::Private),
             write: (binding.kind == ast::BindingKind::Var).then_some(Access::Private),
+            inline: None,
             constant: None,
         };
         if insert(self.world, self.part, None, entry, self.facts) {

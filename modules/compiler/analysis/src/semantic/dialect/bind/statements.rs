@@ -70,7 +70,12 @@ impl Binder<'_> {
             } => {
                 return self.local_statement(stmt, name, binding, otherwise.as_ref(), statements);
             },
-            ast::StmtKind::Assign { target, op, value } => self.assignment(stmt, target, op, value),
+            ast::StmtKind::Assign {
+                target,
+                op,
+                op_range,
+                value,
+            } => self.assignment(stmt, target, op, self.at(*op_range), value),
             ast::StmtKind::While { condition, body } => {
                 // A second trip through a loop may see a different mutable value.
                 // Stable declarations remain narrowed across the back edge.
@@ -224,15 +229,14 @@ impl Binder<'_> {
         stmt: &ast::Stmt,
         target: &ast::Expr,
         op: &str,
+        operator: super::SourceSpan,
         expr: &ast::Expr,
     ) -> Statement {
         let compound = if op == "=" {
             None
         } else {
             let symbol = op.strip_suffix('=').unwrap_or(op);
-            expression::binary_operator(symbol).map(|op_kind| {
-                op_kind.at(self.operator_span(target.range.end, expr.range.start, op))
-            })
+            expression::binary_operator(symbol).map(|op_kind| op_kind.at(operator))
         };
         let place = self.place(
             target,

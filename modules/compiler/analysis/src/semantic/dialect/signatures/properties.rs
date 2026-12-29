@@ -56,6 +56,7 @@ impl<'a> Collector<'a, '_> {
             access,
             read,
             write,
+            inline: None,
             constant: None,
         };
         let runtime = entry.runtime().to_owned();

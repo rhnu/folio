@@ -58,7 +58,9 @@ pub(super) fn evaluate(
                 _ => return None,
             }
         },
-        E::Binary { left, op, right } => {
+        E::Binary {
+            left, op, right, ..
+        } => {
             let left = evaluate(left, resolve)?;
             let right = evaluate(right, resolve)?;
             binary(left.value.value()?, op, right.value.value()?)?
@@ -328,6 +330,7 @@ fn declare(
         access,
         read: Some(access),
         write: None,
+        inline: None,
         constant: Some(value),
 
         info: MemberInfo {

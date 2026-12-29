@@ -1,5 +1,5 @@
 use super::{K, Parser};
-use crate::{Argument, Expr, ExprKind, is_keyword};
+use crate::{Argument, Expr, ExprKind, LexToken, is_keyword};
 
 /// High binding powers attach first. Null coalescing associates to the right.
 fn extension(word: &str) -> Option<(K, u8)> {
@@ -40,9 +40,11 @@ impl Parser<'_> {
                 break;
             }
             self.wrap(checkpoint, node);
-            let op = self.text();
+            let token = self
+                .current()
+                .expect("an expression extension starts with a token");
             self.bump();
-            let kind = self.extend(Box::new(left), node, op, power, remaining - 1);
+            let kind = self.extend(Box::new(left), node, token, power, remaining - 1);
             self.finish();
             left = Expr {
                 kind,
@@ -58,10 +60,11 @@ impl Parser<'_> {
         &mut self,
         left: Box<Expr>,
         node: K,
-        op: &str,
+        token: LexToken,
         power: u8,
         remaining: usize,
     ) -> ExprKind {
+        let op = token.text(self.source);
         match node {
             K::MemberExpr => ExprKind::Member {
                 receiver: left,
@@ -87,6 +90,7 @@ impl Parser<'_> {
             _ => ExprKind::Binary {
                 left,
                 op: op.into(),
+                op_range: token.range,
                 right: Box::new(self.subexpression(power + u8::from(op != "??"), remaining)),
             },
         }

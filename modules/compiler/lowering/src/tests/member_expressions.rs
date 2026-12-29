@@ -274,3 +274,79 @@ fn array_length_cannot_be_lowered_as_a_property_assignment() {
         assert_eq!(errors[0].code, "lowering.invalid-target");
     }
 }
+
+#[test]
+fn a_guarded_none_constant_keeps_the_receiver_type_in_the_skipped_branch() {
+    let mut body = TestBody::default();
+    let ty = Type::Script(hir::SCRIPT.into());
+    let local = body.bound(
+        "N",
+        Type::Nullable(Box::new(ty.clone())),
+        ExpressionKind::Literal("none".into()),
+        Symbol::Local {
+            owner: Box::new(symbol(MemberNamespace::Callable, "Use")),
+            name: "N".into(),
+            identity: 1,
+        },
+    );
+    let none = body.literal(Type::None, "none");
+    let condition = body.expr(
+        Type::Bool,
+        ExpressionKind::Binary {
+            operator: BinaryOperator::NotEqual.at(span()),
+            left: local,
+            right: none,
+        },
+    );
+    let checked = body.expr(ty, ExpressionKind::AssumeSome(local));
+    let tick = body.method("Tick", Type::Int, vec![], &[]);
+    let ExpressionKind::Call {
+        target: Some(target),
+        ..
+    } = &mut body.nodes[tick].kind
+    else {
+        panic!("expected a bound method");
+    };
+    target.dispatch = Dispatch::Method {
+        receiver: Some(checked),
+    };
+    let effect = body.nodes.push_stmt(Statement::Expression(tick));
+    let branch = body.conditional(condition, effect, None);
+    let mut input = body.program(vec![branch], Type::Void);
+    input.language = folio_hir::SourceLanguage::Folio;
+    input.members_mut().push(callable("Tick", Type::Int, true));
+    let output = support::lower(&input);
+    let (_, machine) = support::Machine::run(&output);
+    assert_eq!(machine.ticks, 0);
+}
+
+#[test]
+fn a_script_alias_named_self_cannot_become_an_instance_receiver() {
+    let program = |symbol| {
+        let mut body = TestBody::default();
+        let value = body.bound(
+            "Self",
+            Type::Script(hir::SCRIPT.into()),
+            ExpressionKind::Reference(name("Self")),
+            symbol,
+        );
+        body.returns(value)
+    };
+    let instance = program(Symbol::SelfReceiver {
+        script: hir::SCRIPT.into(),
+    });
+    let script = support::lower(&instance);
+    assert_literal_return(
+        source_function(&script, "Use"),
+        Value::Slot(SlotId::SelfRef),
+    );
+
+    let mut alias = program(Symbol::Script(hir::SCRIPT.into()));
+    alias.language = folio_hir::SourceLanguage::Folio;
+    let issues = lower_script(&alias, TargetProfile::skyrim_se(), &[]).unwrap_err();
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.code == "lowering.unbound-reference")
+    );
+}

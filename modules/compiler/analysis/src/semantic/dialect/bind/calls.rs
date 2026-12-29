@@ -305,6 +305,16 @@ impl Binder<'_> {
                 entry.info.definition,
             );
         }
+        if entry.inline == Some(folio_hir::InlinePolicy::Always)
+            && kind == Some(ReceiverKind::Instance)
+        {
+            self.facts.conflict(
+                at,
+                "folio.inline-dispatch",
+                "this inline method can only be expanded on the current instance",
+                entry.info.definition,
+            );
+        }
         let dispatch = if entry.info.global {
             if receiver.is_some() && kind != Some(ReceiverKind::Script) {
                 self.facts.error(

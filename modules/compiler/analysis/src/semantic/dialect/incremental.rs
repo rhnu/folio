@@ -128,6 +128,7 @@ impl<'a> Reuse<'a> {
             match &occurrence.symbol {
                 Symbol::Member { script, .. }
                 | Symbol::StateMember { script, .. }
+                | Symbol::SelfReceiver { script }
                 | Symbol::ParentReceiver { script } => {
                     names.insert(script.clone());
                 },

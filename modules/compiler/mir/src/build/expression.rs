@@ -1,7 +1,7 @@
 //! Values, short-circuit paths and joins of expression-valued blocks.
 use folio_hir::{
     BinaryOperator, BinaryOperatorToken, ExprId, ExpressionFact, ExpressionKind, MemberNamespace,
-    ReceiverKind, Symbol, Type, UnaryOperator,
+    Symbol, Type, UnaryOperator,
 };
 
 use super::{Builder, Effect};
@@ -149,7 +149,17 @@ impl Builder<'_> {
             );
             return None;
         }
-        self.expr(inner)
+        let value = self.expr(inner)?;
+        // A guarded local constant can be a typed none. The branch is
+        // unreachable at runtime, but its receiver still needs a type.
+        if let Operand::Constant { literal, ty } = &value
+            && matches!(literal.value(), Some(folio_hir::ConstantValue::None))
+        {
+            let slot = self.temp(ty, expr.span);
+            self.assign(slot, value, expr.span);
+            return Some(Operand::Storage(Storage::Local(slot)));
+        }
+        Some(value)
     }
 
     fn block_value(
@@ -214,11 +224,13 @@ impl Builder<'_> {
         operator: UnaryOperator,
         operand: ExprId,
     ) -> Option<Operand> {
-        // Use the signed magnitude as one literal. Negating a separately
-        // accepted full-width unsigned hex pattern changes overflow behavior.
+        // Only a direct numeric token takes a signed magnitude. A named
+        // constant or a previously folded negative already has its value.
         if operator == UnaryOperator::Negative
             && expr.ty == Type::Int
+            && self.body[operand].binding.is_none()
             && let ExpressionKind::Literal(literal) = &self.body[operand].kind
+            && !literal.spelling().trim_start().starts_with('-')
         {
             let Some(value) = literal.negated_integer() else {
                 self.issue(
@@ -348,7 +360,7 @@ impl Builder<'_> {
 
     fn reference(&mut self, expr: &ExpressionFact) -> Option<Operand> {
         let (code, message) = match expr.binding.as_ref().map(|binding| &binding.symbol) {
-            Some(Symbol::Script(_)) if expr.receiver_kind() == ReceiverKind::SelfRef => {
+            Some(Symbol::SelfReceiver { .. }) => {
                 return Some(Operand::SelfRef);
             },
             Some(Symbol::ParentReceiver { .. }) => (

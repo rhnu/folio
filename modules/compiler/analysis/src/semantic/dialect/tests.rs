@@ -234,6 +234,57 @@ fn expression_bodies_converge_but_recursive_inference_does_not_guess() {
 }
 
 #[test]
+fn diagnostics_point_at_operators_outside_comments() {
+    for (op, body) in [
+        ("+", "true /* + */ + false;"),
+        ("+=", "var x = false; x /* += */ += false;"),
+    ] {
+        let source = format!("script A; fn F() {{ {body} }}");
+        let v = host(&[&source]).view();
+        let issue = v
+            .diagnostics(FileId(0))
+            .unwrap()
+            .into_iter()
+            .find(|d| d.code.starts_with("folio.invalid-"))
+            .unwrap();
+        let range = issue.primary.unwrap().range;
+        assert_eq!(range.start, source.rfind(op).unwrap());
+        assert_eq!(&source[range.start..range.end], op);
+    }
+}
+
+#[test]
+fn mandatory_inline_cannot_fall_back_to_a_dynamic_call() {
+    let source = "script A; inline fn Read(): Int => 1; fn Call(other:A): Int => self.Read();";
+    let mut h = host(&[source]);
+    valid(&h.view());
+    let dynamic = source.replace("self.Read()", "other.Read()");
+    h.apply_batch([edit(0, 2, &dynamic)]).unwrap();
+    assert!(
+        codes(&h.view(), 0)
+            .iter()
+            .any(|c| c == "folio.inline-dispatch")
+    );
+    let ordinary = dynamic.replace("inline fn", "fn");
+    h.apply_batch([edit(0, 3, &ordinary)]).unwrap();
+    valid(&h.view());
+}
+
+#[test]
+fn a_type_alias_named_self_cannot_dispatch_on_the_current_instance() {
+    let source = "script B { export fn Ping(): Int => 1; export global fn Count():Int => 3; }
+        script A { import B as Self; export fn Ping(): Int => 2;
+            fn Test(): Int => Self.Count() + self.Ping(); }";
+    valid(&host(&[source]).view());
+    let invalid = source.replace("Self.Count()", "Self.Ping()");
+    assert!(
+        codes(&host(&[&invalid]).view(), 0)
+            .iter()
+            .any(|c| c == "folio.instance-required")
+    );
+}
+
+#[test]
 fn folded_aliases_keep_nullable_types_and_numeric_widening() {
     let aliases = "script A; const Empty:A?=none; const Alias=Empty;
         fn Get():A? { const first=Alias; const second=first; second }

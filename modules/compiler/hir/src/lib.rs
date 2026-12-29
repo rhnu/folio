@@ -110,6 +110,11 @@ impl Type {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Symbol {
     Script(String),
+    /// The current instance, distinct from a type qualifier even when an
+    /// import alias has the same spelling as a Papyrus keyword.
+    SelfReceiver {
+        script: String,
+    },
     /// Restricted ancestor-call context, never an ordinary script value.
     ParentReceiver {
         script: String,
@@ -153,6 +158,9 @@ impl SymbolKey {
     pub fn new(symbol: &Symbol) -> Self {
         fn normalize(symbol: &mut Symbol) {
             match symbol {
+                Symbol::SelfReceiver { script } => {
+                    *symbol = Symbol::Script(script.to_ascii_lowercase());
+                },
                 Symbol::Script(name)
                 | Symbol::ParentReceiver { script: name }
                 | Symbol::Intrinsic { name } => name.make_ascii_lowercase(),

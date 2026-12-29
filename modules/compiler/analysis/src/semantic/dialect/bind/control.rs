@@ -121,10 +121,15 @@ impl Binder<'_> {
                 no: inner.yes,
             };
         }
-        if let X::Binary { left, op, right } = &expr.kind
+        if let X::Binary {
+            left,
+            op,
+            op_range,
+            right,
+        } = &expr.kind
             && matches!(op.as_str(), "&&" | "||")
         {
-            let token = self.operator_span(left.range.end, right.range.start, op);
+            let token = self.at(*op_range);
             let operator = if op == "&&" { Op::And } else { Op::Or };
             return self.logical(left, operator, token, right, self.at(expr.range));
         }
@@ -135,7 +140,9 @@ impl Binder<'_> {
             yes: self.flow.clone(),
             no: self.flow.clone(),
         };
-        if let X::Binary { left, op, right } = &expr.kind
+        if let X::Binary {
+            left, op, right, ..
+        } = &expr.kind
             && matches!(op.as_str(), "==" | "!=")
         {
             let name = match (&left.kind, &right.kind) {

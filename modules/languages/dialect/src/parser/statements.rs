@@ -121,13 +121,14 @@ impl Parser<'_> {
         let expr = self.expression(remaining);
         if matches!(self.text(), "=" | "+=" | "-=" | "*=" | "/=" | "%=") {
             self.wrap(checkpoint, K::AssignStmt);
-            let op = self.text().to_owned();
+            let token = self.current().expect("assignment operator");
             self.bump();
             let value = self.expression(remaining);
             self.expect(K::Semicolon, "expected ';' after assignment");
             Some(StmtKind::Assign {
                 target: expr,
-                op,
+                op: token.text(self.source).into(),
+                op_range: token.range,
                 value,
             })
         } else if self.at(K::RBrace) {

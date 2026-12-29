@@ -132,9 +132,7 @@ impl Scope<'_> {
                 );
                 None
             },
-            Symbol::Script(_)
-                if access == Access::Read && !binding.name.text.eq_ignore_ascii_case("self") =>
-            {
+            Symbol::Script(_) if access == Access::Read => {
                 self.issue(
                     "semantic.type-as-value",
                     "a script name cannot be used as a value",

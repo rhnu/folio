@@ -56,7 +56,9 @@ impl Binder<'_> {
                 else_branch,
             } => self.conditional(condition, then_branch, else_branch.as_deref(), at),
             X::Unary { op, operand } => self.unary(expr, op, operand, at),
-            X::Binary { left, op, right } if op == "??" => {
+            X::Binary {
+                left, op, right, ..
+            } if op == "??" => {
                 if let Some(operation) = safe_operation(left) {
                     self.safe(operation, Some(right), at, false)
                 } else {
@@ -64,7 +66,12 @@ impl Binder<'_> {
                     self.coalesce(value, right, at)
                 }
             },
-            X::Binary { left, op, right } => self.binary(left, op, right, at),
+            X::Binary {
+                left,
+                op,
+                op_range,
+                right,
+            } => self.binary(left, op, self.at(*op_range), right, at),
             X::Call { callee, arguments } => match &callee.kind {
                 X::Name(name) => self.call(None, name, arguments, at),
                 X::Member { receiver, name, .. } => {
@@ -171,13 +178,13 @@ impl Binder<'_> {
         &mut self,
         left: &ast::Expr,
         token: &str,
+        location: SourceSpan,
         right: &ast::Expr,
         at: SourceSpan,
     ) -> ExprId {
         let Some(op) = binary_operator(token) else {
             return self.missing(at);
         };
-        let location = self.operator_span(left.range.end, right.range.start, token);
         if matches!(op, Op::And | Op::Or) {
             let test = self.logical(left, op, location, right, at);
             self.flow = test.yes;

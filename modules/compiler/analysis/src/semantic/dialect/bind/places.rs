@@ -147,7 +147,9 @@ impl Binder<'_> {
             }
             let owner = &self.scope.owner;
             let definition = self.world.owner(owner).and_then(|o| o.definition);
-            let symbol = Symbol::Script(owner.clone());
+            let symbol = Symbol::SelfReceiver {
+                script: owner.clone(),
+            };
             let ty = Type::Script(owner.clone());
             let name = reference(self.file, name);
             self.facts

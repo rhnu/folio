@@ -156,6 +156,7 @@ pub enum StmtKind {
     Assign {
         target: Expr,
         op: String,
+        op_range: TextRange,
         value: Expr,
     },
     Return(Option<Expr>),
@@ -192,6 +193,7 @@ pub enum ExprKind {
     Binary {
         left: Box<Expr>,
         op: String,
+        op_range: TextRange,
         right: Box<Expr>,
     },
     Member {

@@ -228,6 +228,7 @@ fn depends_on_change(
         if let Some(
             Symbol::Member { script, .. }
             | Symbol::StateMember { script, .. }
+            | Symbol::SelfReceiver { script }
             | Symbol::Script(script),
         ) = expr.binding.as_ref().map(|binding| &binding.symbol)
             && changed_lineage(script)?

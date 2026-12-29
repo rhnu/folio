@@ -53,14 +53,17 @@ fn signed_literal_overflow_does_not_fall_back_to_runtime_negation() {
     for text in ["0xFFFFFFFF", "0x80000001", "2147483649", "0x100000000"] {
         let mut body = TestBody::default();
         let value = negative(&mut body, text);
-        let input = body.program(vec![Statement::Expression(value)], Type::Void);
-        let errors = lower_script(&input, TargetProfile::skyrim_se(), &[]).unwrap_err();
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.code == "target.invalid-literal"),
-            "{text}: {errors:?}"
-        );
+        let mut input = body.program(vec![Statement::Expression(value)], Type::Void);
+        for language in [input.language, folio_hir::SourceLanguage::Folio] {
+            input.language = language;
+            let errors = lower_script(&input, TargetProfile::skyrim_se(), &[]).unwrap_err();
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.code == "target.invalid-literal"),
+                "{language:?}, {text}: {errors:?}"
+            );
+        }
     }
     let mut body = TestBody::default();
     let value = negative(&mut body, "0x80000000");
@@ -85,6 +88,50 @@ fn high_bit_masks_remain_invalid_array_lengths() {
         assert!(
             lower_script(&input, TargetProfile::skyrim_se(), &[]).is_err(),
             "{text}"
+        );
+    }
+}
+
+#[test]
+fn negating_a_bound_constant_or_folded_negative_uses_its_signed_value() {
+    for (text, bound) in [("-1", true), ("0xFFFFFFFF", true), ("-1", false)] {
+        let mut body = TestBody::default();
+        let operand = if bound {
+            body.bound(
+                "N",
+                Type::Int,
+                ExpressionKind::Literal(text.into()),
+                Symbol::Local {
+                    owner: Box::new(symbol(MemberNamespace::Callable, "Use")),
+                    name: "N".into(),
+                    identity: 1,
+                },
+            )
+        } else {
+            body.literal(Type::Int, text)
+        };
+        let value = body.expr(
+            Type::Int,
+            ExpressionKind::Unary {
+                operator: UnaryOperator::Negative,
+                operand,
+            },
+        );
+        let mut input = body.returns(value);
+        input.language = folio_hir::SourceLanguage::Folio;
+        let output = support::lower(&input);
+        let function = source_function(&output, "Use");
+        let Some(Op::Unary {
+            operator: UnaryOp::NegInt,
+            dest,
+            value: Value::Int(-1),
+        }) = operations(function).next()
+        else {
+            panic!("expected arithmetic negation of the decoded -1");
+        };
+        assert_eq!(
+            function.blocks[0].terminator,
+            Terminator::Return(Value::Slot(*dest))
         );
     }
 }

@@ -1,7 +1,7 @@
 //! Compile the experimental language directly into typed, source-mapped HIR.
 //! The Papyrus namespace only sees the projection of exported signatures.
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -66,6 +66,7 @@ struct Entry {
     access: Access,
     read: Option<Access>,
     write: Option<Access>,
+    inline: Option<InlinePolicy>,
     constant: Option<Constant>,
 }
 
@@ -115,8 +116,8 @@ impl Entry {
             access: Access::Export,
             read: info.property.readable().then_some(Access::Export),
             write: (!info.property.read_only()).then_some(Access::Export),
+            inline: None,
             constant: None,
-
             info,
         }
     }
@@ -150,7 +151,10 @@ struct Unit {
 pub(super) struct Catalog {
     units: BTreeMap<String, Unit>,
     scopes: Vec<Scope>,
-    bodies: std::collections::HashMap<SourceSpan, incremental::CachedBody>,
+    bodies: HashMap<SourceSpan, incremental::CachedBody>,
+    /// A signature error may point at a parameter, accessor or duplicate.
+    /// Isolated callers need the identity retained during error recovery.
+    signature_owners: HashMap<SourceSpan, SourceSpan>,
     facts: Facts,
 }
 
@@ -160,11 +164,20 @@ struct Scope {
     imports: BTreeMap<String, Import>,
 }
 
+/// A local shadows declarations throughout its lexical extent, even when it
+/// cannot be written at an assignment site.
+#[derive(Clone)]
+struct ScopedLocal {
+    scope: SourceSpan,
+    declaration: FolioOccurrence,
+    mutable: bool,
+}
+
 #[derive(Default, Clone)]
 struct Facts {
     labels: Vec<Label>,
     occurrences: BTreeMap<FileId, Vec<FolioOccurrence>>,
-    locals: Vec<(SourceSpan, FolioOccurrence)>,
+    locals: Vec<ScopedLocal>,
     diagnostics: Vec<Diagnostic>,
 }
 

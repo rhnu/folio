@@ -18,7 +18,13 @@ impl<'a> Collector<'a, '_> {
         let mods = &member.modifiers;
         let global = self.module() || mods.has("global");
         let native = mods.has("native");
-        let inline = mods.has("inline");
+        let inline = if mods.has("inline") {
+            Some(InlinePolicy::Always)
+        } else if self.module() {
+            Some(InlinePolicy::Prefer)
+        } else {
+            None
+        };
         self.function_form(member, function, event);
         let infer = !event
             && state.is_none()
@@ -73,6 +79,7 @@ impl<'a> Collector<'a, '_> {
             access,
             read: None,
             write: None,
+            inline,
             constant: None,
         };
         if !insert(self.world, part, state, entry, self.facts) {
@@ -95,15 +102,8 @@ impl<'a> Collector<'a, '_> {
             implementation(&function.body),
             infer,
         );
-        if inline || self.module() {
-            self.script.inline.insert(
-                id,
-                if inline {
-                    InlinePolicy::Always
-                } else {
-                    InlinePolicy::Prefer
-                },
-            );
+        if let Some(policy) = inline {
+            self.script.inline.insert(id, policy);
         }
     }
 

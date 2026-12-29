@@ -119,22 +119,10 @@ impl ExpressionFact {
     /// A receiver keeps its binding through parentheses. Two expressions of
     /// the same script type need not have access to the same storage.
     pub fn receiver_kind(&self) -> ReceiverKind {
-        match &self.binding {
-            Some(Binding {
-                symbol: Symbol::Script(_),
-                name,
-                ..
-            }) => {
-                if name.text.eq_ignore_ascii_case("self") {
-                    ReceiverKind::SelfRef
-                } else {
-                    ReceiverKind::Script
-                }
-            },
-            Some(Binding {
-                symbol: Symbol::ParentReceiver { .. },
-                ..
-            }) => ReceiverKind::Parent,
+        match self.binding.as_ref().map(|binding| &binding.symbol) {
+            Some(Symbol::Script(_)) => ReceiverKind::Script,
+            Some(Symbol::SelfReceiver { .. }) => ReceiverKind::SelfRef,
+            Some(Symbol::ParentReceiver { .. }) => ReceiverKind::Parent,
             _ => ReceiverKind::Instance,
         }
     }
