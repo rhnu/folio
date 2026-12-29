@@ -5,8 +5,8 @@ use folio_mir::{FunctionOrigin, Terminator};
 use super::{
     BTreeSet, BinaryOp, Decision, Diagnostic, ExpressionFact, ExpressionKind, Feature, FlagScope,
     Function, HashMap, Local, LoweringError, MemberFact, MemberKind, MirType, Op, SlotId,
-    SourceSpan, Statement, Symbol, TargetProfile, Type, UnaryOp, UserFlag, Value, flag_bits,
-    literal, member_name, reject, target_type,
+    SourceSpan, Statement, Symbol, TargetProfile, Type, UnaryOp, UserFlag, Value, constant,
+    flag_bits, member_name, reject, target_type,
 };
 mod flow;
 use flow::Flow;

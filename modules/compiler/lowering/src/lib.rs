@@ -53,17 +53,9 @@ fn target_type(ty: &Type) -> Option<MirType> {
 )]
 fn papyrus_float(value: i32) -> f32 { value as f32 }
 
-fn literal(text: &str, ty: &Type) -> Option<Value> {
-    constant_value(&folio_hir::ConstantValue::decode(text)?, ty)
-}
-
 fn constant(literal: &folio_hir::Constant, ty: &Type) -> Option<Value> {
-    constant_value(literal.value()?, ty)
-}
-
-fn constant_value(value: &folio_hir::ConstantValue, ty: &Type) -> Option<Value> {
     use folio_hir::ConstantValue;
-    match (value, ty) {
+    match (literal.value()?, ty) {
         (ConstantValue::Bool(v), Type::Bool) => Some(Value::Bool(*v)),
         (ConstantValue::Int(v), Type::Int) => Some(Value::Int(*v)),
         (ConstantValue::Int(v), Type::Float) => Some(Value::Float(papyrus_float(*v))),

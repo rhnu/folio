@@ -149,7 +149,7 @@ fn visit_condition(body: &Body, id: ExprId, config: &LintConfig, output: &mut Ve
 
 fn none_literal(expression: &ExpressionFact) -> bool {
     expression.ty == Type::None
-        && matches!(&expression.kind, ExpressionKind::Literal(text) if text.eq_ignore_ascii_case("none"))
+        && matches!(&expression.kind, ExpressionKind::Literal(value) if matches!(value.value(), Some(folio_hir::ConstantValue::None)))
 }
 
 #[cfg(test)]

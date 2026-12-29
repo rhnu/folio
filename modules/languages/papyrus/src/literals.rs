@@ -93,7 +93,8 @@ impl From<&str> for Constant {
 }
 
 impl Constant {
-    pub(crate) fn from_source(node: &SyntaxNode) -> Self {
+    /// Decode a source literal from the existing CST without tokenizing it again.
+    pub fn from_source(node: &SyntaxNode) -> Self {
         let (spelling, value) = match source_literal(node) {
             Some((kind, spelling)) => {
                 let value =
@@ -112,6 +113,21 @@ impl Constant {
     pub fn spelling(&self) -> &str { &self.0.spelling }
 
     pub fn value(&self) -> Option<&ConstantValue> { self.0.value.as_ref().ok() }
+
+    /// Direct unary minus accepts the decimal minimum and uses a signed
+    /// magnitude for high-bit hex operands, unlike runtime integer negation.
+    pub fn negated_integer(&self) -> Option<i32> {
+        let digits = self.spelling().trim();
+        if !self.is_literal() || digits.starts_with('-') {
+            return None;
+        }
+        if let Some(ConstantValue::Int(value)) = self.value()
+            && *value >= 0
+        {
+            return Some(-value);
+        }
+        integer_digits(digits, true)
+    }
 
     pub fn matches_type(&self, ty: &str, dialect: PapyrusDialect) -> bool {
         self.value()
@@ -151,7 +167,8 @@ impl ConstantValue {
             SyntaxKind::Number => integer_value(spelling).map(Self::Int),
             SyntaxKind::String => string_value(spelling).map(|s| Self::String(s.into())),
             SyntaxKind::Ident if spelling.eq_ignore_ascii_case("none") => Some(Self::None),
-            SyntaxKind::Ident => Some(Self::Bool(spelling.eq_ignore_ascii_case("true"))),
+            SyntaxKind::Ident if spelling.eq_ignore_ascii_case("true") => Some(Self::Bool(true)),
+            SyntaxKind::Ident if spelling.eq_ignore_ascii_case("false") => Some(Self::Bool(false)),
             _ => None,
         }
     }
@@ -185,6 +202,10 @@ fn integer_value(normalized: &str) -> Option<i32> {
     } else {
         (false, normalized)
     };
+    integer_digits(digits, negative)
+}
+
+fn integer_digits(digits: &str, negative: bool) -> Option<i32> {
     let (radix, digits) = match digits
         .strip_prefix("0x")
         .or_else(|| digits.strip_prefix("0X"))

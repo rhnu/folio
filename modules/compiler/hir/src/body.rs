@@ -206,7 +206,7 @@ impl BinaryOperator {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExpressionKind {
     Missing,
-    Literal(String),
+    Literal(crate::Constant),
     /// A type, receiver or callable name. Ordinary reads have a resolved place.
     Reference(NameRef),
     Member {

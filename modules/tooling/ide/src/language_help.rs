@@ -140,7 +140,7 @@ pub(crate) fn at(token: &SyntaxToken, dialect: PapyrusDialect) -> Option<(Hover,
 /// Preview decoded source values without evaluating arbitrary expressions.
 fn literal_value(ty: &str, text: &str, negative: bool, word: &str) -> Option<String> {
     match ty {
-        "string" => folio_hir::decode_string_literal(text).map(|value| {
+        "string" => folio_papyrus::decode_string_literal(text).map(|value| {
             // Keep decoded control characters visible without turning them into layout.
             format!("\"{}\"", value.escape_debug())
         }),
@@ -172,7 +172,7 @@ fn negative_literal(literal: &SyntaxNode) -> Option<TextRange> {
 
 /// Preview exactly the integer representation accepted by generation.
 fn integer_value(text: &str, negative: bool) -> Option<i32> {
-    folio_hir::decode_integer_literal(&if negative {
+    folio_papyrus::decode_integer_literal(&if negative {
         format!("-{text}")
     } else {
         text.to_owned()

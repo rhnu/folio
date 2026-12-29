@@ -146,17 +146,12 @@ impl Scope<'_> {
 
     /// Analyze the literal expression and retain its bindings and conversions.
     fn literal_expression(node: &SyntaxNode) -> ExpressionParts {
-        {
-            let literal = node.text().to_string();
-            let ty = match literal.to_ascii_lowercase().as_str() {
-                "true" | "false" => Type::Bool,
-                "none" => Type::None,
-                _ if literal.starts_with('"') => Type::String,
-                _ if literal.contains('.') => Type::Float,
-                _ => Type::Int,
-            };
-            (ty, None, ExpressionKind::Literal(literal))
-        }
+        let literal = folio_hir::Constant::from_source(node);
+        (
+            Type::of_literal(&literal),
+            None,
+            ExpressionKind::Literal(literal),
+        )
     }
 
     /// Analyze the name expression and retain its bindings and conversions.

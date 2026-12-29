@@ -197,3 +197,20 @@ fn rejects_incomplete_or_invalid_string_literals() {
         assert_eq!(decode_string_literal(text), None, "{text:?}");
     }
 }
+
+#[test]
+fn direct_negation_uses_signed_magnitude_even_for_unsigned_bit_patterns() {
+    for (text, expected) in [
+        ("0", Some(0)),
+        ("2147483647", Some(-i32::MAX)),
+        ("2147483648", Some(i32::MIN)),
+        ("0x80000000", Some(i32::MIN)),
+        ("2147483649", None),
+        ("0xffffffff", None),
+        ("-1", None),
+        ("1+2", None),
+        ("True", None),
+    ] {
+        assert_eq!(Constant::from(text).negated_integer(), expected, "{text}");
+    }
+}

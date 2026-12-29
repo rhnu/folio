@@ -381,7 +381,7 @@ pub(super) fn validate_external_defaults(script: &ScriptInfo, diagnostics: &mut 
             if let ParameterDefault::Literal(text) = default
                 && !constant_matches_type(text, ty, script.dialect)
             {
-                let actual = literal_type(text.spelling());
+                let actual = Type::of_literal(text);
                 diagnostics.push(Diagnostic::new(
                         "semantic.parameter-default-type", Severity::Error,
                         format!("external {}.{} default for {name} is not a valid {ty:?} literal (found {actual:?})", script.name, member.name),
@@ -493,17 +493,6 @@ fn valid_lifecycle(member: &MemberInfo) -> bool {
         && !member.global
         && member.ty == Type::Void
         && member.parameters.is_empty()
-}
-
-fn literal_type(text: &str) -> Type {
-    let text = text.trim();
-    match text.to_ascii_lowercase().as_str() {
-        "true" | "false" => Type::Bool,
-        "none" => Type::None,
-        _ if text.starts_with('"') => Type::String,
-        _ if text.contains('.') => Type::Float,
-        _ => Type::Int,
-    }
 }
 
 fn constant_matches_type(text: &folio_hir::Constant, ty: &Type, dialect: PapyrusDialect) -> bool {

@@ -79,7 +79,7 @@ impl TestBody {
     }
 
     pub(super) fn literal(&mut self, ty: Type, text: impl ToString + Copy) -> ExprId {
-        self.expr(ty, ExpressionKind::Literal(text.to_string()))
+        self.expr(ty, ExpressionKind::Literal(text.to_string().into()))
     }
 
     pub(super) fn bound(

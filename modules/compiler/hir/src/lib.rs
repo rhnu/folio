@@ -2,10 +2,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-pub use folio_papyrus::{
-    Constant, ConstantValue, MemberNamespace, decode_integer_literal, decode_string_literal,
-    normalize_constant_literal_text,
-};
+pub use folio_papyrus::{Constant, ConstantValue, MemberNamespace};
 use folio_source::SourceSpan;
 
 /// A name and its original source range, before name binding.
@@ -30,6 +27,28 @@ pub enum Type {
 }
 
 impl Type {
+    /// Keep the lexical type of malformed strings and overflowing numbers for
+    /// recovery. The target reports an unrepresentable value at its own span.
+    pub fn of_literal(literal: &Constant) -> Self {
+        match literal.value() {
+            Some(ConstantValue::Bool(_)) => Self::Bool,
+            Some(ConstantValue::Int(_)) => Self::Int,
+            Some(ConstantValue::FloatBits(_)) => Self::Float,
+            Some(ConstantValue::String(_)) => Self::String,
+            Some(ConstantValue::None) => Self::None,
+            None => {
+                let text = literal.spelling().trim();
+                if text.starts_with('"') {
+                    Self::String
+                } else if text.contains('.') {
+                    Self::Float
+                } else {
+                    Self::Int
+                }
+            },
+        }
+    }
+
     /// Validate the declaration shape before constructing a semantic type.
     pub fn from_spelling(text: &str, dialect: folio_papyrus::PapyrusDialect) -> Self {
         let Some((name, array)) = dialect.type_shape(text.trim()) else {

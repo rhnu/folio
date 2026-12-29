@@ -66,13 +66,19 @@ fn lowering_preserves_the_default_string_allocation() {
 #[test]
 fn external_literal_trivia_is_normalized_before_target_values() {
     assert_eq!(
-        literal("- ;/ note /; 0x10", &Type::Int),
+        constant(&"- ;/ note /; 0x10".into(), &Type::Int),
         Some(Value::Int(-16))
     );
-    assert_eq!(literal("- 1.5", &Type::Float), Some(Value::Float(-1.5)));
-    assert_eq!(literal(" True ", &Type::Bool), Some(Value::Bool(true)));
     assert_eq!(
-        literal(" \"a b\" ", &Type::String),
+        constant(&"- 1.5".into(), &Type::Float),
+        Some(Value::Float(-1.5))
+    );
+    assert_eq!(
+        constant(&" True ".into(), &Type::Bool),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(
+        constant(&" \"a b\" ".into(), &Type::String),
         Some(Value::String("a b".into()))
     );
 }
@@ -263,13 +269,19 @@ fn state_capacity_counts_the_empty_state() {
 
 #[test]
 fn integer_decoder_is_used_for_literals_and_signed_decimal_minimum() {
-    assert_eq!(literal("0x10", &Type::Int), Some(Value::Int(16)));
+    assert_eq!(constant(&"0x10".into(), &Type::Int), Some(Value::Int(16)));
     assert_eq!(
-        literal("-2147483648", &Type::Int),
+        constant(&"-2147483648".into(), &Type::Int),
         Some(Value::Int(i32::MIN))
     );
-    assert_eq!(literal("0xffffffff", &Type::Int), Some(Value::Int(-1)));
-    assert_eq!(literal("0x10", &Type::Float), Some(Value::Float(16.0)));
+    assert_eq!(
+        constant(&"0xffffffff".into(), &Type::Int),
+        Some(Value::Int(-1))
+    );
+    assert_eq!(
+        constant(&"0x10".into(), &Type::Float),
+        Some(Value::Float(16.0))
+    );
 }
 
 #[test]

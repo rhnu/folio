@@ -4,7 +4,7 @@ use folio_mir::{SlotId, Terminator};
 
 use super::{
     BinaryOperator, BinaryOperatorToken, ExprId, ExpressionFact, ExpressionKind, Feature,
-    FunctionLowerer, Op, Symbol, Type, UnaryOp, Value, literal, target_type,
+    FunctionLowerer, Op, Symbol, Type, UnaryOp, Value, constant, target_type,
 };
 
 impl FunctionLowerer<'_> {
@@ -30,8 +30,8 @@ impl FunctionLowerer<'_> {
                 );
                 return None;
             },
-            ExpressionKind::Literal(text) => {
-                if let Some(value) = literal(text, &expr.ty) {
+            ExpressionKind::Literal(literal) => {
+                if let Some(value) = constant(literal, &expr.ty) {
                     value
                 } else {
                     self.issue(
@@ -146,10 +146,8 @@ impl FunctionLowerer<'_> {
             }
             let signed_literal = if operator == UnaryOperator::Negative && expr.ty == Type::Int {
                 match &self.body[operand].kind {
-                    ExpressionKind::Literal(text) => {
-                        let Some(value) =
-                            folio_hir::decode_integer_literal(&format!("-{}", text.trim()))
-                        else {
+                    ExpressionKind::Literal(literal) => {
+                        let Some(value) = literal.negated_integer() else {
                             // An invalid signed literal must not fall back to runtime
                             // negation of a separately accepted unsigned hex pattern.
                             self.issue(
@@ -296,7 +294,7 @@ impl FunctionLowerer<'_> {
                 return None;
             }
             let Some(Value::Int(size)) = (match &length.kind {
-                ExpressionKind::Literal(text) => literal(text, &Type::Int),
+                ExpressionKind::Literal(literal) => constant(literal, &Type::Int),
                 _ => None,
             }) else {
                 self.issue(
