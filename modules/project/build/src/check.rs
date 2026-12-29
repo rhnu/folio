@@ -5,7 +5,6 @@ use std::{
 };
 
 use folio_diagnostics::{Diagnostic, Severity};
-use folio_profiles::SourceLanguage;
 use folio_skyrim_ir::ValidatedScript;
 use folio_source::{FileId, SourceSpan};
 
@@ -80,12 +79,20 @@ impl InvalidInputs {
         {
             // A project-wide error compromises every root's bindings.
             let location = issue.primary?;
-            if view.analysis.language(location.file) == Some(SourceLanguage::Folio)
-                && let Some(owner) = view.analysis.script_at(location.file, location.range.start)
+            let Some(syntax) = view.analysis.folio_parse(location.file) else {
+                invalid.files.insert(location.file);
+                continue;
+            };
+            if let Some(owner) = view.analysis.script_at(location.file, location.range.start)
                 && let Some(name) = &owner.name
             {
                 invalid.owners.insert(name.span);
-            } else {
+            } else if !syntax.fragments.iter().any(|part| {
+                part.range.start <= location.range.start && location.range.end <= part.range.end
+            }) {
+                // Outside a recognizable fragment the damaged syntax can
+                // affect the whole file. Rejected fragments have no members
+                // in any script. Their errors still prevent publication.
                 invalid.files.insert(location.file);
             }
         }

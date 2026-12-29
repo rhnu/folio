@@ -34,7 +34,11 @@ impl Fragment {
         None
     }
 
-    pub(super) fn remap(&self, mut issues: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    pub(super) fn remap(
+        &self,
+        mut issues: Vec<Diagnostic>,
+        project: &crate::ProjectAnalysisView,
+    ) -> Vec<Diagnostic> {
         for issue in &mut issues {
             issue.primary = issue.primary.and_then(|span| self.original(span));
             issue.related.retain_mut(|related| {
@@ -42,6 +46,24 @@ impl Fragment {
                     related.span = span;
                     true
                 } else {
+                    // The returned ranges are all relative to the patch. Resolve
+                    // other project locations while this view is still available.
+                    let at = related.span;
+                    if let Some(source) = project.sources.get(&at.file) {
+                        let position = project
+                            .analysis
+                            .line_index(at.file)
+                            .and_then(|lines| lines.line_col(at.range.start))
+                            .map_or_else(String::new, |(line, col)| {
+                                format!(":{}:{}", line + 1, col + 1)
+                            });
+                        write!(
+                            issue.message,
+                            "\n    {}{position}: {}",
+                            source.display_path, related.message,
+                        )
+                        .expect("String writes are infallible");
+                    }
                     false
                 }
             });

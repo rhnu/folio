@@ -295,6 +295,47 @@ fn papyrus_patch_uses_only_the_exported_interface_of_a_folio_parent() {
 }
 
 #[test]
+fn patch_rejects_only_the_conflicting_folio_signature_and_reports_both_sites() {
+    let mut file = host();
+    file.objects[0].parent_class_name = file.intern("Base").unwrap();
+    let source = "Event OnUpdate()\nParent.Notify(Count)\nEndEvent";
+    for (parent, extra, code) in [
+        (
+            "",
+            "impl Base;\nexport fn Notify(value: String) {}",
+            "folio.duplicate-member",
+        ),
+        (
+            "",
+            "impl Base;\nexport fn notify(value: String) {}",
+            "folio.abi-collision",
+        ),
+        (
+            ": SuperBase",
+            "script SuperBase;\nexport fn notify(value: Int) {}",
+            "folio.abi-collision",
+        ),
+    ] {
+        let base = format!(
+            "script Base {parent} {{ export fn Notify(value: Int) {{}} export fn Safe(value: Int) {{}} }}"
+        );
+        let project = crate::tests::with_folio_sources(&[
+            ("Parent", &base),
+            ("Extra", extra),
+            ("Other", "script Other { fn Broken() { Missing(); } }"),
+        ]);
+        let issues = replace_member(&project, &file, method(1, 0), source).unwrap_err();
+        let issue = issues.iter().find(|issue| issue.code == code).unwrap();
+        let at = issue.primary.unwrap().range;
+        assert_eq!(&source[at.start..at.end], "Notify");
+        assert!(issue.message.contains("src/Parent.folio:1:"));
+        assert!(issue.message.contains("src/Extra.folio:2:"));
+        let independent = source.replace("Notify", "Safe");
+        replace_member(&project, &file, method(1, 0), &independent).unwrap();
+    }
+}
+
+#[test]
 fn matched_project_declarations_supply_defaults_but_do_not_override_the_host() {
     let file = host();
     let source = "Event OnUpdate()\nAdd()\nEndEvent";
@@ -357,4 +398,23 @@ fn diagnostic_locations_point_into_the_original_fragment() {
             .filter_map(|issue| issue.primary)
             .any(|span| &src[span.range.start..span.range.end] == "Nonexistent")
     );
+}
+
+#[test]
+fn patch_checks_invalid_parameters_on_the_selected_contract() {
+    let mut file = host();
+    file.objects[0].parent_class_name = file.intern("Base").unwrap();
+    let project = crate::tests::with_folio_sources(&[(
+        "Parent",
+        "script Base; export fn Notify(n:Int, N:Int) {} export fn Independent(n:Int, m:Int) {}",
+    )]);
+    let source = "Event OnUpdate()\nParent.Notify(Count, 1)\nEndEvent";
+    let issues = replace_member(&project, &file, method(1, 0), source).unwrap_err();
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.code == "folio.abi-collision")
+    );
+    let independent = source.replace("Notify", "Independent");
+    replace_member(&project, &file, method(1, 0), &independent).unwrap();
 }

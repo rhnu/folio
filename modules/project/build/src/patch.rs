@@ -58,6 +58,7 @@ pub fn replace_member(
     let snapshot = ProjectAnalysis::new()
         .sync_project(project)
         .map_err(|cause| error("pex.patch-project", cause.to_string()))?;
+    let remap = |issues| fragment.remap(issues, snapshot.view());
     let (script, mut diagnostics) = snapshot
         .view()
         .analysis
@@ -67,8 +68,8 @@ pub fn replace_member(
             PATCH_FILE,
             std::sync::Arc::clone(&fragment.text),
         )
-        .map_err(|issues| fragment.remap(issues))?;
-    diagnostics = fragment.remap(diagnostics);
+        .map_err(remap)?;
+    diagnostics = remap(diagnostics);
     target.check_signature(&script)?;
     let lowered = folio_lowering::lower_member(
         &script,
@@ -76,9 +77,9 @@ pub fn replace_member(
         context.target,
         &context.user_flags,
     )
-    .map_err(|issues| fragment.remap(issues))?;
+    .map_err(remap)?;
     let mut file = folio_backend_pex::emit_member(original, id, &lowered)
-        .map_err(|issue| fragment.remap(vec![issue]))?;
+        .map_err(|issue| remap(vec![issue]))?;
     target.update_debug(&mut file, &mut diagnostics)?;
     tracing::info!(
         script = target.script,

@@ -113,6 +113,29 @@ fn error_in_impl_does_not_suppress_an_independent_owner_in_the_same_file() {
 }
 
 #[test]
+fn an_orphan_impl_does_not_hide_target_errors_in_an_adjacent_script() {
+    let project = crate::tests::with_folio_sources(&[(
+        "Bundle",
+        "impl Missing {} script Good { fn Run() { let values = new Int[129]; } }",
+    )]);
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let issues = check_target(&snapshot, &|| false).unwrap();
+    for (code, expected) in [
+        ("folio.orphan-impl", "Missing"),
+        ("target.array-size", "129"),
+    ] {
+        assert!(
+            issues.iter().any(|issue| issue.code == code
+                && issue.primary.is_some_and(|span| {
+                    let source = &snapshot.view().sources[&span.file];
+                    &source.text[span.range.start..span.range.end] == expected
+                })),
+            "{issues:?}"
+        );
+    }
+}
+
+#[test]
 fn an_invalid_inline_body_blocks_only_scripts_using_its_module() {
     let project = crate::tests::with_folio_sources(&[
         (

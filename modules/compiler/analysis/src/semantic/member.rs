@@ -1,7 +1,7 @@
 //! Bind one source member against the actual interface of an existing script.
 use folio_hir::MemberNamespace;
 use folio_papyrus::PapyrusDialect;
-use folio_source::Revision;
+use folio_source::{Revision, SourceSpan};
 
 use super::{
     AnalysisView, Arc, Diagnostic, ExpressionKind, ExternalScript, FileId, HashSet, HirMemberKind,
@@ -91,6 +91,7 @@ impl AnalysisView {
             &|| false,
         )
         .expect("unconditional member binding cannot be cancelled");
+        validate_used_signatures(&world, &world.scripts[&script_key], &mut result);
         if !has_errors(&result) {
             validate_referenced_types(&world, &mut result);
         }
@@ -130,6 +131,7 @@ fn restore_signatures(host: &mut ScriptInfo, declared: &ScriptInfo, dialect: Pap
                 .all(|(left, right)| left.1.same_type(&right.1))
         {
             member.kind = original.kind;
+            member.definition = original.definition;
             // Equal types alone cannot disambiguate a reordered pair of named
             // parameters. Compiler-private slots, on the other hand, have only
             // an ordinal by which to recover a source name.
@@ -208,21 +210,7 @@ fn inspect_host(world: &World, host: &ScriptInfo, result: &mut UnitAnalysis) {
         let HirMemberKind::Function { event, .. } = member.kind else {
             continue;
         };
-        let contract = match &member.symbol {
-            Symbol::Member {
-                namespace: MemberNamespace::Callable,
-                name,
-                ..
-            } => host.members.callables.get(&key(name)),
-            Symbol::StateMember { state, name, .. } => host
-                .states
-                .get(&key(state))
-                .and_then(|members| members.get(&key(name)))
-                .filter(|entry| entry.kind != MemberKind::UnknownCallable)
-                .or_else(|| host.members.callables.get(&key(name))),
-            _ => None,
-        };
-        if let Some(contract) = contract
+        if let Some(contract) = callable_contract(host, &member.symbol)
             && contract.kind != MemberKind::UnknownCallable
             && event != (contract.kind == MemberKind::Event)
         {
@@ -234,6 +222,62 @@ fn inspect_host(world: &World, host: &ScriptInfo, result: &mut UnitAnalysis) {
                 ),
                 member.span,
             ));
+        }
+    }
+}
+
+fn callable_contract<'a>(host: &'a ScriptInfo, symbol: &Symbol) -> Option<&'a MemberInfo> {
+    match symbol {
+        Symbol::Member {
+            namespace: MemberNamespace::Callable,
+            name,
+            ..
+        } => host.members.callables.get(&key(name)),
+        Symbol::StateMember { state, name, .. } => host
+            .states
+            .get(&key(state))
+            .and_then(|members| members.get(&key(name)))
+            .filter(|entry| entry.kind != MemberKind::UnknownCallable)
+            .or_else(|| host.members.callables.get(&key(name))),
+        _ => None,
+    }
+}
+
+/// Recovery keeps one of two conflicting signatures for editor queries.
+/// Reject its use in a patch without requiring unrelated bodies to compile.
+fn validate_used_signatures(world: &World, host: &ScriptInfo, result: &mut UnitAnalysis) {
+    let mut errors = world.folio.signature_errors();
+    if errors.is_empty() {
+        return;
+    }
+    let mut check = |definition: Option<SourceSpan>, at| {
+        let Some(issues) = definition.and_then(|span| errors.remove(&span)) else {
+            return;
+        };
+        for error in issues {
+            let mut issue = error.clone();
+            if let Some(span) = issue.primary.replace(at) {
+                issue.related.push(super::RelatedLocation {
+                    span,
+                    message: "invalid project declaration".into(),
+                });
+            }
+            result.diagnostics.push(issue);
+        }
+    };
+    for member in result.script.members.iter() {
+        if let Some(contract) = callable_contract(host, &member.symbol) {
+            check(contract.definition, member.span);
+        }
+    }
+    for (_, expression) in result.script.expressions() {
+        if let Some(binding) = &expression.binding
+            && matches!(
+                binding.symbol,
+                Symbol::Member { .. } | Symbol::StateMember { .. }
+            )
+        {
+            check(binding.definition, binding.name.span);
         }
     }
 }
