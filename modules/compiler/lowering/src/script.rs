@@ -320,7 +320,7 @@ fn lower_auto_property(
             });
         } else {
             script.variables.push(Variable {
-                name: format!("::{member_name}_var"),
+                name: script.target.abi.auto_property_slot(member_name),
                 ty: ty.to_owned(),
                 initial,
                 flags: flag_bits(

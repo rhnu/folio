@@ -424,15 +424,9 @@ impl<'a> Frame<'a> {
                 continue;
             };
             let slot = self.context.text(id)?;
-            let Some(rest) = slot.strip_prefix("::") else {
+            let Some(name) = TargetAbi::SkyrimSe.auto_property_name(slot) else {
                 continue;
             };
-            let Some((name, suffix)) = rest.rsplit_once('_') else {
-                continue;
-            };
-            if !suffix.eq_ignore_ascii_case("var") || !SKYRIM.is_identifier(name) {
-                continue;
-            }
             let key = slot.to_ascii_lowercase();
             if self.context.fields.contains_key(&key)
                 || self.inherited.contains_key(&key)

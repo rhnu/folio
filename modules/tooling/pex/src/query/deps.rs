@@ -1,7 +1,7 @@
 //! Dependency sites and declaration resolution without a guessed load order.
 use std::collections::{HashMap, HashSet};
 
-use folio_format_declarations::{Member, MemberKind, Script};
+use folio_format_declarations::{Member, MemberData, MemberKind, PropertyAccess, Script};
 use folio_profiles::{PapyrusDialect, TargetAbi};
 
 use super::{Call, Frame, Hit, Op, PexInstruction, Query, Value, destination, text};
@@ -97,6 +97,15 @@ impl Frame<'_> {
             let Some(mut call) = self.call(inst) else {
                 continue;
             };
+            let mut inferred = None;
+            if inst.opcode == Op::CallMethod
+                && call.owner.is_none()
+                && let Some(&receiver) = inst.arguments.get(1)
+                && let Some((owner, property)) = index.inherited_property(self, receiver)
+            {
+                call.owner = property.ty();
+                inferred = Some((owner, &property.name));
+            }
             // GotoState dispatches optional callbacks on Self even if the
             // empty state, all named states and the SDK omit the declaration.
             if inst.opcode == Op::CallMethod
@@ -142,6 +151,14 @@ impl Frame<'_> {
             }
             let mut hit = self.hit("call", call.qualified(), Some(pc));
             index.resolve_call(self, inst, &call, &mut hit);
+            if let Some((owner, name)) = inferred {
+                hit.evidence = Some("inferred");
+                let origin = format!("receiver from inherited Auto property {owner}.{name}");
+                hit.detail = Some(match hit.detail {
+                    Some(reason) => format!("{origin}, {reason}"),
+                    None => origin,
+                });
+            }
             hits.push(hit);
         }
     }
@@ -175,6 +192,58 @@ impl<'a> DependencyIndex<'a> {
             matches.sort_by_key(|candidate| candidate.source);
         }
         index
+    }
+
+    /// The child PEX can reference a parent's Auto storage without declaring
+    /// a field of its own. Only a unique ancestor and matching storage kind
+    /// can supply a type for such an otherwise unbound slot.
+    fn inherited_property(&self, frame: &Frame<'_>, value: Value) -> Option<(&'a str, &'a Member)> {
+        let name = TargetAbi::SkyrimSe.auto_property_name(frame.ident(value)?)?;
+        if frame.function.is_global
+            || frame.object.parent.is_empty()
+            || frame
+                .object
+                .body
+                .properties
+                .iter()
+                .any(|p| text(frame.file, p.name).eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        let mut parent = frame.object.parent;
+        let mut seen = HashSet::from([frame.object.name.to_ascii_lowercase()]);
+        while seen.insert(parent.to_ascii_lowercase()) {
+            let [candidate] = self.scripts.get(&parent.to_ascii_lowercase())?.as_slice() else {
+                return None;
+            };
+            let script = candidate.script;
+            let mut properties = script
+                .members
+                .iter()
+                .filter(|m| m.kind() == MemberKind::Property && m.name.eq_ignore_ascii_case(name));
+            if let Some(property) = properties.next() {
+                return (properties.next().is_none()
+                    && matches!(
+                        &property.data,
+                        MemberData::Property {
+                            access: PropertyAccess::Auto,
+                            ..
+                        }
+                    ))
+                .then_some((&script.name, property));
+            }
+            parent = script.parent.as_deref()?;
+        }
+        None
+    }
+
+    fn operand_type<'f>(&self, frame: &Frame<'f>, value: Value) -> Option<&'f str>
+    where
+        'a: 'f,
+    {
+        frame
+            .ty(value)
+            .or_else(|| self.inherited_property(frame, value)?.1.ty())
     }
 
     fn resolve(&self, name: &str, hit: &mut Hit) -> Option<&'a Script> {
@@ -283,7 +352,7 @@ impl<'a> DependencyIndex<'a> {
             ));
         }
         for (index, (parameter, value)) in member.parameters().iter().zip(args).enumerate() {
-            if let Some(ty) = frame.ty(*value)
+            if let Some(ty) = self.operand_type(frame, *value)
                 && !self.compatible(ty, &parameter.ty, matches!(value, Value::None))
             {
                 return Some(format!(
@@ -294,7 +363,7 @@ impl<'a> DependencyIndex<'a> {
             }
         }
         if let Some(dest) = destination(inst.opcode).and_then(|i| inst.arguments.get(i))
-            && let Some(expected) = frame.ty(*dest)
+            && let Some(expected) = self.operand_type(frame, *dest)
             && !expected.eq_ignore_ascii_case("None")
         {
             let actual = member.ty().unwrap_or("None");

@@ -327,6 +327,71 @@ fn state_dispatch_does_not_require_a_parent_callback() {
 }
 
 #[test]
+fn inherited_auto_receiver_needs_an_unambiguous_property_and_no_local_slot() {
+    let mut fixture = fixture();
+    let name = fixture.file.intern("::Alarm_Sound_VAR").unwrap();
+    let play = fixture.file.intern("Play").unwrap();
+    let body = fixture.file.function_mut(selected()).unwrap();
+    let sink = body.instructions[4].arguments[2];
+    body.instructions[4] = PexInstruction::new_variadic(
+        Op::CallMethod,
+        vec![Value::Identifier(play), Value::Identifier(name), sink],
+        vec![],
+    )
+    .unwrap();
+    let base: Script =
+        serde_json::from_str(r#"{"name":"Base","parent":"Trap","members":[]}"#).unwrap();
+    let trap: Script = serde_json::from_str(
+        r#"{"name":"Trap","members":[
+        {"kind":"property","name":"Alarm_Sound","ty":"Sound","access":{"kind":"auto"}}
+    ]}"#,
+    )
+    .unwrap();
+    let sound: Script = serde_json::from_str(
+        r#"{"name":"Sound","members":[
+        {"kind":"function","name":"Play","global":false,"native":true,"parameters":[]}
+    ]}"#,
+    )
+    .unwrap();
+    let resolve = |file: &PexInspection, scripts: &[&Script]| {
+        let candidates = scripts
+            .iter()
+            .map(|script| Candidate {
+                source: "SDK",
+                script,
+            })
+            .collect::<Vec<_>>();
+        Query::new(file, Some(&[selected()]))
+            .deps(&DependencyIndex::new(Some(&candidates)))
+            .into_iter()
+            .find(|hit| hit.instruction == Some(4))
+            .unwrap()
+    };
+    let hit = resolve(&fixture, &[&base, &trap, &sound]);
+    assert_eq!(hit.value, "Sound.Play");
+    assert_eq!(hit.status, Some("resolved"));
+    assert_eq!(hit.evidence, Some("inferred"));
+    assert!(hit.detail.unwrap().contains("Trap.Alarm_Sound"));
+    assert_eq!(
+        resolve(&fixture, &[&base, &trap, &trap, &sound]).status,
+        Some("unknown")
+    );
+    let ty = fixture.file.intern("OtherReceiver").unwrap();
+    fixture
+        .file
+        .function_mut(selected())
+        .unwrap()
+        .locals
+        .push(PexLocal {
+            name,
+            type_name: ty,
+        });
+    let shadow = resolve(&fixture, &[&base, &trap, &sound]);
+    assert_eq!(shadow.value, "OtherReceiver.Play");
+    assert_eq!(shadow.status, Some("missing"));
+}
+
+#[test]
 fn dependency_status_uses_supplied_declarations_and_never_picks_a_duplicate() {
     let fixture = fixture();
     let query = Query::new(&fixture, None);
