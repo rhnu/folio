@@ -22,7 +22,7 @@ Salsa manages analysis inputs and queries. The host validates and applies file a
 
 External declarations, user flags, and argument filling policy invalidate the view only when their contents change. Existing views retain their original results. Inputs that affect semantics, including targets, visible APIs, and language policy, contribute to query identity. Salsa's internal keys do not cross CLI, LSP, or disk cache boundaries.
 
-Completed HIR scripts are shared through immutable `Arc` values. Semantic initialization allows one computation per view; cancelled owners release it for retry, and waiting readers can cancel independently. External declarations own a case-normalized script index, shared signatures, and cached literal/default checks. External type and inheritance validation is reusable while selected source names and parents remain unchanged. Root conflicts and source-dependent checks remain part of each semantic view. [Cross-revision reuse](../../modules/compiler/analysis/src/semantic/reuse.rs) retains one preceding completed analysis. Unedited, valid files reuse their declarations. A body-only edit with unchanged public facts and locations preserves other scripts' HIR. Changed signatures, flags or definition spans invalidate affected users, including inherited and imported names. Changes to selected root identities, inheritance or analysis policy invalidate body reuse across the view. Failed files are checked again. Cancelled computations cannot seed a later view.
+Completed HIR scripts are shared through immutable `Arc` values. Semantic initialization allows one computation per view; cancelled owners release it for retry, and waiting readers can cancel independently. External declarations own a case-normalized script index, shared signatures, and cached literal/default checks. External validation is reused while selected root names, parents, and the signatures of source ancestors inherited by external scripts remain unchanged. Root conflicts and source-dependent checks remain part of each semantic view. [Cross-revision reuse](../../modules/compiler/analysis/src/semantic/reuse.rs) retains one preceding completed analysis. Unedited, valid files reuse their declarations. A body-only edit with unchanged public facts and locations preserves other scripts' HIR. Changed signatures, flags or definition spans invalidate affected users, including inherited and imported names. Changes to selected root identities, inheritance or analysis policy invalidate body reuse across the view. Failed files are checked again. Cancelled computations cannot seed a later view.
 
 External APIs use the shared declaration model; root sources retain their function bodies separately. Required parameters, known literals and unavailable defaults remain distinct through HIR and signature help. A PEX-derived callable of unknown kind remains unclassified. Overriding it requires a declaration that identifies the kind.
 
@@ -33,7 +33,7 @@ their own signatures and native flags. A compound update requires both read
 and write access. Calls select a callable independently of a same-named
 external property. A call result cannot be invoked as another function.
 Skyrim state entry and exit handlers are parameterless instance events in
-both the empty state and named states.
+both the empty state and named states. Selected dependencies obey the same lifecycle and named-state contracts. For PEX declarations the checker compares known types and arity without inferring a missing event/function distinction.
 
 ## Diagnostics and generation gates
 

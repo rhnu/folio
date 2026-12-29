@@ -2,10 +2,10 @@
 use folio_hir::ReceiverKind;
 
 use super::{
-    AnalysisCancelled, BTreeMap, BTreeSet, Declaration, Diagnostic, ExternalScript, FileAnalysis,
-    FileId, HashSet, MemberInfo, MemberKind, PapyrusDialect, ParameterDefault, PropertyForm,
-    ScriptInfo, Severity, SyntaxKind, SyntaxNode, Type, WorkingAnalysis, World, diagnostic, key,
-    span, token_span,
+    AnalysisCancelled, Arc, BTreeMap, BTreeSet, Declaration, Diagnostic, ExternalScript, FileId,
+    HashSet, MemberInfo, MemberKind, PapyrusDialect, ParameterDefault, PropertyForm, ScriptInfo,
+    Severity, SyntaxKind, SyntaxNode, Type, WorkingAnalysis, World, diagnostic, key, span,
+    token_span,
 };
 
 pub(super) fn script_from_external(
@@ -232,7 +232,7 @@ pub(super) fn validate_world(
             .files
             .get_mut(&file)
             .expect("source file script identities refer to initialized analysis files");
-        validate_source_contracts(world, script, file_analysis);
+        validate_contracts(world, script, &mut file_analysis.diagnostics);
         if let Some(parent) = &script.parent {
             if world.scripts.contains_key(&key(parent)) {
                 let mut visited = HashSet::new();
@@ -284,9 +284,10 @@ pub(super) fn validate_world(
     }
 }
 
-/// Checks external facts against only source script names and ancestry.
+/// External signatures can depend on declarations inherited from source ancestors.
 pub(super) fn validate_external_world(
     world: &World,
+    ancestors: &mut BTreeMap<String, Arc<ScriptInfo>>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<Diagnostic>, AnalysisCancelled> {
     let mut diagnostics = Vec::new();
@@ -298,7 +299,7 @@ pub(super) fn validate_external_world(
         if cancelled() {
             return Err(AnalysisCancelled);
         }
-        validate_external_api(world, script, &mut diagnostics);
+        validate_external_api(world, script, &mut diagnostics, ancestors);
     }
     if cancelled() {
         return Err(AnalysisCancelled);
@@ -307,7 +308,13 @@ pub(super) fn validate_external_world(
 }
 
 /// Validate external callable/state types and ancestry in the selected world.
-fn validate_external_api(world: &World, script: &ScriptInfo, diagnostics: &mut Vec<Diagnostic>) {
+fn validate_external_api(
+    world: &World,
+    script: &ScriptInfo,
+    diagnostics: &mut Vec<Diagnostic>,
+    ancestors: &mut BTreeMap<String, Arc<ScriptInfo>>,
+) {
+    validate_contracts(world, script, diagnostics);
     if let Some(parent) = &script.parent
         && !world.scripts.contains_key(&key(parent))
     {
@@ -334,11 +341,13 @@ fn validate_external_api(world: &World, script: &ScriptInfo, diagnostics: &mut V
             ));
             break;
         }
-        current = world
-            .scripts
-            .get(&name)
-            .and_then(|item| item.parent.as_ref())
-            .map(|parent| key(parent));
+        let Some(owner) = world.scripts.get(&name) else {
+            break;
+        };
+        if owner.definition.is_some() {
+            ancestors.entry(name).or_insert_with(|| Arc::clone(owner));
+        }
+        current = owner.parent.as_deref().map(key);
     }
     for member in script
         .members
@@ -382,74 +391,96 @@ pub(super) fn validate_external_defaults(script: &ScriptInfo, diagnostics: &mut 
 }
 
 /// Inherited contracts are checked even when no body or caller exists.
-fn validate_source_contracts(world: &World, script: &ScriptInfo, result: &mut FileAnalysis) {
-    for member in script
-        .members
-        .values()
-        .filter(|member| member.kind == MemberKind::Property)
-    {
-        if script.parent.as_ref().is_some_and(|parent| {
-            lineage(world, parent)
-                .any(|owner| owner.members.properties.contains_key(&key(&member.name)))
-        }) {
-            result.diagnostics.push(diagnostic(
-                "semantic.property-override",
-                "inherited properties cannot be redefined",
-                member
-                    .definition
-                    .expect("source property contracts retain declaration spans"),
-            ));
+fn validate_contracts(world: &World, script: &ScriptInfo, diagnostics: &mut Vec<Diagnostic>) {
+    let mut report = |code: &'static str, member: &MemberInfo, message: String| {
+        diagnostics.push(match member.definition {
+            Some(at) => diagnostic(code, message, at),
+            None => Diagnostic::new(
+                code,
+                Severity::Error,
+                format!("external script {}: {message}", script.name),
+            ),
+        });
+    };
+    if let Some(parent) = &script.parent {
+        for (name, member) in &script.members.properties {
+            if lineage(world, parent).any(|owner| owner.members.properties.contains_key(name)) {
+                report(
+                    "semantic.property-override",
+                    member,
+                    format!("inherited property {} cannot be redefined", member.name),
+                );
+            }
         }
     }
-    for member in script.members.values().filter(|item| lifecycle(&item.name)) {
-        if !valid_lifecycle(member)
-            && let Some(at) = member.definition
-        {
-            result.diagnostics.push(diagnostic(
+    for member in script.members.callables.values() {
+        if lifecycle(&member.name) {
+            if valid_lifecycle(member) {
+                continue;
+            }
+            report(
                 "semantic.state-contract",
+                member,
                 format!(
                     "{} must be an instance event without parameters",
                     member.name
                 ),
-                at,
-            ));
+            );
+        } else if member.definition.is_none()
+            && !member.global
+            && let Some(parent) = &script.parent
+            && callable_members(world, parent, &member.name)
+                .any(|(_, base)| !base.global && !matches_contract(member, base))
+        {
+            // Source overrides also pass through target lowering. Dependencies never do.
+            report(
+                "semantic.state-contract",
+                member,
+                format!(
+                    "{} does not match its inherited instance signature",
+                    member.name
+                ),
+            );
         }
     }
     for (state, members) in &script.states {
         for member in members.values() {
-            let Some(at) = member.definition else {
-                continue;
-            };
-            let contract = callable_members(world, &script.name, &member.name)
-                .find(|(_, candidate)| !candidate.global)
-                .map(|(_, member)| member);
-            // Skyrim lifecycle handlers have an implicit parameterless event contract.
             let valid = if lifecycle(&member.name) {
                 valid_lifecycle(member)
-            } else if let Some(contract) = contract {
-                member.kind == contract.kind
-                    && member.ty.same_type(&contract.ty)
-                    && member.parameters.len() == contract.parameters.len()
-                    && member
-                        .parameters
-                        .iter()
-                        .zip(&contract.parameters)
-                        .all(|(actual, expected)| actual.1.same_type(&expected.1))
             } else {
-                false
+                callable_members(world, &script.name, &member.name)
+                    .find(|(_, candidate)| !candidate.global)
+                    .is_some_and(|(_, contract)| matches_contract(member, contract))
             };
             if member.global || !valid {
-                result.diagnostics.push(diagnostic(
+                report(
                     "semantic.state-contract",
+                    member,
                     format!(
                         "state {state} callable {} requires a matching instance declaration in the empty state",
                         member.name
                     ),
-                    at,
-                ));
+                );
             }
         }
     }
+}
+
+/// PEX retains the signature but cannot distinguish a function from an event.
+/// A source override still needs a positively identified declaration.
+fn matches_contract(member: &MemberInfo, contract: &MemberInfo) -> bool {
+    let compatible_kind = member.kind == contract.kind
+        || (member.definition.is_none()
+            && (member.kind == MemberKind::UnknownCallable
+                || contract.kind == MemberKind::UnknownCallable));
+    compatible_kind
+        && member.ty.same_type(&contract.ty)
+        && member.parameters.len() == contract.parameters.len()
+        && member
+            .parameters
+            .iter()
+            .zip(&contract.parameters)
+            .all(|(actual, expected)| actual.1.same_type(&expected.1))
 }
 
 fn lifecycle(name: &str) -> bool {
@@ -457,7 +488,7 @@ fn lifecycle(name: &str) -> bool {
 }
 
 fn valid_lifecycle(member: &MemberInfo) -> bool {
-    member.kind == MemberKind::Event
+    matches!(member.kind, MemberKind::Event | MemberKind::UnknownCallable)
         && !member.global
         && member.ty == Type::Void
         && member.parameters.is_empty()

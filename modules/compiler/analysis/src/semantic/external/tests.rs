@@ -4,6 +4,111 @@ use folio_source::{FileId, Revision};
 use super::*;
 use crate::AnalysisHost;
 
+fn with_external(scripts: &str) -> AnalysisHost {
+    let json = format!(
+        r#"{{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim",
+        "origin":{{"source":"test"}},"scripts":[{scripts}]}}"#
+    );
+    let mut host = AnalysisHost::new();
+    host.set_external_declarations(vec![
+        folio_format_declarations::decode(json.as_bytes()).unwrap(),
+    ]);
+    host
+}
+
+#[test]
+fn selected_external_states_and_callbacks_must_accept_the_dispatched_arguments() {
+    let host = with_external(
+        r#"{"name":"Api","members":[
+        {"name":"Read","kind":"function","return_type":"Int","parameters":[{"name":"n","ty":"Int"}]},
+        {"name":"OnBeginState","kind":"event","parameters":[{"name":"previous","ty":"String"}]}
+    ],"states":[{"name":"Busy","auto":true,"members":[
+        {"name":"Read","kind":"function","return_type":"String","parameters":[{"name":"s","ty":"String"},{"name":"extra","ty":"Int"}]},
+        {"name":"OnEndState","kind":"function"}
+    ]}]}"#,
+    );
+    let issues = host.view().project_diagnostics();
+    assert_eq!(issues.len(), 3, "{issues:?}");
+    assert!(
+        issues
+            .iter()
+            .all(|d| d.code == "semantic.state-contract" && d.primary.is_none())
+    );
+}
+
+#[test]
+fn unknown_pex_kinds_preserve_known_callable_and_lifecycle_signature_checks() {
+    let host = with_external(
+        r#"{"name":"Api","members":[
+        {"name":"Read","kind":"unknown-callable","return_type":"Api"},
+        {"name":"OnBeginState","kind":"unknown-callable"}
+    ],"states":[{"name":"Busy","members":[
+        {"name":"Read","kind":"unknown-callable","return_type":"API"},
+        {"name":"OnEndState","kind":"unknown-callable"}
+    ]}]}"#,
+    );
+    assert_eq!(host.view().project_diagnostics(), [] as [Diagnostic; 0]);
+    let invalid = with_external(
+        r#"{"name":"Api","members":[
+        {"name":"Read","kind":"unknown-callable","return_type":"Int"}
+    ],"states":[{"name":"Busy","members":[
+        {"name":"Read","kind":"unknown-callable","return_type":"String"},
+        {"name":"OnBeginState","kind":"unknown-callable","parameters":[{"name":"arg","ty":"Int"}]}
+    ]}]}"#,
+    );
+    assert_eq!(invalid.view().project_diagnostics().len(), 2);
+}
+
+#[test]
+fn matching_local_states_cannot_hide_an_incompatible_inherited_signature() {
+    let host = with_external(
+        r#"{"name":"Base","members":[
+            {"name":"Read","kind":"function","parameters":[{"name":"n","ty":"Int"}]}
+        ]},{"name":"Child","parent":"Base","members":[
+            {"name":"Read","kind":"function","parameters":[{"name":"s","ty":"String"}]}
+        ],"states":[{"name":"Busy","members":[
+            {"name":"Read","kind":"function","parameters":[{"name":"s","ty":"String"}]}
+        ]}]}"#,
+    );
+    let issues = host.view().project_diagnostics();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].code, "semantic.state-contract");
+}
+
+#[test]
+fn external_contracts_follow_changes_to_inherited_source_signatures() {
+    let mut host = with_external(
+        r#"{"name":"Mid","parent":"Base"},
+        {"name":"Child","parent":"Mid","states":[{"name":"Busy","members":[
+            {"name":"Work","kind":"function","parameters":[{"name":"other","ty":"Int"}]}
+        ]}]}"#,
+    );
+    let mut update = |revision, ty| {
+        host.upsert(
+            FileId(0),
+            Revision(revision),
+            format!("ScriptName Base\nFunction Work({ty} amount) Native\n").into(),
+            PapyrusDialect::Skyrim,
+        )
+        .unwrap();
+        host.view()
+    };
+    let first = update(1, "Int");
+    assert_eq!(first.project_diagnostics(), [] as [Diagnostic; 0]);
+    let second = update(2, "Float");
+    assert!(
+        second
+            .project_diagnostics()
+            .iter()
+            .any(|d| d.code == "semantic.state-contract")
+    );
+    assert_eq!(
+        update(3, "Int").project_diagnostics(),
+        [] as [Diagnostic; 0]
+    );
+    assert_eq!(first.project_diagnostics(), [] as [Diagnostic; 0]);
+}
+
 #[test]
 fn body_and_member_changes_reuse_external_validation_but_source_headers_invalidate_it() {
     let mut host = AnalysisHost::new();

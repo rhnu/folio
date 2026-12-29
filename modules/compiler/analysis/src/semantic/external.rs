@@ -22,9 +22,10 @@ pub(crate) struct ExternalDeclarations {
 #[cfg(test)]
 mod tests;
 
-/// Body and source-member edits cannot affect external type visibility or ancestry.
+/// Only roots inherited by selected dependencies can change their state contracts.
 struct ExternalValidation {
     source_headers: Vec<(String, Option<String>)>,
+    ancestors: BTreeMap<String, Arc<ScriptInfo>>,
     diagnostics: Arc<Vec<Diagnostic>>,
 }
 
@@ -102,18 +103,24 @@ impl ExternalDeclarations {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(cached) = validation.as_ref()
                 && cached.source_headers == source_headers
+                && cached
+                    .ancestors
+                    .iter()
+                    .all(|(name, old)| world.scripts.get(name) == Some(old))
             {
                 tracing::trace!("reused external world validation");
                 return Ok(Arc::clone(&cached.diagnostics));
             }
         }
         // No mutex spans semantic work: independent generations may be cancelled separately.
-        let diagnostics = Arc::new(validate_external_world(world, cancelled)?);
+        let mut ancestors = BTreeMap::new();
+        let diagnostics = Arc::new(validate_external_world(world, &mut ancestors, cancelled)?);
         *self
             .validation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ExternalValidation {
             source_headers,
+            ancestors,
             diagnostics: Arc::clone(&diagnostics),
         });
         tracing::debug!(diagnostics = diagnostics.len(), "validated external world");
