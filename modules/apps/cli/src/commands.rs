@@ -16,7 +16,6 @@ use folio_build::{
 };
 use folio_diagnostics::Severity;
 use folio_format::format_source;
-use folio_format_pex::PexDebugIssue;
 use folio_lint::{LintConfig, lint_script};
 use folio_papyrus::PapyrusDialect;
 use folio_project_resolve::{
@@ -186,68 +185,6 @@ pub(super) fn run(cli: Cli) -> Result<ExitCode, CliError> {
     Ok(result)
 }
 
-fn inspect_pex(output: &mut impl Write, path: &Path, format: OutputFormat) -> Result<(), CliError> {
-    let bytes = fs::read(path)
-        .map_err(|cause| CliError::Pex(format!("read {}: {cause}", path.display())))?;
-    let file = folio_format_pex::PexFile::read_from_slice(&bytes)
-        .map_err(|cause| CliError::Pex(format!("inspect {}: {cause}", path.display())))?;
-    match format {
-        OutputFormat::Text => {
-            writeln!(output, "{}", file.metadata_dump()).map_err(CliError::Output)?;
-        },
-        OutputFormat::Json => {
-            let header = file.header();
-            let warnings = file
-                .debug_warnings()
-                .map(|(function, issue)| {
-                    let (code, instruction_count) = match issue {
-                        PexDebugIssue::UnresolvedFunction => ("unresolved_debug_function", None),
-                        PexDebugIssue::LineMapLengthMismatch { instruction_count } => {
-                            ("debug_line_count_mismatch", Some(instruction_count))
-                        },
-                    };
-                    serde_json::json!({
-                        "code": code,
-                        "object": file.resolve_string(function.object_name),
-                        "state": file.resolve_string(function.state_name),
-                        "function": file.resolve_string(function.function_name),
-                        "kind": format!("{:?}", function.function_type),
-                        "line_count": function.instruction_line_map.len(),
-                        "instruction_count": instruction_count,
-                    })
-                })
-                .collect::<Vec<_>>();
-            let objects = file
-                .objects
-                .iter()
-                .map(|object| {
-                    serde_json::json!({
-                        "name": file.resolve_string(object.name),
-                        "parent": file.resolve_string(object.parent_class_name),
-                        "variables": object.variables.len(),
-                        "properties": object.properties.len(),
-                        "states": object.states.len(),
-                    })
-                })
-                .collect::<Vec<_>>();
-            let report = serde_json::json!({
-                "schema": 1,
-                "target": header.target().id(),
-                "version": {"major": header.pex_version().major(), "minor": header.pex_version().minor()},
-                "source_file_name": header.source_file_name(),
-                "strings": file.string_table().len(),
-                "user_flags": file.user_flags.len(),
-                "debug_functions": file.debug_info.as_ref().map_or(0, |info| info.functions.len()),
-                "warnings": warnings,
-                "objects": objects,
-            });
-            write_json(output, &report)?;
-        },
-    }
-    info!(path = %path.display(), bytes = bytes.len(), objects = file.objects.len(), "inspected PEX");
-    Ok(())
-}
-
 /// Dispatch commands that can be handled without loading a Papyrus project.
 fn run_command(
     output: &mut impl Write,
@@ -275,11 +212,8 @@ fn run_command(
             create_project(&directory, Some(&name))?;
             writeln!(output, "created {}", directory.display()).map_err(CliError::Output)?;
         },
-        Some(ProjectCommand::Inspect {
-            pex: Some(path),
-            format,
-        }) => {
-            inspect_pex(output, &path, format)?;
+        Some(ProjectCommand::Pex(args)) => {
+            result = super::pex::run(output, *args, manifest)?;
         },
         Some(ProjectCommand::Fmt { check: _, write }) => {
             let cwd = std::env::current_dir().map_err(CliError::CurrentDirectory)?;
@@ -369,6 +303,7 @@ fn run_project(
     match command {
         ProjectCommand::Lsp => unreachable!("handled before locking stdout"),
         ProjectCommand::Init { .. }
+        | ProjectCommand::Pex(_)
         | ProjectCommand::New { .. }
         | ProjectCommand::Declarations { .. }
         | ProjectCommand::Fmt { .. } => {
@@ -383,11 +318,8 @@ fn run_project(
         ProjectCommand::Build { format } => {
             result = build_project(output, &snapshot()?, *format)?;
         },
-        ProjectCommand::Inspect { pex: None, format } => {
-            result = inspect_project(output, root, *format)?;
-        },
-        ProjectCommand::Inspect { pex: Some(_), .. } => {
-            unreachable!("handled without project loading")
+        ProjectCommand::Verify { format } => {
+            result = verify_project(output, root, *format)?;
         },
         ProjectCommand::Metadata {
             format: OutputFormat::Json,
@@ -505,8 +437,8 @@ fn build_project(
     Ok(result)
 }
 
-/// Execute the inspect operation using resolved project inputs.
-fn inspect_project(
+/// Verify the last successful generation and every published artifact.
+fn verify_project(
     output: &mut impl Write,
     root: &Path,
     format: OutputFormat,
@@ -515,7 +447,8 @@ fn inspect_project(
     let build_root = output::existing_build_root(root)
         .map_err(CliError::ManagedOutput)?
         .ok_or_else(|| CliError::ProjectCreation("no successful build is recorded".into()))?;
-    let _guard = output::BuildLock::for_inspection(&build_root).map_err(CliError::ManagedOutput)?;
+    let _guard =
+        output::BuildLock::for_verification(&build_root).map_err(CliError::ManagedOutput)?;
     let success = match output::read_index(&build_root).map_err(CliError::ManagedOutput)? {
         output::IndexRead::Missing => {
             return Err(CliError::ProjectCreation(

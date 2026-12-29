@@ -14,6 +14,8 @@ folio-build = { path = "../../project/build" }
 folio-diagnostics = { path = "../../foundation/diagnostics" }
 folio-format-declarations = { path = "../../formats/declarations" }
 folio-format-pex = { path = "../../formats/pex" }
+folio-pex-tools = { path = "../../tooling/pex" }
+folio-declaration-tools = { path = "../../tooling/declarations" }
 folio-format = { path = "../../tooling/format" }
 folio-lsp = { path = "../lsp" }
 folio-lint = { path = "../../tooling/lint" }

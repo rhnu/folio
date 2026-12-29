@@ -77,6 +77,7 @@ impl PexHeader {
     pub const fn pex_version(&self) -> PexVersion { self.pex_version }
 
     /// Retain the original file version when assembling a listing.
+    #[must_use]
     pub const fn with_version(mut self, version: PexVersion) -> Self {
         self.pex_version = version;
         self
@@ -226,7 +227,7 @@ impl PexFile {
 
     pub fn string_table(&self) -> &[String] { &self.strings }
 
-    /// Resolve a checked string-table identifier for inspect clients.
+    /// Resolve an identifier, including references from partially decoded input.
     pub fn resolve_string(&self, id: PexStringId) -> Option<&str> {
         self.strings
             .get(usize::from(id.index()))

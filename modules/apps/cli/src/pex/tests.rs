@@ -1,0 +1,107 @@
+use clap::Parser;
+use folio_format_pex::{PexFile, PexFunction, PexMemberKind, PexObject, PexState};
+
+use super::{Action, OutputFormat, Record, Reports, select::Selection};
+use crate::{Cli, ProjectCommand};
+
+#[test]
+fn the_search_pattern_is_distinct_from_the_member_scope() {
+    let base = [
+        "folio",
+        "pex",
+        "find",
+        "Example.bsa",
+        "loose",
+        "--member",
+        "Scene.OnUpdate",
+    ];
+    assert!(Cli::try_parse_from(base).is_err());
+    let parse = |extra: &[&str]| Cli::try_parse_from(base.into_iter().chain(extra.iter().copied()));
+    assert!(parse(&["--opcode", "JMP", "--call", "Run"]).is_err());
+    let cli = parse(&["--constant", "-5", "--format", "json"]).unwrap();
+    let Some(ProjectCommand::Pex(args)) = cli.command else {
+        panic!("expected a PEX command")
+    };
+    assert!(matches!(args.format, OutputFormat::Json));
+    assert!(matches!(args.action, Action::Find { .. }));
+}
+
+#[test]
+fn report_preserves_partial_results_and_returns_failure() {
+    let mut buffer = Vec::new();
+    let mut reports = Reports::new(&mut buffer, OutputFormat::Json);
+    let mut first = Record {
+        source: "a.pex".into(),
+        ..Record::default()
+    };
+    first.warn("debug", "unresolved line table");
+    reports.push(&first).unwrap();
+    let second = Record {
+        source: "b.pex".into(),
+        errors: vec!["truncated".into()],
+        ..Record::default()
+    };
+    reports.push(&second).unwrap();
+    assert_eq!(reports.finish().unwrap(), std::process::ExitCode::from(2));
+    let doc: serde_json::Value = serde_json::from_slice(&buffer).unwrap();
+    assert_eq!(doc["schema"], 1);
+    assert_eq!(doc["items"][0]["source"], "a.pex");
+    assert_eq!(doc["items"][1]["errors"][0], "truncated");
+    assert_eq!(
+        doc["summary"],
+        serde_json::json!({"items":2,"failed":1,"warnings":1})
+    );
+}
+
+#[test]
+fn an_unqualified_update_cannot_silently_select_the_wrong_state() {
+    let mut file = PexFile::default();
+    let empty = file.intern("").unwrap();
+    let name = file.intern("Host").unwrap();
+    let call = PexFunction {
+        name: file.intern("OnUpdate").unwrap(),
+        return_type_name: file.intern("None").unwrap(),
+        documentation_string: empty,
+        user_flags: 0,
+        is_global: false,
+        is_native: false,
+        parameters: vec![],
+        locals: vec![],
+        instructions: vec![],
+    };
+    let states = ["", "Active", "Scene"]
+        .into_iter()
+        .map(|state| PexState {
+            name: file.intern(state).unwrap(),
+            functions: vec![call.clone()],
+        })
+        .collect();
+    file.objects.push(PexObject {
+        name,
+        parent_class_name: empty,
+        documentation_string: empty,
+        user_flags: 0,
+        auto_state_name: empty,
+        variables: vec![],
+        properties: vec![],
+        states,
+    });
+    let select = |member: &str| {
+        Selection {
+            member: Some(member.into()),
+            ..Selection::default()
+        }
+        .single(&file)
+    };
+    assert!(select("OnUpdate").is_err());
+    for (query, state) in [
+        (".OnUpdate", 0),
+        ("active.onupdate", 1),
+        ("Scene.OnUpdate", 2),
+    ] {
+        let (_, Some(id)) = select(query).unwrap() else {
+            panic!("expected one member")
+        };
+        assert_eq!(id.kind, PexMemberKind::State { state, function: 0 });
+    }
+}

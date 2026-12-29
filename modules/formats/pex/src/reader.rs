@@ -334,7 +334,7 @@ fn read_object(reader: &mut BinaryReader<'_>, file: &mut PexFile) -> Result<(), 
         expected_end: body_start.saturating_add(stored as usize),
         actual_end: reader.offset(),
     };
-    let body = u32::try_from(consumed).map_err(|_| mismatch())?;
+    let body = u32::try_from(consumed).map_err(|_overflow| mismatch())?;
     if let Some(layout) = ObjectLength::classify(stored, body) {
         if layout != ObjectLength::Inclusive {
             if !reader.external {
@@ -533,8 +533,9 @@ fn read_function(
             type_name: reader.read_string_id(string_table_len, "local type")?,
         });
     }
-    let instruction_count = usize::from(reader.read_u16("instruction count")?);
-    let mut instructions = Vec::with_capacity(instruction_count.min(reader.remaining()));
+    let instruction_count = reader.read_u16("instruction count")?;
+    let mut instructions =
+        Vec::with_capacity(usize::from(instruction_count).min(reader.remaining()));
     let mut offsets = Vec::new();
     for index in 0..instruction_count {
         let offset = reader.offset();
@@ -547,12 +548,9 @@ fn read_function(
         };
         if reader.external {
             offsets.push(offset);
-            if let Err(error) = super::validation::validate_jump(
-                &instruction,
-                name,
-                index as u16,
-                instruction_count as u16,
-            ) {
+            if let Err(error) =
+                super::validation::validate_jump(&instruction, name, index, instruction_count)
+            {
                 reader.warn(offset, "invalid_branch", error.to_string());
             }
         }

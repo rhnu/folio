@@ -73,7 +73,7 @@ fn validate_file(
     let check_text = |slot, what, text: &str| {
         if let Some(layout) = layout {
             let bytes = layout.encoded_text(slot, text);
-            u16::try_from(bytes.len()).map_err(|_| PexWriteError::StringTooLong {
+            u16::try_from(bytes.len()).map_err(|_overflow| PexWriteError::StringTooLong {
                 what,
                 len: bytes.len(),
             })
@@ -562,20 +562,6 @@ fn validate_value(value: PexValue, string_table_len: usize) -> Result<usize, Pex
 fn add_len(lhs: usize, rhs: usize) -> Result<usize, PexWriteError> {
     lhs.checked_add(rhs)
         .ok_or(PexWriteError::ObjectTooLarge { len: usize::MAX })
-}
-
-pub(crate) fn escape_dump_text(text: &str) -> String {
-    text.chars().fold(String::new(), |mut escaped, ch| {
-        match ch {
-            '\\' => escaped.push_str("\\\\"),
-            '"' => escaped.push_str("\\\""),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            _ => escaped.push(ch),
-        }
-        escaped
-    })
 }
 
 pub(crate) fn ensure_u16(what: &'static str, len: usize) -> Result<u16, PexWriteError> {

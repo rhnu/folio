@@ -331,6 +331,27 @@ pub(crate) fn write_artifact(dir: &Path, name: &str, bytes: &[u8]) -> Result<(),
         .map_err(|cause| error("sync artifact", &path, cause))
 }
 
+/// Store a content-addressed patch apart from ordinary generations and their success index.
+///
+/// # Errors
+/// Refuses paths redirected by links, unsafe script names and conflicting files.
+pub fn save_patch(project_root: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, OutputError> {
+    if !safe_artifact_name(name) {
+        return Err(error("validate patch name", project_root, name));
+    }
+    let digest = blake3::hash(bytes).to_hex();
+    let mut dir = project_root.to_owned();
+    for part in [".folio", "patches", digest.as_str(), "Scripts"] {
+        dir.push(part);
+        ensure_plain_directory(&dir)?;
+    }
+    let path = dir.join(name);
+    if read_verified(&path, digest.as_str())?.is_none() {
+        write_artifact(&dir, name, bytes)?;
+    }
+    Ok(path)
+}
+
 fn read_verified(path: &Path, digest: &str) -> Result<Option<Vec<u8>>, OutputError> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -618,7 +639,7 @@ impl BuildLock {
     ///
     /// # Errors
     /// Returns an error when the existing guard cannot be safely opened or locked.
-    pub fn for_inspection(build: &Path) -> Result<Self, OutputError> {
+    pub fn for_verification(build: &Path) -> Result<Self, OutputError> {
         let path = build.join(".publish.guard");
         if !existing_plain_artifact(&path)? {
             return Err(error(

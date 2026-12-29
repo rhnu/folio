@@ -6,6 +6,7 @@ use folio_build::{ProjectionError, execute::BuildError, output::OutputError};
 use folio_project_resolve::{graph::ResolveErrorKind, io::LoadError, manifest::ManifestErrorKind};
 
 mod commands;
+mod pex;
 mod reporting;
 mod scaffold;
 use commands::run;
@@ -51,11 +52,10 @@ enum ProjectCommand {
         #[arg(long)]
         path: Option<PathBuf>,
     },
-    /// Inspect the last verified successful build and artifact provenance.
-    Inspect {
-        /// Inspect a PEX file without loading a Folio project.
-        #[arg(long)]
-        pex: Option<PathBuf>,
+    /// Inspect, edit and recover Skyrim Papyrus artifacts.
+    Pex(Box<pex::Options>),
+    /// Verify the last successful build index and published artifacts.
+    Verify {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
@@ -158,7 +158,6 @@ enum CliError {
     Declarations(String),
     Format(String),
     Lint(String),
-    Pex(String),
     Lsp(String),
     Json(serde_json::Error),
     Output(std::io::Error),
@@ -179,7 +178,6 @@ impl CliError {
             Self::Declarations(_) => "DECL001",
             Self::Format(_) => "FORMAT001",
             Self::Lint(_) => "LINT001",
-            Self::Pex(_) => "PEX001",
             Self::Lsp(_) => "LSP001",
             Self::Json(_) => "CLI005",
             Self::Output(_) => "CLI006",
@@ -207,8 +205,7 @@ impl CliError {
             | Self::Build(BuildError::Diagnostics(_) | BuildError::Plan(_))
             | Self::ProjectCreation(_)
             | Self::Format(_)
-            | Self::Lint(_)
-            | Self::Pex(_) => ExitCode::from(2),
+            | Self::Lint(_) => ExitCode::from(2),
             _ => ExitCode::FAILURE,
         }
     }
@@ -233,7 +230,6 @@ impl std::fmt::Display for CliError {
             | Self::Declarations(reason)
             | Self::Format(reason)
             | Self::Lint(reason)
-            | Self::Pex(reason)
             | Self::Lsp(reason) => write!(formatter, "{reason}"),
             Self::Json(reason) => write!(formatter, "could not encode JSON output: {reason}"),
             Self::Output(reason) => write!(formatter, "could not write output: {reason}"),

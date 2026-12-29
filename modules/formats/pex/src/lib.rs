@@ -87,7 +87,6 @@ pub enum Endianness {
 }
 
 mod binary;
-mod dump;
 mod errors;
 mod layout;
 mod member;
@@ -110,4 +109,4 @@ pub use model::{
 pub use opcode::{PexInstruction, PexOpcode, PexValue};
 pub use reader::{PexInspection, PexNotice};
 pub use validation::PexDebugIssue;
-pub(crate) use validation::{ensure_u16, escape_dump_text, validate_for_write, validate_structure};
+pub(crate) use validation::{ensure_u16, validate_for_write, validate_structure};

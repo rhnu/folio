@@ -7,7 +7,7 @@ fn header(minor: u8) -> Vec<u8> {
     bytes.extend([0; 14]); // compilation time and three empty strings
     bytes.extend([0, 7]);
     for value in ["", "Sample", "None", "Run", "Other", "Value", "Int"] {
-        bytes.extend((value.len() as u16).to_be_bytes());
+        bytes.extend((u16::try_from(value.len()).unwrap()).to_be_bytes());
         bytes.extend(value.as_bytes());
     }
     bytes
@@ -39,7 +39,7 @@ fn append(bytes: &mut Vec<u8>, name: u8, body: &[u8], length: u32) -> usize {
 
 fn append_next(bytes: &mut Vec<u8>) -> usize {
     let next = body(&[26, 0], 1);
-    append(bytes, 4, &next, next.len() as u32) + next.len() - 2
+    append(bytes, 4, &next, u32::try_from(next.len()).unwrap()) + next.len() - 2
 }
 
 #[test]
@@ -69,7 +69,8 @@ fn unresolved_operand_stays_at_its_original_index_without_losing_following_code(
     let mut bytes = start(1);
     let code = [26, 2, 0xFF, 0xFF, 26, 0];
     let body = body(&code, 2);
-    let pc = append(&mut bytes, 1, &body, body.len() as u32) + body.len() - code.len();
+    let pc =
+        append(&mut bytes, 1, &body, u32::try_from(body.len()).unwrap()) + body.len() - code.len();
     let inspection = PexFile::inspect_bytes(&bytes).unwrap();
     assert!(
         matches!(inspection.errors.as_slice(), [PexReadError::StringIdOutOfRange { offset, .. }] if *offset == pc + 2)
@@ -97,7 +98,7 @@ fn unresolved_operand_stays_at_its_original_index_without_losing_following_code(
 fn unknown_opcode_resumes_only_at_a_unique_declared_object_boundary() {
     let code = [0, 0xFE, 26, 0];
     let first = body(&code, 3);
-    let len = first.len() as u32;
+    let len = u32::try_from(first.len()).unwrap();
     for length in [len, len + 4, len.swap_bytes(), (len + 4).swap_bytes()] {
         let mut bytes = start(2);
         let pc = append(&mut bytes, 1, &first, length) + first.len() - code.len();
@@ -127,7 +128,8 @@ fn truncated_operand_cannot_consume_bytes_of_the_next_object() {
     let mut bytes = start(2);
     let code = [0, 26, 3, 0xAA, 0xBB];
     let first = body(&code, 2);
-    let pc = append(&mut bytes, 1, &first, first.len() as u32) + first.len() - code.len();
+    let pc = append(&mut bytes, 1, &first, u32::try_from(first.len()).unwrap()) + first.len()
+        - code.len();
     let next = append_next(&mut bytes);
     let inspection = PexFile::inspect_bytes(&bytes).unwrap();
     assert!(
@@ -148,7 +150,7 @@ fn an_incomplete_setter_keeps_the_getter_and_later_function_offsets_aligned() {
     let getter = first.len();
     first.extend([26, 3, 0, 0, 0, 1]); // Return 1
     first.push(0); // only one byte of the setter's return type
-    let start = append(&mut bytes, 1, &first, first.len() as u32);
+    let start = append(&mut bytes, 1, &first, u32::try_from(first.len()).unwrap());
     let next = append_next(&mut bytes);
     let inspection = PexFile::inspect_bytes(&bytes).unwrap();
     assert_eq!(inspection.errors[0].offset(), Some(start + first.len() - 1));

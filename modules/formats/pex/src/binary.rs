@@ -76,7 +76,7 @@ impl<'a> BinaryWriter<'a> {
     ) -> Result<(), PexWriteError> {
         let bytes = self.layout.encoded_text(self.slots.text, value);
         self.slots.text += 1;
-        let len = u16::try_from(bytes.len()).map_err(|_| PexWriteError::StringTooLong {
+        let len = u16::try_from(bytes.len()).map_err(|_overflow| PexWriteError::StringTooLong {
             what,
             len: bytes.len(),
         })?;
