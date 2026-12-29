@@ -336,6 +336,34 @@ fn patch_rejects_only_the_conflicting_folio_signature_and_reports_both_sites() {
 }
 
 #[test]
+fn papyrus_defaults_from_conflicting_declarations_cannot_enter_a_patch() {
+    let file = host();
+    let source = "Event OnUpdate()\nAdd()\nEndEvent";
+    for (first, second) in [(12, 13), (13, 12)] {
+        let script = format!(
+            "ScriptName Example\nFunction Add(Int n={first})\nEndFunction\nFunction ADD(Int n={second})\nEndFunction\nEvent OnUpdate()\nEndEvent\n"
+        );
+        let project = support::resolve(&support::fixture(&script, "Example"));
+        let issues = replace_member(&project, &file, method(1, 0), source).unwrap_err();
+        let issue = issues
+            .iter()
+            .find(|issue| issue.code == "semantic.duplicate-member")
+            .unwrap();
+        let at = issue.primary.unwrap().range;
+        assert_eq!(&source[at.start..at.end], "Add");
+        assert!(issue.message.contains("src/Example.psc:2:"));
+        assert!(issue.message.contains("src/Example.psc:4:"));
+        replace_member(
+            &project,
+            &file,
+            method(1, 0),
+            "Event OnUpdate()\nCount = 1\nEndEvent",
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn matched_project_declarations_supply_defaults_but_do_not_override_the_host() {
     let file = host();
     let source = "Event OnUpdate()\nAdd()\nEndEvent";

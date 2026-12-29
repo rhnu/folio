@@ -5,9 +5,9 @@ use folio_source::{Revision, SourceSpan};
 
 use super::{
     AnalysisView, Arc, Diagnostic, ExpressionKind, ExternalScript, FileId, HashSet, HirMemberKind,
-    MemberInfo, MemberKind, Script, ScriptInfo, Severity, Symbol, Type, UnitAnalysis, World,
-    analyze_file, collect_signatures, diagnostic, exports::external_member_fact, key, known_type,
-    script_from_external,
+    MemberInfo, MemberKind, Script, ScriptInfo, Severity, Signatures, Symbol, Type, UnitAnalysis,
+    World, analyze_file, collect_signatures, diagnostic, exports::external_member_fact, key,
+    known_type, script_from_external,
 };
 use crate::AnalysisHost;
 
@@ -63,9 +63,9 @@ impl AnalysisView {
             ));
         }
 
-        let mut world = collect_signatures(self, &|| false)
-            .expect("unconditional signature collection cannot be cancelled")
-            .world;
+        let mut project = collect_signatures(self, &|| false)
+            .expect("unconditional signature collection cannot be cancelled");
+        let world = &mut project.world;
         let script_key = key(&owner.name);
         let mut host = script_from_external(owner, dialect);
         // A binary does not encode parameter defaults or an event/function distinction.
@@ -75,25 +75,19 @@ impl AnalysisView {
         {
             restore_signatures(&mut host, declared, dialect);
         }
-        inspect_host(&world, &host, &mut result);
+        inspect_host(world, &host, &mut result);
         world.scripts.insert(script_key.clone(), Arc::new(host));
         let root = view
             .parse(file)
             .expect("the isolated view contains one file")
             .syntax();
-        analyze_file(
-            &view,
-            &world,
-            file,
-            &script_key,
-            &root,
-            &mut result,
-            &|| false,
-        )
+        analyze_file(&view, world, file, &script_key, &root, &mut result, &|| {
+            false
+        })
         .expect("unconditional member binding cannot be cancelled");
-        validate_used_signatures(&world, &world.scripts[&script_key], &mut result);
+        validate_used_signatures(&project, &script_key, &mut result);
         if !has_errors(&result) {
-            validate_referenced_types(&world, &mut result);
+            validate_referenced_types(&project.world, &mut result);
         }
         if has_errors(&result) {
             Err(result.diagnostics)
@@ -245,8 +239,23 @@ fn callable_contract<'a>(host: &'a ScriptInfo, symbol: &Symbol) -> Option<&'a Me
 
 /// Recovery keeps one of two conflicting signatures for editor queries.
 /// Reject its use in a patch without requiring unrelated bodies to compile.
-fn validate_used_signatures(world: &World, host: &ScriptInfo, result: &mut UnitAnalysis) {
-    let mut errors = world.folio.signature_errors();
+fn validate_used_signatures(project: &Signatures<'_>, script_key: &str, result: &mut UnitAnalysis) {
+    let world = &project.world;
+    let host = &world.scripts[script_key];
+    let mut errors = super::HashMap::new();
+    let source_issues = project
+        .analysis
+        .units
+        .values()
+        .flat_map(|unit| &unit.diagnostics);
+    for issue in source_issues.chain(world.folio.signature_diagnostics()) {
+        if issue.severity == Severity::Error
+            && let Some(at) = issue.primary
+        {
+            let retained = world.signature_owners.get(&at).copied().unwrap_or(at);
+            errors.entry(retained).or_insert_with(Vec::new).push(issue);
+        }
+    }
     if errors.is_empty() {
         return;
     }

@@ -230,7 +230,14 @@ pub(super) fn collect_source_members(
                     file_analysis.push_member(&node, accessor);
                     continue;
                 }
-                register_source_member(script, file_analysis, &node, item, member);
+                register_source_member(
+                    script,
+                    file_analysis,
+                    &mut world.signature_owners,
+                    &node,
+                    item,
+                    member,
+                );
             }
         }
     }
@@ -240,6 +247,7 @@ pub(super) fn collect_source_members(
 fn register_source_member(
     script: &mut ScriptInfo,
     file_analysis: &mut UnitAnalysis,
+    signature_owners: &mut super::HashMap<SourceSpan, SourceSpan>,
     node: &SyntaxNode,
     declaration: &LocatedDeclaration,
     member: MemberInfo,
@@ -257,14 +265,16 @@ fn register_source_member(
             .get(&member_key),
     };
     if let Some(previous) = previous {
+        let at = member
+            .definition
+            .expect("source members retain declaration spans");
         let mut error = diagnostic(
             "semantic.duplicate-member",
             format!("duplicate member {}", member.name),
-            member
-                .definition
-                .expect("source members retain declaration spans"),
+            at,
         );
         if let Some(location) = previous.definition {
+            signature_owners.insert(at, location);
             error.related.push(RelatedLocation {
                 span: location,
                 message: "previous member".into(),

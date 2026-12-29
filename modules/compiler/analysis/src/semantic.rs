@@ -1,7 +1,7 @@
 //! Pure, recoverable symbol and type analysis over one coherent input view.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -166,9 +166,13 @@ impl MemberTable {
     }
 }
 
+#[derive(Default)]
 struct World {
     folio: dialect::Catalog,
     scripts: BTreeMap<String, Arc<ScriptInfo>>,
+    /// A parameter, accessor or duplicate can carry the diagnostic for the
+    /// declaration retained during recovery by either frontend.
+    signature_owners: HashMap<SourceSpan, SourceSpan>,
 }
 
 fn key(name: &str) -> String { name.to_ascii_lowercase() }
@@ -295,10 +299,7 @@ fn collect_signatures<'a>(
         diagnostics: BTreeMap::new(),
         project_diagnostics: Vec::new(),
     };
-    let mut world = World {
-        folio: dialect::Catalog::default(),
-        scripts: BTreeMap::new(),
-    };
+    let mut world = World::default();
     let mut roots = BTreeMap::new();
     collect_source_scripts(view, cancelled, &mut analysis, &mut world, &mut roots)?;
     let mut program =

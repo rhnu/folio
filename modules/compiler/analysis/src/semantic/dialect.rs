@@ -152,9 +152,6 @@ pub(super) struct Catalog {
     units: BTreeMap<String, Unit>,
     scopes: Vec<Scope>,
     bodies: HashMap<SourceSpan, incremental::CachedBody>,
-    /// A signature error may point at a parameter, accessor or duplicate.
-    /// Isolated callers need the identity retained during error recovery.
-    signature_owners: HashMap<SourceSpan, SourceSpan>,
     facts: Facts,
 }
 

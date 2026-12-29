@@ -5,7 +5,7 @@ use folio_hir::{
 use folio_source::{FileId, TextRange};
 
 use super::{
-    super::{super::DefinitionIndex, Catalog, Names, Unit, UnitAnalysis, internal},
+    super::{super::DefinitionIndex, Names, Unit, UnitAnalysis, internal},
     *,
 };
 
@@ -17,10 +17,7 @@ fn fixture() -> (WorkingAnalysis, World) {
             index: DefinitionIndex::default(),
             project_diagnostics: Vec::new(),
         },
-        World {
-            folio: Catalog::default(),
-            scripts: BTreeMap::new(),
-        },
+        World::default(),
     )
 }
 

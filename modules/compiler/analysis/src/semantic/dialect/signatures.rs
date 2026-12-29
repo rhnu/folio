@@ -11,19 +11,8 @@ mod functions;
 mod properties;
 
 impl super::Catalog {
-    /// An isolated member can only use signatures without declaration errors.
-    /// Keep the original diagnostic, including both locations of a collision.
-    pub(in super::super) fn signature_errors(
-        &self,
-    ) -> super::HashMap<SourceSpan, Vec<&super::Diagnostic>> {
-        let mut errors = super::HashMap::new();
-        for issue in &self.facts.diagnostics {
-            if let Some(at) = issue.primary {
-                let retained = self.signature_owners.get(&at).copied().unwrap_or(at);
-                errors.entry(retained).or_insert_with(Vec::new).push(issue);
-            }
-        }
-        errors
+    pub(in super::super) fn signature_diagnostics(&self) -> &[super::Diagnostic] {
+        &self.facts.diagnostics
     }
 }
 
@@ -277,7 +266,7 @@ pub(super) fn insert(
     };
     if let Some(previous) = previous {
         if let Some(retained) = previous.info.definition {
-            world.folio.signature_owners.insert(at, retained);
+            world.signature_owners.insert(at, retained);
         }
         facts.conflict(
             at,
@@ -301,7 +290,7 @@ pub(super) fn insert(
         };
         if let Some(previous) = previous {
             if let Some(retained) = previous.info.definition {
-                world.folio.signature_owners.insert(at, retained);
+                world.signature_owners.insert(at, retained);
             }
             facts.conflict(
                 at,
@@ -350,7 +339,7 @@ impl<'a> Collector<'a, '_> {
             return;
         }
         let name = self.part.at(&member.name);
-        let owners = &mut self.world.folio.signature_owners;
+        let owners = &mut self.world.signature_owners;
         let retained = owners.get(&name).copied().unwrap_or(name);
         for error in &self.facts.diagnostics[start..] {
             if let Some(at) = error.primary
