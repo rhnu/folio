@@ -306,17 +306,16 @@ fn matches_empty_state(
     Ok(found)
 }
 
-/// PEX retains the signature but cannot distinguish a function from an event.
-/// A source override still needs a positively identified declaration.
+/// Skyrim permits an inherited event to be implemented as a void instance
+/// function and vice versa. Dependencies include both CK source declarations
+/// and untagged PEX callables. Validate their dispatch shape without requiring
+/// a keyword match. Compiling a new source override still needs a known kind.
 fn matches_contract(
     member: &MemberInfo,
     contract: &MemberInfo,
     checks: &mut Cancellation<'_>,
 ) -> Result<bool, AnalysisCancelled> {
-    let compatible_kind = member.kind == contract.kind
-        || (member.definition.is_none()
-            && (member.kind == MemberKind::UnknownCallable
-                || contract.kind == MemberKind::UnknownCallable));
+    let compatible_kind = member.definition.is_none() || member.kind == contract.kind;
     if !compatible_kind
         || !member.ty.same_type(&contract.ty)
         || member.parameters.len() != contract.parameters.len()

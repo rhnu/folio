@@ -118,19 +118,36 @@ fn unknown_pex_kinds_preserve_known_callable_and_lifecycle_signature_checks() {
 }
 
 #[test]
-fn unknown_intermediate_callables_preserve_the_known_ancestor_kind() {
+fn external_dispatch_accepts_matching_void_functions_and_events_through_pex_parents() {
     let scripts = r#"{"name":"Base","members":[{"name":"Read","kind":"function"}]},
         {"name":"Mid","parent":"Base","members":[{"name":"Read","kind":"unknown-callable"}]},
         {"name":"Child","parent":"Mid","states":[{"name":"Busy","members":[
             {"name":"Read","kind":"event"}
         ]}]}"#;
-    let issues = with_external(scripts).view().project_diagnostics();
-    assert_eq!(issues.len(), 1, "{issues:?}");
-    assert_eq!(issues[0].code, "semantic.state-contract");
-    for compatible in ["function", "unknown-callable"] {
+    for compatible in ["event", "function", "unknown-callable"] {
         let valid = with_external(&scripts.replace("event", compatible));
         assert_eq!(valid.view().project_diagnostics(), [] as [Diagnostic; 0]);
     }
+    let override_ = r#"{"name":"Base","members":[{"name":"OnUpdate","kind":"event"}]},
+        {"name":"Child","parent":"Base","members":[{"name":"OnUpdate","kind":"function"}],
+        "states":[{"name":"Running","members":[{"name":"OnUpdate","kind":"event"}]}]}"#;
+    assert!(
+        with_external(override_)
+            .view()
+            .project_diagnostics()
+            .is_empty()
+    );
+    let mismatch = override_.replace(
+        r#""kind":"function""#,
+        r#""kind":"function","return_type":"Int""#,
+    );
+    let errors = with_external(&mismatch).view().project_diagnostics();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|error| error.code == "semantic.state-contract")
+    );
 }
 
 #[test]
