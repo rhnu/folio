@@ -26,6 +26,8 @@ pub struct ResolvedProject {
 /// One physical file may be included multiple times with different encodings.
 #[derive(Default)]
 struct DependencyTexts {
+    /// Text already incorporated into the initial editor selection, separate from disk bytes.
+    initial: Arc<BTreeMap<PathBuf, Arc<str>>>,
     by_occurrence: Mutex<BTreeMap<usize, BTreeMap<PathBuf, Arc<str>>>>,
 }
 
@@ -59,12 +61,23 @@ impl LoadedProject {
     /// # Errors
     /// Reports inconsistent inputs, script conflicts and incompatible declarations.
     pub fn resolve(self) -> Result<ResolvedProject, LoadError> {
+        self.resolve_with_buffers(BTreeMap::new())
+    }
+
+    pub(super) fn resolve_with_buffers(
+        self,
+        buffers: BTreeMap<PathBuf, Arc<str>>,
+    ) -> Result<ResolvedProject, LoadError> {
         let disk = Arc::new(Selection::new(self)?);
+        let initial = Arc::new(buffers);
         Ok(ResolvedProject {
             current: Arc::clone(&disk),
             disk,
-            overlays: Arc::default(),
-            dependency_texts: Arc::default(),
+            overlays: Arc::clone(&initial),
+            dependency_texts: Arc::new(DependencyTexts {
+                initial,
+                ..DependencyTexts::default()
+            }),
         })
     }
 }
@@ -141,6 +154,8 @@ impl ResolvedProject {
         let mut loaded = Cow::Borrowed(&self.disk.loaded);
         if !buffers.is_empty() {
             add_unsaved_sources(&mut loaded, &buffers)?;
+        }
+        if !buffers.is_empty() || !self.dependency_texts.initial.is_empty() {
             apply_dependency_overlays(&mut loaded, &buffers, &self.dependency_texts)?;
         }
         let current = match loaded {
@@ -346,11 +361,12 @@ fn apply_dependency_overlays(
             .ok_or_else(|| LoadError::InputChanged(dependency.canonical_path.clone()))?;
         if !buffers
             .keys()
+            .chain(texts.initial.keys())
             .any(|path| path.starts_with(&dependency.canonical_path))
         {
             continue;
         }
-        let mut inputs = Vec::new();
+        let mut replacements = Vec::new();
         for script in &original.scripts {
             let Some(source) = script.source.as_ref() else {
                 return Err(LoadError::InvalidPath {
@@ -359,18 +375,21 @@ fn apply_dependency_overlays(
                 });
             };
             let path = dependency.canonical_path.join(&source.path);
-            if let Some(text) = buffers.get(&path)
-                && *text != texts.get(loaded, index, &path)?
-            {
-                inputs.push(SourceInput {
-                    path: &source.path,
-                    text,
-                });
-            }
+            let replacement = match (buffers.get(&path), texts.initial.get(&path)) {
+                (Some(text), Some(initial)) if text != initial => Arc::clone(text),
+                (Some(text), None) if *text != texts.get(loaded, index, &path)? => Arc::clone(text),
+                (None, Some(_)) => texts.get(loaded, index, &path)?,
+                _ => continue,
+            };
+            replacements.push((source.path.as_str(), replacement));
         }
-        if inputs.is_empty() {
+        if replacements.is_empty() {
             continue;
         }
+        let inputs = replacements
+            .iter()
+            .map(|(path, text)| SourceInput { path, text })
+            .collect::<Vec<_>>();
         let edits = generate(
             GenerationOptions {
                 source: &original.origin.source,

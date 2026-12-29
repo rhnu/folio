@@ -23,7 +23,7 @@ mod repo;
 mod scan;
 mod watch;
 pub use dependencies::{LoadCache, SharedDeclarations, generate_psc_directory};
-use dependencies::{LoadedDependencies, load_dependencies};
+use dependencies::{LoadedDependencies, PscBuffers, load_dependencies};
 pub use project::ResolvedProject;
 pub use repo::{FolioHome, RepoEntry, publish_declaration};
 pub use scan::{
@@ -332,11 +332,12 @@ pub fn load_with_home(
     explicit: Option<&Path>,
     home: &FolioHome,
 ) -> Result<LoadedProject, LoadError> {
-    load_cached_with_home(
+    load_inputs(
         start,
         explicit,
         home,
         &mut LoadCache::default(),
+        &mut PscBuffers::default(),
         &mut |_| true,
     )
 }
@@ -354,7 +355,8 @@ pub enum LoadProgress<'a> {
     },
 }
 
-/// Loads a coherent project while reusing unchanged dependency decoding and API extraction.
+/// Load a verified disk revision for an editor. Open PSC buffers take precedence
+/// during declaration extraction and remain private to this revision.
 /// Returning false from progress cancels between dependencies; no partial project escapes.
 ///
 /// # Errors
@@ -362,11 +364,25 @@ pub enum LoadProgress<'a> {
 ///
 /// # Panics
 /// Panics if a canonical manifest path has no parent directory.
-pub fn load_cached_with_home(
+pub fn load_editor_with_home(
     start: &Path,
     explicit: Option<&Path>,
     home: &FolioHome,
     cache: &mut LoadCache,
+    buffers: &BTreeMap<PathBuf, Arc<str>>,
+    progress: &mut dyn FnMut(LoadProgress<'_>) -> bool,
+) -> Result<ResolvedProject, LoadError> {
+    let mut psc = PscBuffers::new(buffers);
+    let loaded = load_inputs(start, explicit, home, cache, &mut psc, progress)?;
+    loaded.resolve_with_buffers(psc.applied)
+}
+
+fn load_inputs(
+    start: &Path,
+    explicit: Option<&Path>,
+    home: &FolioHome,
+    cache: &mut LoadCache,
+    psc: &mut PscBuffers<'_>,
     progress: &mut dyn FnMut(LoadProgress<'_>) -> bool,
 ) -> Result<LoadedProject, LoadError> {
     let mut snapshots = Vec::new();
@@ -404,7 +420,7 @@ pub fn load_cached_with_home(
     let LoadedDependencies {
         dependencies,
         bundles,
-    } = load_dependencies(&manifest, base, home, cache, &mut snapshots, progress)?;
+    } = load_dependencies(&manifest, base, home, cache, psc, &mut snapshots, progress)?;
     let root = LoadedRoot {
         source_key: root_key.clone(),
         source_id: SourceId::Project,

@@ -6,13 +6,54 @@ use tracing::debug;
 
 use super::{
     Arc, BTreeMap, DependencyKind, FolioHome, InputSnapshot, LoadError, LoadProgress,
-    LoadedDependency, LoadedSourceInput, PapyrusDialect, Path, SourceEncoding, SourceId,
+    LoadedDependency, LoadedSourceInput, PapyrusDialect, Path, PathBuf, SourceEncoding, SourceId,
     canonical_file, collect_sources, read_bytes, scan, verify_snapshots,
 };
 
 mod cache;
 use cache::Projection;
 pub use cache::{LoadCache, SharedDeclarations};
+
+/// Record only buffers belonging to real files in each verified PSC directory.
+#[derive(Default)]
+pub(super) struct PscBuffers<'a> {
+    requested: Option<&'a BTreeMap<PathBuf, Arc<str>>>,
+    pub applied: BTreeMap<PathBuf, Arc<str>>,
+}
+
+impl<'a> PscBuffers<'a> {
+    pub fn new(buffers: &'a BTreeMap<PathBuf, Arc<str>>) -> Self {
+        Self {
+            requested: (!buffers.is_empty()).then_some(buffers),
+            applied: BTreeMap::new(),
+        }
+    }
+
+    fn select(&mut self, root: &Path, inputs: &Inputs) -> BTreeMap<usize, Arc<str>> {
+        let mut selected = BTreeMap::new();
+        let (Some(buffers), Inputs::Psc(encoding, files)) = (self.requested, inputs) else {
+            return selected;
+        };
+        // The scan sorts portable relative paths. Probe just the open buffers,
+        // preserving the ordinary shared cache for unchanged documents.
+        for (path, text) in buffers {
+            let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
+                continue;
+            };
+            let relative = relative.replace('\\', "/");
+            let Ok(index) = files.binary_search_by(|(name, _)| name.cmp(&relative)) else {
+                continue;
+            };
+            let bytes = &files[index].1;
+            if scan::decode_source(bytes, *encoding).is_ok_and(|disk| disk == text.as_ref()) {
+                continue;
+            }
+            self.applied.insert(path.clone(), Arc::clone(text));
+            selected.insert(index, Arc::clone(text));
+        }
+        selected
+    }
+}
 
 /// Cached dependency projections collected for one coherent manifest snapshot.
 pub(super) struct LoadedDependencies {
@@ -26,6 +67,7 @@ pub(super) fn load_dependencies(
     base: &Path,
     home: &FolioHome,
     cache: &mut LoadCache,
+    psc: &mut PscBuffers<'_>,
     snapshots: &mut Vec<InputSnapshot>,
     progress: &mut dyn FnMut(LoadProgress<'_>) -> bool,
 ) -> Result<LoadedDependencies, LoadError> {
@@ -63,14 +105,28 @@ pub(super) fn load_dependencies(
         let dialect = manifest.compilation.dialect;
         let source_label = format!("dependency/{index}");
         let inputs = Inputs::read(specification, &canonical_path, snapshots)?;
-        let projection = cache.project(
-            index,
-            home,
-            &inputs,
-            dialect,
-            &canonical_path,
-            &source_label,
-        )?;
+        let selected = psc.select(&canonical_path, &inputs);
+        let projection = if selected.is_empty() {
+            cache.project(
+                index,
+                home,
+                &inputs,
+                dialect,
+                &canonical_path,
+                &source_label,
+            )?
+        } else {
+            // A mixed projection must never enter the persistent or cross-project cache.
+            cache.dependencies.remove(&index);
+            Arc::new(inputs.project(
+                &canonical_path,
+                GenerationOptions {
+                    source: &source_label,
+                    dialect,
+                },
+                &selected,
+            )?)
+        };
         let bundle = &projection.bundle;
         let carrier = if specification.kind == DependencyKind::Repo {
             format!("repo:{declared}")
@@ -191,18 +247,23 @@ impl Inputs {
         &self,
         path: &Path,
         options: GenerationOptions<'_>,
+        buffers: &BTreeMap<usize, Arc<str>>,
     ) -> Result<Projection, LoadError> {
         let (bundle, pex_paths) = match self {
             Self::Psc(encoding, files) => {
                 let decoded = files
                     .iter()
-                    .map(|(relative, bytes)| {
-                        scan::decode_source(bytes, *encoding).map_err(|reason| {
-                            LoadError::SourceDeclarations {
+                    .enumerate()
+                    .map(|(index, (relative, bytes))| {
+                        if let Some(text) = buffers.get(&index) {
+                            return Ok(std::borrow::Cow::Borrowed(text.as_ref()));
+                        }
+                        scan::decode_source(bytes, *encoding)
+                            .map(std::borrow::Cow::Owned)
+                            .map_err(|reason| LoadError::SourceDeclarations {
                                 path: path.join(relative),
                                 reason,
-                            }
-                        })
+                            })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 let inputs = files
@@ -210,11 +271,14 @@ impl Inputs {
                     .zip(&decoded)
                     .map(|((path, _), text)| SourceInput { path, text })
                     .collect::<Vec<_>>();
-                let bundle =
+                let mut bundle =
                     generate(options, &inputs).map_err(|cause| LoadError::PscDeclarations {
                         path: path.to_owned(),
                         cause,
                     })?;
+                if !buffers.is_empty() {
+                    bundle.origin.input_digest = None;
+                }
                 (bundle, None)
             },
             Self::Pex(files) => {
@@ -293,3 +357,6 @@ fn psc_declarations(
         .collect::<Vec<_>>();
     generate(GenerationOptions { source, dialect }, &sources)
 }
+
+#[cfg(test)]
+mod tests;

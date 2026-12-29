@@ -17,7 +17,10 @@ impl ResolvedProject {
     /// # Errors
     /// Reports failures reading or decoding an existing input.
     pub fn refresh_sources(&self, paths: &BTreeSet<PathBuf>) -> Result<Option<Self>, LoadError> {
-        if !self.overlays.is_empty() || !paths.iter().all(|path| self.ordinary_root(path)) {
+        if !Arc::ptr_eq(&self.overlays, &self.dependency_texts.initial)
+            && self.overlays != self.dependency_texts.initial
+            || !paths.iter().all(|path| self.ordinary_root(path))
+        {
             return Ok(None);
         }
         match self.refresh_files(paths) {
@@ -128,7 +131,7 @@ impl ResolvedProject {
         Ok(Some(Self {
             current: Arc::clone(&disk),
             disk,
-            overlays: Arc::default(),
+            overlays: Arc::clone(&self.dependency_texts.initial),
             dependency_texts: Arc::clone(&self.dependency_texts),
         }))
     }

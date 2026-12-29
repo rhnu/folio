@@ -127,11 +127,12 @@ impl Worker {
         // A failed or cancelled refresh must never make later buffer edits use old disk inputs.
         self.disk = None;
         let events = &self.events;
-        let loaded = folio_project_resolve::io::load_cached_with_home(
+        let loaded = folio_project_resolve::io::load_editor_with_home(
             &self.cwd,
             self.manifest.as_deref(),
             &self.home,
             &mut self.cache,
+            &job.overlays,
             &mut |progress| {
                 let event = match progress {
                     LoadProgress::Watches { plan, dialect } => {
@@ -157,11 +158,7 @@ impl Worker {
                 true
             },
         );
-        self.disk = Some(
-            loaded
-                .and_then(folio_project_resolve::LoadedProject::resolve)
-                .map_err(|error| error.to_string())?,
-        );
+        self.disk = Some(loaded.map_err(|error| error.to_string())?);
         self.disk_epoch = job.disk_epoch;
         Ok(())
     }

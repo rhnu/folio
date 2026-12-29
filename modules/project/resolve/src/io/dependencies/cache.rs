@@ -85,7 +85,7 @@ impl LoadCache {
             tracing::debug!(path = %path.display(), "reused editor declaration cache");
             cached
         } else {
-            let prepared = inputs.project(path, options)?;
+            let prepared = inputs.project(path, options, &BTreeMap::new())?;
             if disk {
                 prepared.write(home, &key);
             }

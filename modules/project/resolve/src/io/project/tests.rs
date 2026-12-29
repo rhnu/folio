@@ -73,6 +73,52 @@ pub(super) fn project() -> LoadedProject {
 }
 
 #[test]
+fn closing_an_initial_dependency_overlay_reprojects_the_original_bytes() {
+    let mut loaded = project();
+    let path = PathBuf::from("D:/synthetic/api/External.psc");
+    let current = Arc::<str>::from(
+        "ScriptName External\nString Function Run() Native\n{Original documentation.}\n",
+    );
+    let InputSnapshot::File { bytes, .. } = &mut loaded.input_snapshots[0] else {
+        panic!("expected file")
+    };
+    *bytes = Arc::from("ScriptName External\nInt Function Run() Native\n".as_bytes());
+    let initial = loaded
+        .resolve_with_buffers(BTreeMap::from([(path.clone(), Arc::clone(&current))]))
+        .unwrap();
+    let amended = initial
+        .with_overlays(BTreeMap::from([(
+            path,
+            Arc::from("ScriptName External\nBool Function Run() Native\n"),
+        )]))
+        .unwrap();
+    let closed = amended.with_overlays(BTreeMap::new()).unwrap();
+    for (project, expected) in [(&initial, "String"), (&amended, "Bool"), (&closed, "Int")] {
+        let member = &project.loaded().declaration_bundles["dependency:0"].scripts[0].members[0];
+        assert_eq!(member.ty(), Some(expected));
+        let text = project.declaration_source("External").unwrap().unwrap().1;
+        assert!(text.contains(&format!("{expected} Function Run")));
+    }
+}
+
+#[test]
+fn discarding_the_only_valid_buffer_reports_the_invalid_disk_declaration() {
+    let mut loaded = project();
+    let path = PathBuf::from("D:/synthetic/api/External.psc");
+    let InputSnapshot::File { bytes, .. } = &mut loaded.input_snapshots[0] else {
+        panic!("expected file")
+    };
+    *bytes = Arc::from("ScriptName Wrong\n".as_bytes());
+    let revision = loaded
+        .resolve_with_buffers(BTreeMap::from([(path, Arc::from("ScriptName External\n"))]))
+        .unwrap();
+    assert!(matches!(
+        revision.with_overlays(BTreeMap::new()),
+        Err(LoadError::PscDeclarations { .. })
+    ));
+}
+
+#[test]
 fn opening_a_dependency_or_editing_only_its_body_keeps_the_selected_graph() {
     let disk = project().resolve().unwrap();
     let (path, source) = disk.declaration_source("External").unwrap().unwrap();
