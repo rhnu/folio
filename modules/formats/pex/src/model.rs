@@ -108,7 +108,7 @@ pub struct PexDebugFunctionInfo {
     pub instruction_line_map: Vec<u16>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum PexDebugFunctionType {
     Normal = 0,

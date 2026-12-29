@@ -1,6 +1,8 @@
+use std::collections::HashMap;
+
 use super::{
     PexDebugFunctionInfo, PexDebugFunctionType, PexDebugInfo, PexFile, PexFunction, PexInstruction,
-    PexObject, PexProperty, PexState, PexStringId, PexValue, PexVariable, PexWriteError,
+    PexObject, PexOpcode, PexProperty, PexState, PexStringId, PexValue, PexVariable, PexWriteError,
     validate_property_model,
 };
 
@@ -86,12 +88,6 @@ pub(crate) fn validate_string_id(id: PexStringId, table_len: usize) -> Result<()
     Ok(())
 }
 
-fn string_id_eq(strings: &[String], id: PexStringId, expected: &str) -> bool {
-    strings
-        .get(id.index() as usize)
-        .is_some_and(|text| text == expected)
-}
-
 fn validate_debug_structure(
     debug_info: &PexDebugInfo,
     string_table_len: usize,
@@ -109,66 +105,91 @@ fn validate_debug_structure(
 /// A source mapping that can be inspected but cannot be emitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PexDebugIssue {
+    /// The recorded names and function type do not identify exactly one body.
     UnresolvedFunction,
-    LineMapLengthMismatch { instruction_count: usize },
+    LineMapLengthMismatch {
+        instruction_count: usize,
+    },
 }
+
+type DebugKey<'a> = (&'a str, &'a str, &'a str, PexDebugFunctionType);
 
 impl PexFile {
     /// Check the recorded state only. CK can lose state names, and several
     /// implementations of a function may have the same instruction count.
     pub fn debug_warnings(&self) -> impl Iterator<Item = (&PexDebugFunctionInfo, PexDebugIssue)> {
-        self.debug_info
-            .iter()
-            .flat_map(|info| &info.functions)
-            .filter_map(|function| {
-                let Some(target) = resolve_debug_function(function, &self.objects, &self.strings)
-                else {
-                    return Some((function, PexDebugIssue::UnresolvedFunction));
-                };
-                // Generated state helpers may have no source locations.
-                let lines = function.instruction_line_map.len();
-                let instruction_count = target.instructions.len();
-                (lines != 0 && lines != instruction_count).then_some((
-                    function,
-                    PexDebugIssue::LineMapLengthMismatch { instruction_count },
-                ))
-            })
+        let functions = self
+            .debug_info
+            .as_ref()
+            .map_or(&[][..], |info| info.functions.as_slice());
+        let targets = if functions.is_empty() {
+            HashMap::new()
+        } else {
+            self.debug_targets()
+        };
+        functions.iter().filter_map(move |function| {
+            let Some(&Some(instruction_count)) =
+                self.debug_key(function).and_then(|key| targets.get(&key))
+            else {
+                return Some((function, PexDebugIssue::UnresolvedFunction));
+            };
+            // Generated state helpers may have no source locations.
+            let lines = function.instruction_line_map.len();
+            (lines != 0 && lines != instruction_count).then_some((
+                function,
+                PexDebugIssue::LineMapLengthMismatch { instruction_count },
+            ))
+        })
     }
-}
 
-fn resolve_debug_function<'a>(
-    debug_function: &PexDebugFunctionInfo,
-    objects: &'a [PexObject],
-    strings: &[String],
-) -> Option<&'a PexFunction> {
-    let object = objects
-        .iter()
-        .find(|object| object.name == debug_function.object_name)?;
-    match debug_function.function_type {
-        PexDebugFunctionType::Normal => object
-            .states
-            .iter()
-            .find(|state| state.name == debug_function.state_name)
-            .and_then(|state| {
-                state
-                    .functions
-                    .iter()
-                    .find(|function| function.name == debug_function.function_name)
-            }),
-        kind @ (PexDebugFunctionType::Getter | PexDebugFunctionType::Setter) => {
-            if !string_id_eq(strings, debug_function.state_name, "") {
-                return None;
+    fn debug_key(&self, function: &PexDebugFunctionInfo) -> Option<DebugKey<'_>> {
+        Some((
+            self.resolve_string(function.object_name)?,
+            self.resolve_string(function.state_name)?,
+            self.resolve_string(function.function_name)?,
+            function.function_type,
+        ))
+    }
+
+    /// PEX can store identical text at different string IDs. A second body with
+    /// the same key makes the mapping ambiguous even when the line counts agree.
+    fn debug_targets(&self) -> HashMap<DebugKey<'_>, Option<usize>> {
+        use PexDebugFunctionType::{Getter, Normal, Setter};
+
+        let mut targets = HashMap::new();
+        let mut add = |key, function: &PexFunction| {
+            targets
+                .entry(key)
+                .and_modify(|count| *count = None)
+                .or_insert(Some(function.instructions.len()));
+        };
+        for object in &self.objects {
+            let Some(owner) = self.resolve_string(object.name) else {
+                continue;
+            };
+            for state in &object.states {
+                let Some(state_name) = self.resolve_string(state.name) else {
+                    continue;
+                };
+                for function in &state.functions {
+                    if let Some(name) = self.resolve_string(function.name) {
+                        add((owner, state_name, name, Normal), function);
+                    }
+                }
             }
-            let property = object
-                .properties
-                .iter()
-                .find(|property| property.name == debug_function.function_name)?;
-            if kind == PexDebugFunctionType::Getter {
-                property.read_function.as_ref()
-            } else {
-                property.write_function.as_ref()
+            for property in &object.properties {
+                let Some(name) = self.resolve_string(property.name) else {
+                    continue;
+                };
+                if let Some(getter) = &property.read_function {
+                    add((owner, "", name, Getter), getter);
+                }
+                if let Some(setter) = &property.write_function {
+                    add((owner, "", name, Setter), setter);
+                }
             }
-        },
+        }
+        targets
     }
 }
 
@@ -247,9 +268,42 @@ pub(crate) fn validate_function_for_write(
         validate_string_id(local.name, string_table_len)?;
         validate_string_id(local.type_name, string_table_len)?;
     }
-    ensure_u16("instruction table", function.instructions.len())?;
-    for instruction in &function.instructions {
+    let count = ensure_u16("instruction table", function.instructions.len())?;
+    for (index, instruction) in (0..count).zip(&function.instructions) {
         validate_instruction_for_write(instruction, string_table_len)?;
+        validate_jump(instruction, function.name, index, count)?;
+    }
+    Ok(())
+}
+
+/// Branches count instructions from the jump itself and may land at the exit
+/// immediately after the final instruction. Widen before adding an external i32.
+fn validate_jump(
+    instruction: &PexInstruction,
+    function: PexStringId,
+    index: u16,
+    count: u16,
+) -> Result<(), PexWriteError> {
+    let opcode = instruction.opcode;
+    if !matches!(opcode, PexOpcode::Jmp | PexOpcode::JmpT | PexOpcode::JmpF) {
+        return Ok(());
+    }
+    let Some(&PexValue::Integer(offset)) = instruction.arguments.last() else {
+        return Err(PexWriteError::InvalidJumpOffset {
+            opcode,
+            function,
+            instruction: index,
+        });
+    };
+    let target = i64::from(index) + i64::from(offset);
+    if !(0..=i64::from(count)).contains(&target) {
+        return Err(PexWriteError::JumpTargetOutOfRange {
+            opcode,
+            function,
+            instruction: index,
+            offset,
+            instruction_count: count,
+        });
     }
     Ok(())
 }

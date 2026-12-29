@@ -29,6 +29,18 @@ pub enum PexWriteError {
         expected: usize,
         actual: usize,
     },
+    InvalidJumpOffset {
+        opcode: PexOpcode,
+        function: PexStringId,
+        instruction: u16,
+    },
+    JumpTargetOutOfRange {
+        opcode: PexOpcode,
+        function: PexStringId,
+        instruction: u16,
+        offset: i32,
+        instruction_count: u16,
+    },
     UnexpectedVariadicArguments {
         opcode: PexOpcode,
     },
@@ -70,9 +82,7 @@ impl fmt::Display for PexWriteError {
             Self::UnsupportedVersion { major, minor } => {
                 write!(f, "unsupported Skyrim PEX version {major}.{minor}")
             },
-            Self::CountTooLarge { what, len } => {
-                write!(f, "{what} count {len} exceeds u16::MAX")
-            },
+            Self::CountTooLarge { what, len } => write!(f, "{what} count {len} exceeds u16::MAX"),
             Self::StringTooLong { what, len } => {
                 write!(f, "{what} length {len} exceeds u16::MAX")
             },
@@ -91,6 +101,26 @@ impl fmt::Display for PexWriteError {
             } => write!(
                 f,
                 "opcode {opcode:?} expects {expected} arguments but received {actual}"
+            ),
+            Self::InvalidJumpOffset {
+                opcode,
+                function,
+                instruction,
+            } => write!(
+                f,
+                "{opcode:?} at instruction {instruction} in function {} requires an integer offset",
+                function.index()
+            ),
+            Self::JumpTargetOutOfRange {
+                opcode,
+                function,
+                instruction,
+                offset,
+                instruction_count,
+            } => write!(
+                f,
+                "{opcode:?} at instruction {instruction} in function {} with offset {offset} jumps outside 0..={instruction_count}",
+                function.index()
             ),
             Self::UnexpectedVariadicArguments { opcode } => {
                 write!(f, "opcode {opcode:?} does not accept variadic arguments")
@@ -122,7 +152,7 @@ impl fmt::Display for PexWriteError {
                 function_type,
             } => write!(
                 f,
-                "debug function reference {function_type:?} object={} state={} function={} does not resolve",
+                "debug function reference {function_type:?} object={} state={} function={} does not resolve uniquely",
                 object_name.index(),
                 state_name.index(),
                 function_name.index()

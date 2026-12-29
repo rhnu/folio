@@ -1,11 +1,15 @@
 use super::*;
-use crate::{PexOpcode, PexParameter, PexReadError};
+use crate::{PexParameter, PexReadError};
 
 /// Hand-assembled PEX: one Test.Run function, with a Return None instruction.
 /// Debug records are independent of the production writer.
 fn carrier(lines: &[u16], function: u16) -> Vec<u8> { with_debug_records(&[(function, 0, lines)]) }
 
 fn with_debug_records(records: &[(u16, u8, &[u16])]) -> Vec<u8> {
+    with_instructions(records, 1, &[0x1A, 0])
+}
+
+fn with_instructions(records: &[(u16, u8, &[u16])], count: u16, code: &[u8]) -> Vec<u8> {
     let hex = "
         fa 57 c0 de 03 02 00 01 00 00 00 00 00 00 00 00
         00 00 00 00 00 00
@@ -32,20 +36,148 @@ fn with_debug_records(records: &[(u16, u8, &[u16])]) -> Vec<u8> {
         }
     }
     let body = "
-        00 00 00 01
-        00 01 00 00 00 27
         00 00 00 00 00 00 00 00 00 00
         00 00 00 00 00 01
         00 00 00 01
         00 03 00 02 00 00 00 00 00 00 00
-        00 00 00 00 00 01
-        1a 00
+        00 00 00 00
     ";
-    bytes.extend(
-        body.split_whitespace()
-            .map(|part| u8::from_str_radix(part, 16).unwrap()),
-    );
+    let mut body = body
+        .split_whitespace()
+        .map(|part| u8::from_str_radix(part, 16).unwrap())
+        .collect::<Vec<_>>();
+    body.extend(count.to_be_bytes());
+    body.extend(code);
+    bytes.extend([0, 0, 0, 1, 0, 1]); // No user flags, one object named Test.
+    bytes.extend(u32::try_from(body.len()).unwrap().to_be_bytes());
+    bytes.extend(body);
     bytes
+}
+
+// JMP, JMPT true, JMPF true. Put the branch after NOP to exercise both bounds.
+const BRANCHES: [&[u8]; 3] = [&[20], &[21, 5, 1], &[22, 5, 1]];
+
+fn jump_carrier(branch: &[u8], tag: u8, bits: i32) -> Vec<u8> {
+    let mut code = vec![0];
+    code.extend(branch);
+    code.push(tag);
+    code.extend(bits.to_be_bytes());
+    with_instructions(&[], 2, &code)
+}
+
+#[test]
+fn jumps_can_target_the_first_instruction_themselves_or_the_function_exit() {
+    for branch in BRANCHES {
+        for offset in [-1, 0, 1] {
+            let bytes = jump_carrier(branch, 3, offset);
+            let file = PexFile::read_from_slice(&bytes).unwrap();
+            assert_eq!(file.write_to_vec().unwrap(), bytes);
+        }
+    }
+}
+
+#[test]
+fn jumps_require_an_integer_offset_on_read_and_write() {
+    for branch in BRANCHES {
+        assert!(matches!(
+            PexFile::read_from_slice(&jump_carrier(branch, 4, 0)),
+            Err(PexReadError::InvalidStructure { .. })
+        ));
+        let mut file = PexFile::read_from_slice(&jump_carrier(branch, 3, 0)).unwrap();
+        let jump = &mut file.objects[0].states[0].functions[0].instructions[1];
+        *jump.arguments.last_mut().unwrap() = PexValue::Float(0.0);
+        assert!(matches!(
+            file.write_to_vec(),
+            Err(PexWriteError::InvalidJumpOffset { instruction: 1, .. })
+        ));
+    }
+}
+
+#[test]
+fn jumps_cannot_leave_the_function_or_wrap_around() {
+    for branch in BRANCHES {
+        let mut file = PexFile::read_from_slice(&jump_carrier(branch, 3, 0)).unwrap();
+        for offset in [-2, 2, i32::MIN, i32::MAX] {
+            assert!(matches!(
+                PexFile::read_from_slice(&jump_carrier(branch, 3, offset)),
+                Err(PexReadError::InvalidStructure { .. })
+            ));
+            let jump = &mut file.objects[0].states[0].functions[0].instructions[1];
+            *jump.arguments.last_mut().unwrap() = PexValue::Integer(offset);
+            assert!(matches!(
+                file.write_to_vec(),
+                Err(PexWriteError::JumpTargetOutOfRange { instruction: 1, .. })
+            ));
+        }
+    }
+}
+
+#[test]
+fn debug_references_match_text_but_require_a_unique_body() {
+    let mut file = PexFile::read_from_slice(&carrier(&[17], 3)).unwrap();
+    // The string table of an external file can repeat each name independently.
+    file.strings
+        .extend(["Test".into(), String::new(), "Run".into()]);
+    let record = &mut file.debug_info.as_mut().unwrap().functions[0];
+    record.object_name = PexStringId::new(4);
+    record.state_name = PexStringId::new(5);
+    record.function_name = PexStringId::new(6);
+    let bytes = file.write_to_vec().unwrap();
+    let mut file = PexFile::read_from_slice(&bytes).unwrap();
+    assert_eq!(file.debug_warnings().count(), 0);
+    assert_eq!(file.write_to_vec().unwrap(), bytes);
+
+    let functions = &mut file.objects[0].states[0].functions;
+    let mut other = functions[0].clone();
+    other.name = PexStringId::new(6);
+    functions.push(other);
+    assert!(matches!(
+        file.debug_warnings().next(),
+        Some((_, PexDebugIssue::UnresolvedFunction))
+    ));
+    assert!(matches!(
+        file.write_to_vec(),
+        Err(PexWriteError::InvalidDebugFunctionReference { .. })
+    ));
+}
+
+#[test]
+fn debug_records_distinguish_methods_and_property_accessors() {
+    let records = with_debug_records(&[(3, 0, &[17]), (3, 1, &[18, 19]), (3, 2, &[20])]);
+    let mut file = PexFile::read_from_slice(&records).unwrap();
+    let mut getter = file.objects[0].states[0].functions[0].clone();
+    let mut setter = getter.clone();
+    let int = file.intern("Int").unwrap();
+    getter.return_type_name = int;
+    getter
+        .instructions
+        .insert(0, PexInstruction::new(PexOpcode::Nop, vec![]).unwrap());
+    setter.parameters.push(PexParameter {
+        name: file.intern("value").unwrap(),
+        type_name: int,
+    });
+    file.objects[0].properties.push(PexProperty {
+        name: getter.name,
+        type_name: int,
+        documentation_string: PexStringId::new(0),
+        user_flags: 0,
+        is_readable: true,
+        is_writable: true,
+        is_auto: false,
+        auto_var: None,
+        read_function: Some(getter),
+        write_function: Some(setter),
+    });
+    assert_eq!(file.debug_warnings().count(), 0);
+    file.write_to_vec().unwrap();
+
+    let state = file.intern("Active").unwrap();
+    file.debug_info.as_mut().unwrap().functions[1].state_name = state;
+    let mut warnings = file.debug_warnings();
+    let (record, issue) = warnings.next().unwrap();
+    assert_eq!(record.function_type, PexDebugFunctionType::Getter);
+    assert_eq!(issue, PexDebugIssue::UnresolvedFunction);
+    assert!(warnings.next().is_none());
 }
 
 #[test]

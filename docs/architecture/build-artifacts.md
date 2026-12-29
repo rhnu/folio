@@ -40,9 +40,13 @@ Property layout reflects the analyzed storage contract. Mutable Auto properties 
 
 Build reports retain diagnostics and cache decisions, including argument filling warnings when the build uses cached output.
 
+## PEX branches
+
+The PEX reader and writer require an integer offset as the last operand of `JMP`, `JMPT`, and `JMPF`. Offsets count instructions from the branch itself. For a function with `n` instructions, valid targets are `0..=n`. The position `n` denotes the function exit immediately after the final instruction.
+
 ## PEX debug mappings
 
-The Skyrim assembler can record a function under the empty state even when its source lines belong to a named state. The [reader](../../modules/formats/pex/src/reader.rs) preserves the original records and instructions. [Mapping checks](../../modules/formats/pex/src/validation.rs) use only the recorded object, state, function name and kind. Matching instruction counts alone cannot identify the intended state.
+The Skyrim assembler can record a function under the empty state even when its source lines belong to a named state. The [reader](../../modules/formats/pex/src/reader.rs) preserves the original records and instructions. [Mapping checks](../../modules/formats/pex/src/validation.rs) compare the exact text of the object, state and function names along with the function kind. Duplicate string table entries with identical text are interchangeable. Getters and setters use the property name and the empty state. Multiple matching bodies leave the reference unresolved, even if one has the expected instruction count.
 
 `folio inspect --pex` reports each unresolved function and each nonempty line map whose length differs from the instruction count. Inspection succeeds with these warnings. JSON output includes a `warnings` array with the code, object, state, function, kind, line count and instruction count. The instruction count is null for an unresolved function. Invalid string indices, unknown debug tags, malformed instructions and binary bounds errors still prevent reading.
 
