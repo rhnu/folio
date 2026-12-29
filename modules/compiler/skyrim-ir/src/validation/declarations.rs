@@ -71,7 +71,7 @@ pub(super) fn value_type(
                 && ![Type::Int, Type::Float, Type::Bool, Type::String, Type::None]
                     .iter()
                     .any(|primitive| name.eq_ignore_ascii_case(&primitive.spelling()))
-        }
+        },
         Type::Int | Type::Bool | Type::Float | Type::String => true,
     };
     if !valid {
@@ -229,12 +229,12 @@ fn properties<'a>(script: &'a Script, layout: &mut Layout<'a>, errors: &mut Vec<
                         .variables
                         .get(index)
                         .is_some_and(|field| field.ty.same_type(&property.ty))
-            }
+            },
             Some(_) => false,
             None => {
                 (property.getter.is_some() || property.setter.is_some())
                     && !(property.read_only && property.setter.is_some())
-            }
+            },
         };
         if !valid {
             error(errors, property.source, Kind::InvalidProperty);

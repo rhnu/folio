@@ -74,7 +74,7 @@ impl Builder<'_> {
                     Operand::Unit
                 };
                 self.flow.terminate(Terminator::Return(result), *span);
-            }
+            },
             Statement::Variable { declaration, value } => {
                 let Symbol::Local { name, .. } = &declaration.symbol else {
                     self.issue(
@@ -113,7 +113,7 @@ impl Builder<'_> {
                         self.assign(slot, value, declaration.span);
                     }
                 }
-            }
+            },
             Statement::Assignment {
                 span,
                 target,
@@ -122,7 +122,7 @@ impl Builder<'_> {
             } => self.assignment(*span, &self.body[*target], *value, *compound),
             Statement::Expression(value) => {
                 self.expr(*value);
-            }
+            },
             Statement::While {
                 span,
                 condition,
@@ -138,7 +138,7 @@ impl Builder<'_> {
                     self.flow.terminate(Terminator::Goto(header), *span);
                 }
                 self.flow.enter(end);
-            }
+            },
             Statement::Error(span) => self.issue(
                 "lowering.invalid-statement",
                 "cannot lower an erroneous statement",
@@ -227,7 +227,7 @@ impl Builder<'_> {
                     name: name.clone(),
                     receiver,
                 })
-            }
+            },
             BoundPlace::Element { .. } | BoundPlace::AutoProperty { read_only: true } => None,
         }
     }

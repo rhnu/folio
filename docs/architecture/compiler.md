@@ -43,6 +43,41 @@ Analysis preserves usable local HIR and diagnostics after errors so hover, defin
 
 Analysis checks declaration default values independently of call sites, property access permissions and forms, inherited property conflicts, and named-state callable contracts. Defaults belong to individual parameter positions and may precede required parameters. Named calls can omit those defaulted positions; omitted required positions still follow the configured argument-filling policy. Shared pure declaration validators also check API header facts without compiling dependency function bodies. Generation strictly checks unresolved symbols, error types, and target constraints. The ability to provide editor facts for part of a file does not make that file valid for a build.
 
+## Shared control flow
+
+[Shared MIR](../../modules/compiler/mir/src/lib.rs) builds a graph for each non-native callable in a checked script.
+Both languages use the same [expression](../../modules/compiler/mir/src/build/expression.rs)
+and [statement](../../modules/compiler/mir/src/build/statement.rs) rules.
+Block zero is the entry. Statements, expression tails, loops and short-circuit operators share
+conditional edges and joins. Each continuing arm of an expression-valued `if` writes its result
+to a common local. A returning arm contributes no value to the join.
+The graph keeps symbolic fields, frame identities, typed operands and resolved call dispatch.
+A Folio nullable receiver or narrowing to a non-null reference requires an explicit HIR
+`AssumeSome` proof before the target can erase nullability. Papyrus keeps its own conversion rules.
+
+After an unconditional transfer, disconnected blocks retain the remaining source for target diagnostics.
+Lowering checks those operations separately and discards their instructions, frame slots and target decisions.
+Cancellation abandons the script without publishing a partial graph.
+
+### Inline calls and module helpers
+
+The [expander](../../modules/compiler/mir/src/expand.rs) uses statically selected functions on the current
+script. It recognizes the script's own globals and eligible calls on `Self`. Calls on other instances,
+parent dispatch and state overrides keep their runtime semantics. The [graph splice](../../modules/compiler/mir/src/expand/splice.rs)
+gives each expansion fresh locals, captures evaluated arguments once, restores default-initialized locals
+on every invocation and redirects returns to the caller's continuation. Operations keep their source
+locations and a chain of inline call sites.
+
+Explicit `inline` calls expand first. A cycle of mandatory expansions is an error.
+For an ordinary module helper the compiler estimates the size of its expanded body across **all** call sites.
+Up to 64 graph items in total qualify for expansion. The estimate includes blocks, operations, locals
+and the work needed to capture arguments and handle returns. This keeps small helpers inexpensive even
+when a script calls them repeatedly. Recursive or larger helpers can share a global body in the calling
+script. A separate budget of 65,535 added graph items per script bounds growth through nested calls.
+Exceeding that budget keeps optional calls and rejects mandatory expansion. These are compiler choices
+independent of the VM table limits. Ordinary script functions survive expansion. Module helpers survive
+only if a reachable call from a script member still needs them, directly or through another helper.
+
 ## Target lowering and MIR
 
 The current generation target is the Skyrim SE Papyrus ABI. After type and context checks, each feature use is implemented directly, lowered equivalently, or rejected. Visible APIs, runtime requirements, target instruction capabilities, and build settings remain separate concerns.
@@ -71,50 +106,47 @@ The [language reference](../papyrus.md) and [dialect reference](../papyrus/diale
 
 The [shared project check](../../modules/project/build/src/check.rs) runs the same cancellable
 [lowering](../../modules/compiler/lowering/src/lib.rs) for CLI checks, builds and editor diagnostics.
-Each valid script goes through [MIR validation](../../modules/compiler/mir/src/validation.rs) after argument
-filling, backing field creation and temporary allocation. A successful result is a read-only `ValidatedScript`.
+The [function lowerer](../../modules/compiler/lowering/src/function.rs) allocates physical slots and
+[selects operations](../../modules/compiler/lowering/src/function/operation.rs) for reachable blocks.
+Each script goes through [Skyrim IR validation](../../modules/compiler/skyrim-ir/src/validation.rs)
+after argument filling, backing field creation and temporary allocation. A successful result is a read-only `ValidatedScript`.
 The build retains it through PEX emission. A standalone, editable `Script` must pass validation at the backend boundary.
 [Skyrim VM capacities](../papyrus/runtime.md#runtime-capacities)
-apply to the resulting tables, including accessor frames and the two [generated state methods](../../modules/compiler/mir/src/skyrim.rs).
+apply to the resulting tables, including accessor frames and the two [generated state methods](../../modules/compiler/skyrim-ir/src/skyrim.rs).
 The [roadmap](../planning/roadmap.md#papyrus-conformance) tracks open questions about inherited limits.
 
-[Typed MIR](../../modules/compiler/mir/src/lib.rs) keeps a slot identity for each operand and write destination.
+[Skyrim IR](../../modules/compiler/skyrim-ir/src/lib.rs) keeps a slot identity for each operand and write destination.
 Parameters, locals, fields, inherited fields, `Self` and the state slot remain distinct until PEX encoding.
 Inherited slots retain their declaring owner. A child never emits its parent's storage.
 A frame name that would hide a field is renamed during allocation, preserving the field name used in saved objects.
 Validation checks slot bounds, visibility, types, calls, property access, generated methods and native declarations.
 It checks each block's instructions, branch conditions, return values and successor IDs, including blocks outside the entry path.
 
-Mutable Auto properties use generated backing variables. Initialized AutoReadOnly properties use literal-returning MIR getters and have no backing variable in the emitted object. `Hidden` metadata applies to script/property entries; `Conditional` applies to script/variable entries and reaches mutable Auto backing storage. Configured `UserFlag` definitions retain a resolved bit and declaration scopes, so Property and Variable metadata is routed separately. A read-only property can retain Property-applicable metadata; storage-only flags are rejected because it has no variable. Conditional AutoReadOnly is conservatively rejected while its reference evidence remains unresolved.
-
-The [function lowerer](../../modules/compiler/lowering/src/function.rs) assigns storage and builds a
-[control-flow graph](../../modules/compiler/lowering/src/function/flow.rs). Each non-native function starts at block zero.
-Every block has a return, an unconditional edge or two conditional edges. A join exists only when some path can reach it.
-After unconditional termination, [statement lowering](../../modules/compiler/lowering/src/function/statement.rs)
-still checks the remaining source for target errors in a detached graph. Those instructions, locals and decisions
-never enter the live function. Cancellation abandons the script without publishing partial MIR.
+Mutable Auto properties use generated backing variables. Initialized AutoReadOnly properties use literal-returning Skyrim IR getters and have no backing variable in the emitted object. `Hidden` metadata applies to script/property entries; `Conditional` applies to script/variable entries and reaches mutable Auto backing storage. Configured `UserFlag` definitions retain a resolved bit and declaration scopes, so Property and Variable metadata is routed separately. A read-only property can retain Property-applicable metadata; storage-only flags are rejected because it has no variable. Conditional AutoReadOnly is conservatively rejected while its reference evidence remains unresolved.
 
 ## Evaluation order
 
-Lowering preserves these language guarantees:
+[Call lowering](../../modules/compiler/mir/src/build/call.rs) and expression evaluation preserve source order.
 
 - `&&` and `||` use conditional jumps, so an unselected branch is not evaluated.
-- Arguments are evaluated in source order, then passed in their bound parameter positions. A field slot is captured before a later argument can mutate it, including when an identity expression such as unary plus forwards the slot.
+- Arguments are evaluated in source order, then passed in their bound parameter positions. A field slot is captured before a later argument can invoke code or an accessor. A local or parameter value is captured before a later block can reassign it.
 - Compound assignment evaluates its receiver, array, and index once, preserving the required old value before evaluating the right side.
 - A binary expression captures its left result before evaluating a right side that could overwrite the underlying storage.
 - Implicit Boolean and string conversions become explicit MIR operations attributed to the original expression. A field read through `Self` receives the same contextual conversion as an unqualified read. A difference in type name casing alone requires no cast.
 
-These are evaluation guarantees of the current lowering design, not a guarantee of concurrency atomicity. External property access or another operation that releases an engine instance lock can allow interleaved execution, even when each receiver is evaluated once. See [Engine semantics](../papyrus/runtime.md) for scheduling and reentrancy boundaries.
+These evaluation rules do not make a compound assignment atomic. External property access or another operation that releases an engine instance lock can allow interleaved execution, even when each receiver is evaluated once. See [Engine semantics](../papyrus/runtime.md) for scheduling and reentrancy boundaries.
 
 State methods and array operations are generated as target operations. `GetState` reads the state slot; `GotoState(asNewState)` emits OnEndState, state assignment, OnBeginState, and an explicit void return in that order. Named Find/RFind arguments come from the shared intrinsic signatures. Ordinary native APIs still require visible declarations. The [Papyrus language reference](../papyrus.md) distinguishes reference rules, reference-compiler defects, Folio behavior, and unresolved conformance questions. In particular, reproducing a historical compiler defect is not itself a requirement for equivalent lowering.
 
 ## PEX generation and optimization
 
-Analysis uses the [shared documentation extractor](../../modules/languages/papyrus/src/documentation.rs) for script, property, function and event declarations. HIR and MIR share each script's local member documentation by source span and namespace. Explicit accessors keep their own documentation. An `AutoReadOnly` getter shares its property's span but has no callable documentation. Generated state methods keep their built-in descriptions. PEX output uses empty strings for undocumented declarations independently of debug line settings. The build key includes the source text, while documentation on external declarations stays outside the dependency signature.
+Analysis uses the [shared documentation extractor](../../modules/languages/papyrus/src/documentation.rs) for script, property, function and event declarations. HIR and Skyrim IR share each script's local member documentation by source span and namespace. Explicit accessors keep their own documentation. An `AutoReadOnly` getter shares its property's span but has no callable documentation. Generated state methods keep their built-in descriptions. PEX output uses empty strings for undocumented declarations independently of debug line settings. The build key includes the source text, while documentation on external declarations stays outside the dependency signature.
 
-The [PEX backend](../../modules/backends/pex/src/lib.rs) rechecks the MIR supplied by its caller and maps typed slots to identifiers. It consumes bound calls and generated methods directly. The [instruction encoder](../../modules/backends/pex/src/instructions.rs) omits jumps to the next block. A conditional edge may require one or two instructions. It patches relative offsets using the actual instruction positions after every block start is known. Debug line entries follow emitted instructions and retain the original source spans. The independent [PEX codec](../../modules/formats/pex/src/lib.rs) rejects unsupported game IDs, versions, and opcodes. It checks accessor type names by their case-insensitive spelling across string table entries. [External inspection](build-artifacts.md#external-pex) can read structurally valid files even when their counts exceed a packed VM field.
+The [PEX backend](../../modules/backends/pex/src/lib.rs) accepts validated Skyrim IR or validates a standalone script and maps typed slots to identifiers. It consumes bound calls and generated methods directly. The [instruction encoder](../../modules/backends/pex/src/instructions.rs) omits jumps to the next block. A conditional edge may require one or two instructions. It patches relative offsets using the actual instruction positions after every block start is known. Debug line entries follow emitted instructions. The Skyrim debug format has one source file per script.
+If a function declaration or emitted operation comes from another file, including an inlined helper,
+the backend omits the entire line table for that function. Other functions retain their mappings. The independent [PEX codec](../../modules/formats/pex/src/lib.rs) rejects unsupported game IDs, versions, and opcodes. It checks accessor type names by their case-insensitive spelling across string table entries. [External inspection](build-artifacts.md#external-pex) can read structurally valid files even when their counts exceed a packed VM field.
 
-Current optimization is limited to generation cleanup justified by semantic checks. Before emitting a call, lowering checks which remaining arguments can invoke code or read an accessor. It captures a field operand before such an argument and passes stable frame values directly. A trailing void `RETURN` is added only when MIR control flow can still reach the end of the function. These decisions do not depend on debug line mappings and do not change argument or compound assignment evaluation counts. `build.profile` does not currently select an optimization level.
+A trailing void `RETURN` is added only when MIR control flow can still reach the end of the function. Expansion decisions and evaluation order are independent of debug line mappings. `build.profile` does not currently select an optimization level.
 
 [Builds and artifacts](build-artifacts.md) defines PEX byte caching and output publication.
 
@@ -124,6 +156,9 @@ Current optimization is limited to generation cleanup justified by semantic chec
 
 The [member compiler](../../modules/project/build/src/patch.rs) takes the surrounding declarations, storage and callable signature from the original object. Project inputs supply external declarations. [Semantic analysis](../../modules/compiler/analysis/src/semantic/member.rs) binds the selected body, with diagnostics mapped to the supplied text. Parameters must keep their order and types, the return type and dispatch mode must match, and the target must have a replaceable implementation. A native declaration has no such body.
 
-[Lowering](../../modules/compiler/lowering/src/member.rs) uses the existing field, backing-variable and parameter slots. The backend validates the new MIR and replaces the locals and instructions, appending any new strings. Other bodies need no source representation. The compiler clears an obsolete, uniquely associated debug line map with a warning. Duplicate associations are an error. A same-named record in another state stays with its original state.
+[Member lowering](../../modules/compiler/lowering/src/member.rs) builds the selected body's shared control flow
+in isolation. It uses the same target operation selection and existing field, backing-variable and parameter slots.
+[Member validation](../../modules/compiler/skyrim-ir/src/validation.rs) checks the replacement in that layout.
+The backend consumes the validated member and replaces the locals and instructions, appending any new strings. Other bodies need no source representation. The compiler clears an obsolete, uniquely associated debug line map with a warning. Duplicate associations are an error. A same-named record in another state stays with its original state.
 
 Before saving, the CLI reads the encoded result again and [checks the changes](../../modules/tooling/pex/src/diff.rs) against the original, including the other bodies, signatures, debug data and storage. It rechecks the project, PEX and PSC inputs. The result is a [separate loose artifact](build-artifacts.md#output-ownership-and-recovery). Interface or storage changes require a full project build.

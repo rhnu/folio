@@ -65,20 +65,25 @@ fn lowering_preserves_the_default_string_allocation() {
 
 #[test]
 fn external_literal_trivia_is_normalized_before_target_values() {
+    // The frontend supplies the original spelling alongside the isolated
+    // token. Target values must come from that token even when the two differ.
+    let normalized = |source: &str, token: &str| {
+        folio_hir::Constant::from_normalized(source.to_owned(), Some(token))
+    };
     assert_eq!(
-        constant(&"- ;/ note /; 0x10".into(), &Type::Int),
+        constant(&normalized("- ;/ note /; 0x10", "-0x10"), &Type::Int),
         Some(Value::Int(-16))
     );
     assert_eq!(
-        constant(&"- 1.5".into(), &Type::Float),
+        constant(&normalized("- 1.5", "-1.5"), &Type::Float),
         Some(Value::Float(-1.5))
     );
     assert_eq!(
-        constant(&" True ".into(), &Type::Bool),
+        constant(&normalized(" True ", "True"), &Type::Bool),
         Some(Value::Bool(true))
     );
     assert_eq!(
-        constant(&" \"a b\" ".into(), &Type::String),
+        constant(&normalized(" \"a b\" ", "\"a b\""), &Type::String),
         Some(Value::String("a b".into()))
     );
 }
@@ -569,6 +574,15 @@ fn override_signatures_compare_script_and_array_types_case_insensitively() {
     source.parent = Some(name("Base"));
     source.ancestor_members.push(vec![inherited].into());
     let mut diagnostics = Vec::new();
+    validate_function_shapes(&source, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    // Imported Papyrus contracts carry no nullability marker. Either language
+    // may supply the derived implementation in a mixed project.
+    for member in source.members_mut() {
+        member.ty = Type::Nullable(Box::new(member.ty.clone()));
+        member.parameters[0].ty = Type::Nullable(Box::new(member.parameters[0].ty.clone()));
+    }
     validate_function_shapes(&source, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 

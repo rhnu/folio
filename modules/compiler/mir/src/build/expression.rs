@@ -15,151 +15,7 @@ impl Builder<'_> {
             return None;
         }
         let expr = &self.body[id];
-        let value = match &expr.kind {
-            ExpressionKind::Missing => {
-                self.issue(
-                    "lowering.invalid-expression",
-                    "cannot lower an erroneous expression",
-                    expr.span,
-                );
-                return None;
-            }
-            ExpressionKind::Literal(literal) => {
-                if literal.value().is_none() {
-                    self.issue("target.invalid-literal", "invalid literal", expr.span);
-                    return None;
-                }
-                if matches!(literal.value(), Some(folio_hir::ConstantValue::None)) {
-                    self.check_presence(&Type::None, &expr.ty, expr.span);
-                }
-                Operand::Constant {
-                    literal: literal.clone(),
-                    ty: expr.ty.clone(),
-                }
-            }
-            ExpressionKind::Reference(_) | ExpressionKind::Member { .. } => self.reference(expr)?,
-            ExpressionKind::Place(_) => self.read(expr)?,
-            ExpressionKind::Parenthesized(inner) => {
-                self.check_presence(self.body[*inner].result_type(), &expr.ty, expr.span);
-                self.expr(*inner)?
-            }
-            ExpressionKind::AssumeSome(inner) => {
-                if !matches!(self.body[*inner].result_type(),Type::Nullable(ty) if ty.same_type(&expr.ty))
-                {
-                    self.issue(
-                        "lowering.invalid-presence",
-                        "presence proof does not match the reference type",
-                        expr.span,
-                    );
-                    return None;
-                }
-                self.expr(*inner)?
-            }
-            ExpressionKind::Block { statements, tail } => {
-                self.statements(statements);
-                if !self.flow.is_open() {
-                    if let Some(tail) = tail {
-                        self.begin();
-                        self.expr(*tail);
-                        self.end_detached(expr.span);
-                    }
-                    return None;
-                }
-                if let Some(tail) = tail {
-                    self.check_presence(self.body[*tail].result_type(), &expr.ty, expr.span);
-                    self.expr(*tail)?
-                } else if expr.ty == Type::Void {
-                    Operand::Unit
-                } else {
-                    self.issue(
-                        "lowering.missing-value",
-                        "a continuing block needs a tail value",
-                        expr.span,
-                    );
-                    return None;
-                }
-            }
-            ExpressionKind::If {
-                condition,
-                then_branch,
-                else_if,
-                else_branch,
-            } => self.conditional(expr, *condition, *then_branch, else_if, *else_branch)?,
-            ExpressionKind::Unary { operator, operand } => self.unary(expr, *operator, *operand)?,
-            ExpressionKind::Binary {
-                operator,
-                left,
-                right,
-            } if matches!(operator.kind, BinaryOperator::And | BinaryOperator::Or) => {
-                self.short_circuit(expr, *operator, *left, *right)?
-            }
-            ExpressionKind::Binary {
-                operator,
-                left,
-                right,
-            } => {
-                let operand_type = self.body[*left].result_type().clone();
-                let left = self.operand(*left, self.effects(*right).max(Effect::Call))?;
-                let right = self.expr(*right)?;
-                self.compute(
-                    &expr.ty,
-                    Rvalue::Binary {
-                        operator: *operator,
-                        operand_type,
-                        left,
-                        right,
-                        compound: false,
-                    },
-                    expr.span,
-                )
-            }
-            ExpressionKind::Cast { value, target } => {
-                self.check_presence(self.body[*value].result_type(), target, expr.span);
-                let value = self.expr(*value)?;
-                self.compute(
-                    target,
-                    Rvalue::Cast {
-                        value,
-                        implicit: false,
-                    },
-                    expr.span,
-                )
-            }
-            ExpressionKind::ArrayLength { array, .. } => {
-                self.check_receiver(*array);
-                let array = self.expr(*array)?;
-                self.compute(&Type::Int, Rvalue::ArrayLength(array), expr.span)
-            }
-            ExpressionKind::NewArray {
-                element_type,
-                length,
-            } => {
-                let bound = &self.body[*length];
-                let length = self.expr(*length)?;
-                self.compute(
-                    &expr.ty,
-                    Rvalue::NewArray {
-                        element: element_type.clone(),
-                        length_span: bound.span,
-                        length,
-                        literal: matches!(bound.kind, ExpressionKind::Literal(_)),
-                    },
-                    expr.span,
-                )
-            }
-            ExpressionKind::Call {
-                target,
-                arguments,
-                parameter_defaults,
-                ..
-            } => {
-                let Some(target) = target else {
-                    self.issue("lowering.unbound-call", "call target is unbound", expr.span);
-                    return None;
-                };
-                self.call(expr, target, arguments, parameter_defaults)?
-            }
-        };
+        let value = self.value(expr)?;
         if expr.ty == Type::Never {
             self.issue(
                 "lowering.invalid-divergence",
@@ -184,6 +40,169 @@ impl Builder<'_> {
         } else {
             Some(value)
         }
+    }
+
+    /// Evaluate the expression before applying its contextual conversion.
+    fn value(&mut self, expr: &ExpressionFact) -> Option<Operand> {
+        Some(match &expr.kind {
+            ExpressionKind::Missing => {
+                self.issue(
+                    "lowering.invalid-expression",
+                    "cannot lower an erroneous expression",
+                    expr.span,
+                );
+                return None;
+            },
+            ExpressionKind::Literal(literal) => {
+                if literal.value().is_none() {
+                    self.issue("target.invalid-literal", "invalid literal", expr.span);
+                    return None;
+                }
+                if matches!(literal.value(), Some(folio_hir::ConstantValue::None)) {
+                    self.check_presence(&Type::None, &expr.ty, expr.span);
+                }
+                Operand::Constant {
+                    literal: literal.clone(),
+                    ty: expr.ty.clone(),
+                }
+            },
+            ExpressionKind::Reference(_) | ExpressionKind::Member { .. } => self.reference(expr)?,
+            ExpressionKind::Place(_) => self.read(expr)?,
+            ExpressionKind::Parenthesized(inner) => {
+                self.check_presence(self.body[*inner].result_type(), &expr.ty, expr.span);
+                self.expr(*inner)?
+            },
+            ExpressionKind::AssumeSome(inner) => self.assume_some(expr, *inner)?,
+            ExpressionKind::Block { statements, tail } => {
+                self.block_value(expr, statements, *tail)?
+            },
+            ExpressionKind::If {
+                condition,
+                then_branch,
+                else_if,
+                else_branch,
+            } => self.conditional(expr, *condition, *then_branch, else_if, *else_branch)?,
+            ExpressionKind::Unary { operator, operand } => self.unary(expr, *operator, *operand)?,
+            ExpressionKind::Binary {
+                operator,
+                left,
+                right,
+            } => self.binary(expr, *operator, *left, *right)?,
+            ExpressionKind::Cast { value, target } => {
+                self.check_presence(self.body[*value].result_type(), target, expr.span);
+                let value = self.expr(*value)?;
+                self.compute(
+                    target,
+                    Rvalue::Cast {
+                        value,
+                        implicit: false,
+                    },
+                    expr.span,
+                )
+            },
+            ExpressionKind::ArrayLength { array, .. } => {
+                self.check_receiver(*array);
+                let array = self.expr(*array)?;
+                self.compute(&Type::Int, Rvalue::ArrayLength(array), expr.span)
+            },
+            ExpressionKind::NewArray {
+                element_type,
+                length,
+            } => {
+                let bound = &self.body[*length];
+                let length = self.expr(*length)?;
+                self.compute(
+                    &expr.ty,
+                    Rvalue::NewArray {
+                        element: element_type.clone(),
+                        length_span: bound.span,
+                        length,
+                        literal: matches!(bound.kind, ExpressionKind::Literal(_)),
+                    },
+                    expr.span,
+                )
+            },
+            ExpressionKind::Call {
+                target,
+                arguments,
+                parameter_defaults,
+                ..
+            } => {
+                let Some(target) = target else {
+                    self.issue("lowering.unbound-call", "call target is unbound", expr.span);
+                    return None;
+                };
+                self.call(expr, target, arguments, parameter_defaults)?
+            },
+        })
+    }
+
+    fn assume_some(&mut self, expr: &ExpressionFact, inner: ExprId) -> Option<Operand> {
+        if !matches!(self.body[inner].result_type(), Type::Nullable(ty) if ty.same_type(&expr.ty)) {
+            self.issue(
+                "lowering.invalid-presence",
+                "presence proof does not match the reference type",
+                expr.span,
+            );
+            return None;
+        }
+        self.expr(inner)
+    }
+
+    fn block_value(
+        &mut self,
+        expr: &ExpressionFact,
+        statements: &[folio_hir::StmtId],
+        tail: Option<ExprId>,
+    ) -> Option<Operand> {
+        self.statements(statements);
+        if !self.flow.is_open() {
+            if let Some(tail) = tail {
+                self.begin();
+                self.expr(tail);
+                self.end_detached(expr.span);
+            }
+            return None;
+        }
+        if let Some(tail) = tail {
+            self.check_presence(self.body[tail].result_type(), &expr.ty, expr.span);
+            self.expr(tail)
+        } else if expr.ty == Type::Void {
+            Some(Operand::Unit)
+        } else {
+            self.issue(
+                "lowering.missing-value",
+                "a continuing block needs a tail value",
+                expr.span,
+            );
+            None
+        }
+    }
+
+    fn binary(
+        &mut self,
+        expr: &ExpressionFact,
+        operator: BinaryOperatorToken,
+        left: ExprId,
+        right: ExprId,
+    ) -> Option<Operand> {
+        if matches!(operator.kind, BinaryOperator::And | BinaryOperator::Or) {
+            return self.short_circuit(expr, operator, left, right);
+        }
+        let operand_type = self.body[left].result_type().clone();
+        let left = self.operand(left, self.effects(right).max(Effect::Call))?;
+        let right = self.expr(right)?;
+        Some(self.compute(
+            &expr.ty,
+            Rvalue::Binary {
+                operator,
+                operand_type,
+                left,
+                right,
+                compound: false,
+            },
+            expr.span,
+        ))
     }
 
     fn unary(
@@ -317,7 +336,7 @@ impl Builder<'_> {
         let (code, message) = match expr.binding.as_ref().map(|binding| &binding.symbol) {
             Some(Symbol::Script(_)) if expr.receiver_kind() == ReceiverKind::SelfRef => {
                 return Some(Operand::SelfRef);
-            }
+            },
             Some(Symbol::ParentReceiver { .. }) => (
                 "lowering.parent-value",
                 "Parent is only a function call receiver",

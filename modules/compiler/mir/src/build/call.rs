@@ -1,11 +1,12 @@
 //! Evaluate receiver and arguments in source order. The call itself contains
 //! only stable operands in declaration order, with omitted defaults filled in.
-use super::{Builder, Effect};
-use crate::{Dispatch, Operand, Rvalue};
 use folio_hir::{
     Argument, CallTarget, Constant, Dispatch as BoundDispatch, ExprId, ExpressionFact,
     ExpressionKind, Place, Type,
 };
+
+use super::{Builder, Effect};
+use crate::{Dispatch, Operand, Rvalue};
 
 impl Builder<'_> {
     pub(super) fn effects(&self, id: ExprId) -> Effect {
@@ -16,7 +17,7 @@ impl Builder<'_> {
                 } else {
                     Effect::Write
                 }
-            }
+            },
             ExpressionKind::If {
                 condition,
                 then_branch,
@@ -32,15 +33,26 @@ impl Builder<'_> {
                 )
                 .max(else_branch.map_or(Effect::Pure, |id| self.effects(id))),
             ExpressionKind::Call {
-                callee, arguments, ..
-            } => arguments
-                .iter()
-                .fold(Effect::Call.max(self.effects(*callee)), |effect, arg| {
-                    effect.max(self.effects(arg.value))
-                }),
+                target, arguments, ..
+            } => {
+                // The bound dispatch owns evaluation of the receiver. The
+                // syntactic callee can be a bare name even for a bound method.
+                let receiver = match target.as_ref().map(|target| &target.dispatch) {
+                    Some(
+                        BoundDispatch::Method { receiver: Some(id) }
+                        | BoundDispatch::ArrayFind { array: id, .. },
+                    ) => self.effects(*id),
+                    _ => Effect::Pure,
+                };
+                arguments
+                    .iter()
+                    .fold(Effect::Call.max(receiver), |effect, arg| {
+                        effect.max(self.effects(arg.value))
+                    })
+            },
             ExpressionKind::Place(Place::Property { receiver }) => {
                 receiver.map_or(Effect::Call, |id| self.effects(id).max(Effect::Call))
-            }
+            },
             ExpressionKind::Binary { left, right, .. }
             | ExpressionKind::Place(Place::Element {
                 array: left,
@@ -58,6 +70,30 @@ impl Builder<'_> {
             | ExpressionKind::Reference(_)
             | ExpressionKind::Missing => Effect::Pure,
         }
+    }
+
+    fn dispatch(&mut self, dispatch: &BoundDispatch, effect: Effect) -> Option<Dispatch> {
+        Some(match dispatch {
+            BoundDispatch::Method { receiver } => Dispatch::Method {
+                receiver: if let Some(id) = receiver {
+                    self.check_receiver(*id);
+                    self.operand(*id, effect)?
+                } else {
+                    Operand::SelfRef
+                },
+            },
+            BoundDispatch::Parent => Dispatch::Parent,
+            BoundDispatch::Global { script } => Dispatch::Global {
+                script: script.clone(),
+            },
+            BoundDispatch::ArrayFind { array, reverse } => {
+                self.check_receiver(*array);
+                Dispatch::ArrayFind {
+                    array: self.operand(*array, effect)?,
+                    reverse: *reverse,
+                }
+            },
+        })
     }
 
     pub(super) fn call(
@@ -83,27 +119,7 @@ impl Builder<'_> {
                 effect = effect.max(self.effects(arg.value));
             }
         }
-        let dispatch = match &target.dispatch {
-            BoundDispatch::Method { receiver } => Dispatch::Method {
-                receiver: if let Some(id) = receiver {
-                    self.check_receiver(*id);
-                    self.operand(*id, effect)?
-                } else {
-                    Operand::SelfRef
-                },
-            },
-            BoundDispatch::Parent => Dispatch::Parent,
-            BoundDispatch::Global { script } => Dispatch::Global {
-                script: script.clone(),
-            },
-            BoundDispatch::ArrayFind { array, reverse } => {
-                self.check_receiver(*array);
-                Dispatch::ArrayFind {
-                    array: self.operand(*array, effect)?,
-                    reverse: *reverse,
-                }
-            }
-        };
+        let dispatch = self.dispatch(&target.dispatch, effect)?;
         let mut ordered = vec![None; target.parameters.len()];
         for (arg, effects) in arguments.iter().zip(after) {
             let actual = &self.body[arg.value];
@@ -121,7 +137,11 @@ impl Builder<'_> {
             let operand = self.operand(arg.value, effects)?;
             let expected = &target.parameters[slot];
             self.check_presence(actual.result_type(), expected, actual.span);
-            if !actual.result_type().same_type(expected) {
+            // T and T? use the same runtime representation. A subtype
+            // conversion still needs an explicit conversion in the HIR.
+            let widening = matches!(expected, Type::Nullable(ty)
+                if actual.result_type() == &Type::None || actual.result_type().same_type(ty));
+            if !widening && !actual.result_type().same_type(expected) {
                 self.issue(
                     "lowering.call-type",
                     "argument lacks the required conversion",

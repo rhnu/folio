@@ -36,15 +36,14 @@ fn target_type(ty: &Type) -> Option<MirType> {
         Type::Script(name) => MirType::Object(name.clone()),
         Type::Nullable(item) if matches!(**item, Type::Script(_) | Type::Array(_)) => {
             target_type(item)?
-        }
-        Type::Array(item)
-            if !matches!(
-                **item,
-                Type::Void | Type::None | Type::Array(_) | Type::Error
-            ) =>
-        {
-            MirType::Array(Box::new(target_type(item)?))
-        }
+        },
+        Type::Array(item) => {
+            let element = target_type(item)?;
+            if matches!(element, MirType::None | MirType::Array(_)) {
+                return None;
+            }
+            MirType::Array(Box::new(element))
+        },
         _ => return None,
     })
 }
@@ -54,9 +53,7 @@ fn target_type(ty: &Type) -> Option<MirType> {
     clippy::cast_precision_loss,
     reason = "Papyrus Int-to-Float conversion uses VM single-precision rounding"
 )]
-fn papyrus_float(value: i32) -> f32 {
-    value as f32
-}
+fn papyrus_float(value: i32) -> f32 { value as f32 }
 
 fn constant(literal: &folio_hir::Constant, ty: &Type) -> Option<Value> {
     use folio_hir::ConstantValue;
@@ -153,7 +150,14 @@ pub fn try_lower_script(
     }
     validate_function_shapes(source, &mut errors);
     lower_members(source, user_flags, &mut script, &mut errors, cancelled)?;
-    let program = folio_mir::build(source, cancelled)?;
+    let program = match folio_mir::build(source, cancelled) {
+        Ok(program) => program,
+        Err(LoweringError::Rejected(issues)) => {
+            errors.extend(issues);
+            return Err(LoweringError::Rejected(errors));
+        },
+        Err(LoweringError::Cancelled) => return Err(LoweringError::Cancelled),
+    };
     lower_bodies(
         source,
         &program,
@@ -314,6 +318,13 @@ pub use member::{MemberStorage, lower_member};
 mod script;
 use script::{lower_bodies, lower_members};
 
+/// Frontends check the source contracts. At this boundary an inherited
+/// Papyrus reference and a nullable Folio reference share one ABI type.
+fn same_abi_type(left: &Type, right: &Type) -> bool {
+    matches!((target_type(left), target_type(right)),
+        (Some(left), Some(right)) if left.same_type(&right))
+}
+
 fn validate_function_shapes(source: &folio_hir::Script, errors: &mut Vec<Diagnostic>) {
     // An instance name has one signature across all states and its ancestor chain.
     let mut functions = HashMap::new();
@@ -348,13 +359,13 @@ fn validate_function_shapes(source: &folio_hir::Script, errors: &mut Vec<Diagnos
             && let Some(other) = functions.get(&name.to_ascii_lowercase())
             && member.symbol != other.symbol
             && (event != matches!(other.kind, MemberKind::Function { event: true, .. })
-                || !member.ty.same_type(&other.ty)
+                || !same_abi_type(&member.ty, &other.ty)
                 || member.parameters.len() != other.parameters.len()
                 || member
                     .parameters
                     .iter()
                     .zip(&other.parameters)
-                    .any(|(left, right)| !left.ty.same_type(&right.ty)))
+                    .any(|(left, right)| !same_abi_type(&left.ty, &right.ty)))
         {
             errors.push(reject(
                 "target.override-signature",

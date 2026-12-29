@@ -20,7 +20,7 @@ impl Verifier<'_, '_> {
                 };
                 self.destination(*dest, &ty);
                 self.require(value, &ty, "unary operand");
-            }
+            },
             Op::Binary {
                 operator,
                 dest,
@@ -55,7 +55,7 @@ impl Verifier<'_, '_> {
                 self.destination(*dest, &Type::Int);
                 let array = self.value(array);
                 self.element(array.as_deref());
-            }
+            },
             Op::ArrayGet { dest, array, index } => {
                 let ty = self.slot(*dest, Access::Write);
                 self.require(index, &Type::Int, "array index");
@@ -63,7 +63,7 @@ impl Verifier<'_, '_> {
                 if let (Some(element), Some(ty)) = (self.element(array.as_deref()), ty) {
                     expect_type(self.errors, self.at, "array read", element, &ty);
                 }
-            }
+            },
             Op::ArraySet {
                 array,
                 index,
@@ -71,7 +71,7 @@ impl Verifier<'_, '_> {
             } => {
                 self.require(index, &Type::Int, "array index");
                 self.array_item(array, value);
-            }
+            },
             Op::ArrayFind {
                 dest,
                 array,
@@ -82,7 +82,7 @@ impl Verifier<'_, '_> {
                 self.destination(*dest, &Type::Int);
                 self.require(start, &Type::Int, "array search start");
                 self.array_item(array, value);
-            }
+            },
         }
     }
 
@@ -145,7 +145,7 @@ impl Verifier<'_, '_> {
                     }
                 }
                 return;
-            }
+            },
         };
         self.destination(dest, &ty);
         self.require(left, &ty, "left operand");
@@ -182,7 +182,7 @@ fn castable(from: &Type, to: &Type) -> bool {
         Type::String => !matches!(from, Type::None),
         Type::Int | Type::Float => {
             matches!(from, Type::Bool | Type::Int | Type::Float | Type::String)
-        }
+        },
         Type::Object(_) => matches!(from, Type::Object(_) | Type::None),
         Type::Array(_) => matches!(from, Type::None) || from.same_type(to),
     }

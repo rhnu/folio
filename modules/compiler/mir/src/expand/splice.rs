@@ -1,12 +1,14 @@
 //! Replace a call with the callee's graph. Its parameters and frame become
 //! new caller locals, and every return transfers to a common continuation.
+use std::collections::{BTreeMap, BTreeSet};
+
+use folio_hir::{MemberId, Script, Type};
+
 use super::Calls;
 use crate::{
     BasicBlock, BlockId, Body, Dispatch, Error, Expansion, ExpansionId, Instruction, Local,
     LocalId, Op, Operand, Place, Rvalue, Storage, Terminator, issue,
 };
-use folio_hir::{MemberId, Script, Type};
-use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn expand(
     caller: &mut Body,
@@ -45,115 +47,7 @@ pub(super) fn expand(
             if cancelled() {
                 return Err(Error::Cancelled);
             }
-            let body = &bodies[&id];
-            let Op::Compute {
-                dest,
-                value: Rvalue::Call { arguments, .. },
-            } = item.op
-            else {
-                unreachable!("only call operations can have a selected callee")
-            };
-            let member = &source.members[id.0];
-            if arguments.len() != member.parameters.len() {
-                return Err(Error::Rejected(vec![issue(
-                    "lowering.inline-arity",
-                    "argument count does not match the inline declaration",
-                    item.source,
-                )]));
-            }
-            let expansion = ExpansionId(caller.expansions.len());
-            caller.expansions.push(Expansion {
-                member: id,
-                call_site: item.source,
-                parent: item.expansion,
-            });
-            let frame = Frame {
-                params: caller.locals.len(),
-                locals: caller.locals.len() + arguments.len(),
-                start: caller.blocks.len(),
-                expansion,
-            };
-            let mut prefix = Vec::new();
-            for (arg, param) in arguments.into_iter().zip(&member.parameters) {
-                // Caller computation is complete. Copy even mutable parameters
-                // so assignments in a callee cannot escape through an argument.
-                let slot = LocalId(caller.locals.len());
-                caller.locals.push(Local {
-                    name: None,
-                    ty: param.ty.clone(),
-                    span: param.span,
-                    needs_default: false,
-                });
-                prefix.push(store(slot, arg, item.source, Some(expansion)));
-            }
-            for local in &body.locals {
-                if local.needs_default {
-                    prefix.push(store(
-                        LocalId(caller.locals.len()),
-                        Operand::Default(local.ty.clone()),
-                        local.span,
-                        Some(expansion),
-                    ));
-                }
-                // Already given an explicit per-invocation default above.
-                caller.locals.push(Local {
-                    needs_default: false,
-                    ..local.clone()
-                });
-            }
-            caller
-                .expansions
-                .extend(body.expansions.iter().map(|origin| Expansion {
-                    parent: Some(frame.origin(origin.parent)),
-                    ..origin.clone()
-                }));
-            let block = &mut caller.blocks[current.0];
-            block.instructions.extend(prefix);
-            block.terminator = Terminator::Goto(BlockId(frame.start));
-            block.source = item.source;
-            block.expansion = item.expansion;
-            let join = BlockId(frame.start + body.blocks.len());
-            for template in &body.blocks {
-                let mut block = template.clone();
-                for instruction in &mut block.instructions {
-                    frame.operation(&mut instruction.op);
-                    instruction.expansion = Some(frame.origin(instruction.expansion));
-                }
-                block.expansion = Some(frame.origin(block.expansion));
-                match &mut block.terminator {
-                    Terminator::Return(value) => {
-                        if member.ty != Type::Void {
-                            frame.operand(value);
-                            block.instructions.push(store(
-                                dest,
-                                std::mem::replace(value, Operand::Unit),
-                                block.source,
-                                block.expansion,
-                            ));
-                        }
-                        block.terminator = Terminator::Goto(join);
-                    }
-                    Terminator::Branch {
-                        condition,
-                        when_true,
-                        when_false,
-                    } => {
-                        frame.operand(condition);
-                        when_true.0 += frame.start;
-                        when_false.0 += frame.start;
-                    }
-                    Terminator::Goto(target) => target.0 += frame.start,
-                    Terminator::Unreachable => {}
-                }
-                caller.blocks.push(block);
-            }
-            caller.blocks.push(BasicBlock {
-                instructions: Vec::new(),
-                terminator: Terminator::Unreachable,
-                source: item.source,
-                expansion: item.expansion,
-            });
-            current = join;
+            current = splice(caller, current, source, id, &bodies[&id], item)?;
         }
         let block = &mut caller.blocks[current.0];
         block.terminator = end;
@@ -161,6 +55,95 @@ pub(super) fn expand(
         block.expansion = end_origin;
     }
     Ok(())
+}
+
+/// Split the current block at a call and return the continuation into which
+/// the caller's remaining operations will be placed.
+fn splice(
+    caller: &mut Body,
+    current: BlockId,
+    source: &Script,
+    id: MemberId,
+    body: &Body,
+    item: Instruction,
+) -> Result<BlockId, Error> {
+    let Op::Compute {
+        dest,
+        value: Rvalue::Call { arguments, .. },
+    } = item.op
+    else {
+        unreachable!("only call operations can have a selected callee")
+    };
+    let member = &source.members[id.0];
+    if arguments.len() != member.parameters.len() {
+        return Err(Error::Rejected(vec![issue(
+            "lowering.inline-arity",
+            "argument count does not match the inline declaration",
+            item.source,
+        )]));
+    }
+    let expansion = ExpansionId(caller.expansions.len());
+    caller.expansions.push(Expansion {
+        member: id,
+        call_site: item.source,
+        parent: item.expansion,
+    });
+    let frame = Frame {
+        params: caller.locals.len(),
+        locals: caller.locals.len() + arguments.len(),
+        start: caller.blocks.len(),
+        expansion,
+    };
+    let prefix = &mut caller.blocks[current.0].instructions;
+    for (arg, param) in arguments.into_iter().zip(&member.parameters) {
+        // Caller computation is complete. Copy even mutable parameters
+        // so assignments in a callee cannot escape through an argument.
+        let slot = LocalId(caller.locals.len());
+        caller.locals.push(Local {
+            name: None,
+            ty: param.ty.clone(),
+            span: param.span,
+            needs_default: false,
+        });
+        prefix.push(store(slot, arg, item.source, Some(expansion)));
+    }
+    for local in &body.locals {
+        if local.needs_default {
+            prefix.push(store(
+                LocalId(caller.locals.len()),
+                Operand::Default(local.ty.clone()),
+                local.span,
+                Some(expansion),
+            ));
+        }
+        // Already given an explicit per-invocation default above.
+        caller.locals.push(Local {
+            needs_default: false,
+            ..local.clone()
+        });
+    }
+    caller
+        .expansions
+        .extend(body.expansions.iter().map(|origin| Expansion {
+            parent: Some(frame.origin(origin.parent)),
+            ..origin.clone()
+        }));
+    let block = &mut caller.blocks[current.0];
+    block.terminator = Terminator::Goto(BlockId(frame.start));
+    block.source = item.source;
+    block.expansion = item.expansion;
+    let join = BlockId(frame.start + body.blocks.len());
+    let result = (member.ty != Type::Void).then_some(dest);
+    for template in &body.blocks {
+        caller.blocks.push(frame.copy_block(template, result, join));
+    }
+    caller.blocks.push(BasicBlock {
+        instructions: Vec::new(),
+        terminator: Terminator::Unreachable,
+        source: item.source,
+        expansion: item.expansion,
+    });
+    Ok(join)
 }
 
 fn store(
@@ -187,6 +170,46 @@ struct Frame {
 }
 
 impl Frame {
+    fn copy_block(
+        &self,
+        template: &BasicBlock,
+        result: Option<LocalId>,
+        join: BlockId,
+    ) -> BasicBlock {
+        let mut block = template.clone();
+        for instruction in &mut block.instructions {
+            self.operation(&mut instruction.op);
+            instruction.expansion = Some(self.origin(instruction.expansion));
+        }
+        block.expansion = Some(self.origin(block.expansion));
+        match &mut block.terminator {
+            Terminator::Return(value) => {
+                if let Some(dest) = result {
+                    self.operand(value);
+                    block.instructions.push(store(
+                        dest,
+                        std::mem::replace(value, Operand::Unit),
+                        block.source,
+                        block.expansion,
+                    ));
+                }
+                block.terminator = Terminator::Goto(join);
+            },
+            Terminator::Branch {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                self.operand(condition);
+                when_true.0 += self.start;
+                when_false.0 += self.start;
+            },
+            Terminator::Goto(target) => target.0 += self.start,
+            Terminator::Unreachable => {},
+        }
+        block
+    }
+
     fn origin(&self, id: Option<ExpansionId>) -> ExpansionId {
         id.map_or(self.expansion, |id| {
             ExpansionId(self.expansion.0 + 1 + id.0)
@@ -197,7 +220,7 @@ impl Frame {
         match slot {
             Storage::Parameter(index) => *slot = Storage::Local(LocalId(self.params + *index)),
             Storage::Local(id) => id.0 += self.locals,
-            Storage::Field(_) => {}
+            Storage::Field(_) => {},
         }
     }
 
@@ -214,7 +237,7 @@ impl Frame {
             Place::Element { array, index } => {
                 self.operand(array);
                 self.operand(index);
-            }
+            },
         }
     }
 
@@ -224,19 +247,21 @@ impl Frame {
             Op::Store { place, value } => {
                 self.place(place);
                 self.operand(value);
-            }
+            },
             Op::Compute { dest, value } => {
                 dest.0 += self.locals;
                 match value {
                     Rvalue::Unary { operand, .. }
                     | Rvalue::Cast { value: operand, .. }
-                    | Rvalue::NewArray { length: operand, .. }
+                    | Rvalue::NewArray {
+                        length: operand, ..
+                    }
                     | Rvalue::ArrayLength(operand) => self.operand(operand),
                     Rvalue::Load(place) => self.place(place),
                     Rvalue::Binary { left, right, .. } => {
                         self.operand(left);
                         self.operand(right);
-                    }
+                    },
                     Rvalue::Call {
                         dispatch,
                         arguments,
@@ -245,15 +270,15 @@ impl Frame {
                         match dispatch {
                             Dispatch::Method { receiver } => self.operand(receiver),
                             Dispatch::ArrayFind { array, .. } => self.operand(array),
-                            Dispatch::Parent | Dispatch::Global { .. } => {}
+                            Dispatch::Parent | Dispatch::Global { .. } => {},
                         }
                         for argument in arguments {
                             self.operand(argument);
                         }
-                    }
+                    },
                 }
-            }
-            Op::Rewrite(_) => {}
+            },
+            Op::Rewrite(_) => {},
         }
     }
 }

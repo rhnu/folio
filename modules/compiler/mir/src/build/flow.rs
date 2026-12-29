@@ -1,6 +1,7 @@
 //! A block is opened once and transferred to MIR only after its outgoing edge is known.
-use crate::{BasicBlock, BlockId, Instruction, Op, Terminator};
 use folio_source::SourceSpan;
+
+use crate::{BasicBlock, BlockId, Instruction, Op, Terminator};
 
 #[derive(Default)]
 pub(super) struct Flow {
@@ -10,9 +11,7 @@ pub(super) struct Flow {
 }
 
 impl Flow {
-    pub(super) fn is_open(&self) -> bool {
-        self.current.is_some()
-    }
+    pub(super) fn is_open(&self) -> bool { self.current.is_some() }
 
     pub(super) fn reserve(&mut self) -> BlockId {
         let id = BlockId(self.blocks.len());
@@ -60,7 +59,5 @@ impl Flow {
         header
     }
 
-    pub(super) fn finish(self) -> Option<Vec<BasicBlock>> {
-        self.blocks.into_iter().collect()
-    }
+    pub(super) fn finish(self) -> Option<Vec<BasicBlock>> { self.blocks.into_iter().collect() }
 }

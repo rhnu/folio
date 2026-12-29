@@ -69,7 +69,7 @@ pub(super) fn lower_members(
                     ),
                     source: member.span,
                 });
-            }
+            },
             MemberKind::Property { auto, read_only } => lower_property(
                 member,
                 member_name,
@@ -79,7 +79,7 @@ pub(super) fn lower_members(
                 script,
                 errors,
             ),
-            MemberKind::Function { .. } => {}
+            MemberKind::Function { .. } => {},
             MemberKind::UnknownCallable { .. } => errors.push(reject(
                 "lowering.unknown-callable",
                 "source callable must be identified as an event or function",
@@ -124,7 +124,7 @@ pub(super) fn lower_bodies(
             Err(error) => {
                 errors.push(error);
                 continue;
-            }
+            },
         };
         function.lower()?;
         let (function, mut function_errors, decisions) = function.finish();

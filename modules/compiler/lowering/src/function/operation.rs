@@ -14,7 +14,7 @@ impl FunctionLowerer<'_> {
             Operation::Declare(id) => {
                 self.local(*id)?;
                 return Some(());
-            }
+            },
             Operation::Rewrite(kind) => {
                 return self.select(
                     match kind {
@@ -23,7 +23,7 @@ impl FunctionLowerer<'_> {
                     },
                     at,
                 );
-            }
+            },
             Operation::Store { place, value } => {
                 let value = self.value(value, at)?;
                 match place {
@@ -39,12 +39,12 @@ impl FunctionLowerer<'_> {
                         value,
                     },
                 }
-            }
+            },
             Operation::Compute { dest, value } => {
                 let ty = &self.body.locals[dest.0].ty;
                 let dest = self.local(*dest)?;
                 self.compute(dest, ty, value, at)?
-            }
+            },
         };
         self.emit(op, at);
         Some(())
@@ -70,27 +70,8 @@ impl FunctionLowerer<'_> {
                     self.select(Feature::ImplicitConversion, at)?;
                 }
                 Op::Cast(dest, self.value(value, at)?)
-            }
-            Rvalue::Unary { operator, operand } => {
-                let operator = match (operator, ty) {
-                    (UnaryOperator::Negative, Type::Int) => UnaryOp::NegInt,
-                    (UnaryOperator::Negative, Type::Float) => UnaryOp::NegFloat,
-                    (UnaryOperator::Not, Type::Bool) => UnaryOp::Not,
-                    _ => {
-                        self.issue(
-                            "target.unary-operator",
-                            format!("unsupported unary operator {operator:?}"),
-                            at,
-                        );
-                        return None;
-                    }
-                };
-                Op::Unary {
-                    operator,
-                    dest,
-                    value: self.value(operand, at)?,
-                }
-            }
+            },
+            Rvalue::Unary { operator, operand } => self.unary(dest, ty, *operator, operand, at)?,
             Rvalue::Binary {
                 operator,
                 operand_type,
@@ -133,58 +114,98 @@ impl FunctionLowerer<'_> {
                         right,
                     }
                 }
-            }
+            },
             Rvalue::NewArray {
                 element,
                 length,
+                literal,
                 length_span,
-            } => {
-                if target_type(element).is_none() {
-                    self.issue(
-                        "target.array-element",
-                        "array element type cannot be represented",
-                        at,
-                    );
-                    return None;
-                }
-                let Some(Value::Int(size)) = length
-                    .as_ref()
-                    .and_then(|literal| constant(literal, &Type::Int))
-                else {
-                    self.issue(
-                        "target.array-size",
-                        "Skyrim array length must be an integer literal",
-                        *length_span,
-                    );
-                    return None;
-                };
-                let limit = self.target.max_array_length;
-                if !u32::try_from(size).is_ok_and(|size| (1..=limit).contains(&size)) {
-                    self.issue(
-                        "target.array-size",
-                        format!("Skyrim array length must be between 1 and {limit}"),
-                        *length_span,
-                    );
-                    return None;
-                }
-                self.select(Feature::ArrayCreation, at)?;
-                Op::ArrayCreate {
-                    dest,
-                    length: Value::Int(size),
-                }
-            }
+            } => self.new_array(dest, element, length, *literal, *length_span, at)?,
             Rvalue::ArrayLength(array) => {
                 self.select(Feature::ArrayLength, at)?;
                 Op::ArrayLength {
                     dest,
                     array: self.value(array, at)?,
                 }
-            }
+            },
             Rvalue::Call {
                 name,
                 dispatch,
                 arguments,
             } => self.call(name, dispatch, dest, arguments, at)?,
+        })
+    }
+
+    fn unary(
+        &mut self,
+        dest: SlotId,
+        ty: &Type,
+        operator: UnaryOperator,
+        operand: &Operand,
+        at: SourceSpan,
+    ) -> Option<Op> {
+        let operator = match (operator, ty) {
+            (UnaryOperator::Negative, Type::Int) => UnaryOp::NegInt,
+            (UnaryOperator::Negative, Type::Float) => UnaryOp::NegFloat,
+            (UnaryOperator::Not, Type::Bool) => UnaryOp::Not,
+            _ => {
+                self.issue(
+                    "target.unary-operator",
+                    format!("unsupported unary operator {operator:?}"),
+                    at,
+                );
+                return None;
+            },
+        };
+        Some(Op::Unary {
+            operator,
+            dest,
+            value: self.value(operand, at)?,
+        })
+    }
+
+    fn new_array(
+        &mut self,
+        dest: SlotId,
+        element: &Type,
+        length: &Operand,
+        literal: bool,
+        length_span: SourceSpan,
+        at: SourceSpan,
+    ) -> Option<Op> {
+        if target_type(element).is_none() {
+            self.issue(
+                "target.array-element",
+                "array element type cannot be represented",
+                at,
+            );
+            return None;
+        }
+        let size = match length {
+            Operand::Constant { literal: value, .. } if literal => constant(value, &Type::Int),
+            _ => None,
+        };
+        let Some(Value::Int(size)) = size else {
+            self.issue(
+                "target.array-size",
+                "Skyrim array length must be an integer literal",
+                length_span,
+            );
+            return None;
+        };
+        let limit = self.target.max_array_length;
+        if !u32::try_from(size).is_ok_and(|size| (1..=limit).contains(&size)) {
+            self.issue(
+                "target.array-size",
+                format!("Skyrim array length must be between 1 and {limit}"),
+                length_span,
+            );
+            return None;
+        }
+        self.select(Feature::ArrayCreation, at)?;
+        Some(Op::ArrayCreate {
+            dest,
+            length: Value::Int(size),
         })
     }
 
@@ -211,7 +232,7 @@ impl FunctionLowerer<'_> {
             Dispatch::Parent => {
                 self.select(Feature::ParentDispatch, at)?;
                 Op::CallParent { name, dest, args }
-            }
+            },
             Dispatch::Method { receiver } => Op::CallMethod {
                 name,
                 receiver: self.value(receiver, at)?,
@@ -235,7 +256,7 @@ impl FunctionLowerer<'_> {
                     value,
                     start,
                 }
-            }
+            },
         })
     }
 }

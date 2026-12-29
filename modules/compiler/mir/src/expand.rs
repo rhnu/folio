@@ -1,9 +1,11 @@
 //! Expand statically bound calls after argument evaluation and before allocating
 //! physical slots. Mandatory expansion runs first so optional helpers are priced
 //! using their actual transitive bodies.
-use crate::{Body, Dispatch, Error, Op, Operand, Rvalue, issue};
-use folio_hir::{InlinePolicy, MemberId, MemberKind, Script, Symbol};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+
+use folio_hir::{InlinePolicy, MemberId, MemberKind, Script, Symbol};
+
+use crate::{Body, Dispatch, Error, Op, Operand, Rvalue, issue};
 
 mod splice;
 
@@ -56,6 +58,17 @@ impl<'a> Calls<'a> {
             };
             table.insert(name.to_ascii_lowercase(), id);
         }
+        for member in source.members.iter() {
+            if let Symbol::StateMember { name, .. } = &member.symbol
+                && calls.methods.contains_key(&name.to_ascii_lowercase())
+            {
+                return Err(Error::Rejected(vec![issue(
+                    "lowering.inline-dispatch",
+                    "a state-specific implementation requires dynamic dispatch",
+                    member.span,
+                )]));
+            }
+        }
         Ok(calls)
     }
 
@@ -72,7 +85,7 @@ impl<'a> Calls<'a> {
         let table = match dispatch {
             Dispatch::Global { script } if self.script.eq_ignore_ascii_case(script) => {
                 &self.globals
-            }
+            },
             Dispatch::Method {
                 receiver: Operand::SelfRef,
             } => &self.methods,

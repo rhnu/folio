@@ -28,7 +28,7 @@ impl std::fmt::Display for Capacity {
             Self::GlobalFunctions => f.write_str("global functions"),
             Self::EmptyStateMembers => {
                 f.write_str("empty-state instance functions including GetState and GotoState")
-            }
+            },
             Self::NamedStateMembers(name) => write!(f, "instance functions in state {name}"),
             Self::FrameSlots => f.write_str("parameters and locals including temporaries"),
             Self::CallArguments => f.write_str("call arguments after filling defaults"),
@@ -96,16 +96,16 @@ impl std::fmt::Display for ValidationErrorKind {
                     f,
                     "PEX name {name} addresses different storage than {slot:?}"
                 )
-            }
+            },
             Self::InvalidDestination => write!(f, "Skyrim IR destination is not writable storage"),
             Self::InstanceInGlobal => {
                 write!(f, "global Skyrim IR function accesses instance storage")
-            }
+            },
             Self::MissingParent => write!(f, "inherited storage or parent call requires a parent"),
             Self::InvalidStateAccess => write!(f, "only compiler state methods may access ::State"),
             Self::InvalidStateMethod(name) => {
                 write!(f, "missing or invalid compiler state method {name}")
-            }
+            },
             Self::MissingBlock(block) => write!(f, "Skyrim IR block {} is missing", block.0),
             Self::NativeBody => write!(
                 f,
@@ -124,7 +124,7 @@ impl std::fmt::Display for ValidationErrorKind {
             Self::GlobalInState(state) => write!(f, "global function in named state {state}"),
             Self::InvalidType { role, actual } => {
                 write!(f, "invalid {role} type {}", actual.spelling())
-            }
+            },
             Self::TypeMismatch {
                 role,
                 expected,
@@ -136,10 +136,10 @@ impl std::fmt::Display for ValidationErrorKind {
                     expected.spelling(),
                     actual.spelling()
                 )
-            }
+            },
             Self::InvalidArrayLength { limit } => {
                 write!(f, "array length must be an integer literal in 1..={limit}")
-            }
+            },
             Self::InvalidCall(name) => write!(f, "invalid dispatch or argument count for {name}"),
             Self::Capacity {
                 resource,
@@ -147,10 +147,10 @@ impl std::fmt::Display for ValidationErrorKind {
                 limit,
             } => {
                 write!(f, "{actual} {resource} exceed the target limit of {limit}")
-            }
+            },
             Self::NonConstantInitializer => {
                 write!(f, "Skyrim IR field initializer is not constant")
-            }
+            },
             Self::NonFiniteFloat => write!(f, "a Skyrim IR float literal must be finite"),
         }
     }
@@ -241,7 +241,7 @@ fn literal_type(
                 error(errors, source, ValidationErrorKind::NonFiniteFloat);
             }
             &Type::Float
-        }
+        },
         Value::String(_) => &Type::String,
         Value::Slot(_) => return None,
     })
@@ -274,9 +274,7 @@ impl TryFrom<Script> for ValidatedScript {
 impl std::ops::Deref for ValidatedScript {
     type Target = Script;
 
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
+    fn deref(&self) -> &Self::Target { &self.0 }
 }
 
 /// Validate all functions, including property accessors and unreachable blocks.
@@ -369,13 +367,9 @@ impl ValidatedMember {
         }
     }
 
-    pub const fn owner(&self) -> &Script {
-        &self.owner
-    }
+    pub const fn owner(&self) -> &Script { &self.owner }
 
-    pub const fn function(&self) -> &Function {
-        &self.function
-    }
+    pub const fn function(&self) -> &Function { &self.function }
 }
 
 #[cfg(test)]

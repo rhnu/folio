@@ -299,11 +299,11 @@ impl Script {
             SlotId::Field(index) => {
                 let slot = self.variables.get(index)?;
                 (slot.name.as_str(), Cow::Borrowed(&slot.ty))
-            }
+            },
             SlotId::Inherited(index) => {
                 let slot = self.external_slots.get(index)?;
                 (slot.name.as_str(), Cow::Borrowed(&slot.ty))
-            }
+            },
             SlotId::Parameter(index) | SlotId::Local(index) => {
                 let slots = if matches!(id, SlotId::Parameter(_)) {
                     &function.parameters
@@ -312,7 +312,7 @@ impl Script {
                 };
                 let slot = slots.get(index)?;
                 (slot.name.as_str(), Cow::Borrowed(&slot.ty))
-            }
+            },
         })
     }
 }

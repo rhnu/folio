@@ -132,7 +132,7 @@ impl<'a> FunctionLowerer<'a> {
                     "expected a callable signature",
                     member.span,
                 ));
-            }
+            },
         };
         let name = member_name(&member.symbol)
             .ok_or_else(|| {
@@ -166,14 +166,13 @@ impl<'a> FunctionLowerer<'a> {
         let mut shadowing_parameters = HashMap::new();
         let mut used_names = BTreeSet::new();
         for (index, parameter) in member.parameters.iter().enumerate() {
-            let parameter_name = parameter.name.clone();
-            let key = parameter_name.to_ascii_lowercase();
+            let key = parameter.name.to_ascii_lowercase();
             if !global && !native && layout.fields.contains(&key) {
                 shadowing_parameters.insert(key.clone(), index);
             }
             used_names.insert(key);
             function.parameters.push(Local {
-                name: parameter_name.clone(),
+                name: parameter.name.clone(),
                 ty: required_type(&parameter.ty, parameter.span)?,
             });
         }
@@ -210,7 +209,7 @@ impl<'a> FunctionLowerer<'a> {
             match ty {
                 Type::Int => self.select(Feature::IntegerRemainder, operator.span)?,
                 Type::Float => self.select(Feature::FloatRemainder, operator.span)?,
-                _ => {}
+                _ => {},
             }
         }
         binary_op(operator.kind, ty).or_else(|| {
@@ -343,7 +342,7 @@ impl<'a> FunctionLowerer<'a> {
                     block.source,
                 );
                 return None;
-            }
+            },
         })
     }
 
@@ -406,7 +405,7 @@ impl<'a> FunctionLowerer<'a> {
                     parameter.name = self.target.abi.shadowing_parameter(index, &parameter.name);
                 }
                 Some(slot)
-            }
+            },
         }
     }
 
@@ -456,7 +455,7 @@ impl<'a> FunctionLowerer<'a> {
                 } else {
                     Some(value)
                 }
-            }
+            },
         }
     }
 }

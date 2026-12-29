@@ -141,7 +141,7 @@ impl Builder<'_> {
             Operand::Storage(Storage::Parameter(_)) => effect == Effect::Write,
             Operand::Storage(Storage::Local(id)) => {
                 effect == Effect::Write && self.locals[id.0].name.is_some()
-            }
+            },
             _ => false,
         };
         if !capture {
@@ -159,7 +159,7 @@ impl Builder<'_> {
     }
 
     /// No nullable value may lose its presence requirement at a use site.
-    /// AssumeSome is the only proof-producing operation in typed expressions.
+    /// `AssumeSome` is the only proof-producing operation in typed expressions.
     fn check_presence(&mut self, source: &Type, target: &Type, at: SourceSpan) {
         if self.strict
             && matches!(source, Type::None | Type::Nullable(_))

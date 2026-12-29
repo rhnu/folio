@@ -1,9 +1,10 @@
-use super::*;
 use folio_hir::{
     BodyNodes, CallTarget, ExpressionFact, ExpressionKind, InlinePolicy, MemberFact,
     MemberNamespace, NameRef, ParameterDefault, ParameterFact, SourceLanguage, Statement,
 };
 use folio_source::{FileId, TextRange};
+
+use super::*;
 
 fn span(file: u32) -> SourceSpan {
     SourceSpan {
@@ -212,4 +213,48 @@ fn a_nullable_receiver_needs_a_proof_before_array_length() {
         name: name("Length", 1),
     };
     assert!(build_body(&script, &body, &|| false).is_ok());
+}
+
+#[test]
+fn shared_helpers_bound_transitive_expansion_even_when_each_body_is_small() {
+    let mut script = source();
+    add_function(&mut script, 1, "Main", Some("Outer"), None);
+    add_function(
+        &mut script,
+        2,
+        "Outer",
+        Some("Leaf"),
+        Some(InlinePolicy::Prefer),
+    );
+    add_function(&mut script, 3, "Leaf", None, Some(InlinePolicy::Prefer));
+    // Each function has a modest number of calls. Duplicating both levels
+    // would create more than sixty-five thousand copies of the innermost body.
+    for body in &mut script.bodies[..2] {
+        let ret = body.entry.pop().unwrap();
+        let Statement::Return {
+            value: Some(value), ..
+        } = body[ret]
+        else {
+            panic!("expected returned call")
+        };
+        for _ in 0..256 {
+            let call = body.nodes.push_expr(body[value].clone());
+            body.entry
+                .push(body.nodes.push_stmt(Statement::Expression(call)));
+        }
+        body.entry.push(ret);
+    }
+    let program = build(&script, &|| false).unwrap();
+    assert_eq!(program.bodies.len(), 3);
+    for policy in script.inline.values_mut() {
+        *policy = InlinePolicy::Always;
+    }
+    let Err(Error::Rejected(issues)) = build(&script, &|| false) else {
+        panic!("mandatory expansion should exceed the script budget")
+    };
+    assert!(
+        issues
+            .iter()
+            .any(|item| item.code == "lowering.inline-limit")
+    );
 }

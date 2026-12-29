@@ -52,7 +52,7 @@ pub(super) fn validate(
                 {
                     error(errors, at, Kind::InvalidName(name.clone()));
                 }
-            }
+            },
         }
         unique(&mut frame, &parameter.name, at, errors);
     }
@@ -108,9 +108,7 @@ enum Access {
 }
 
 impl<'a> Verifier<'a, '_> {
-    fn issue(&mut self, kind: Kind) {
-        error(self.errors, self.at, kind);
-    }
+    fn issue(&mut self, kind: Kind) { error(self.errors, self.at, kind); }
 
     fn slot(&mut self, id: SlotId, access: Access) -> Option<Cow<'a, Type>> {
         let Some((name, ty)) = self.script.slot(self.function, id) else {
@@ -124,7 +122,7 @@ impl<'a> Verifier<'a, '_> {
             SlotId::SelfRef if access != Access::Read => self.issue(Kind::InvalidDestination),
             SlotId::State if self.function.origin == FunctionOrigin::Source => {
                 self.issue(Kind::InvalidStateAccess);
-            }
+            },
             SlotId::Field(_) | SlotId::Inherited(_) => {
                 let key = name.to_ascii_lowercase();
                 if self.frame.contains(&key) || self.layout.fields.get(&key) != Some(&id) {
@@ -133,8 +131,8 @@ impl<'a> Verifier<'a, '_> {
                         name: name.into(),
                     });
                 }
-            }
-            _ => {}
+            },
+            _ => {},
         }
         // A void temporary is a sink for an ignored call result, never a value.
         if *ty == Type::None && access != Access::CallResult {
@@ -176,7 +174,7 @@ impl<'a> Verifier<'a, '_> {
         match terminator {
             Terminator::Return(value) => {
                 self.require(value, &self.function.return_type, "return value");
-            }
+            },
             Terminator::Goto(target) => self.edge(*target),
             Terminator::Branch {
                 condition,
@@ -186,7 +184,7 @@ impl<'a> Verifier<'a, '_> {
                 self.require(condition, &Type::Bool, "branch condition");
                 self.edge(*when_true);
                 self.edge(*when_false);
-            }
+            },
         }
     }
 }

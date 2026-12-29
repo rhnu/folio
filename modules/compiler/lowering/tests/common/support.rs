@@ -84,22 +84,22 @@ impl Machine {
             "Tick" => {
                 self.ticks += 1;
                 Value::Int(self.ticks)
-            }
+            },
             "Mark" => {
                 self.ticks += 1;
                 Value::Bool(true)
-            }
+            },
             "SetX" => {
                 self.slots.insert(field(script, "x"), Value::Int(9));
                 Value::Int(5)
-            }
+            },
             "Combine" => {
                 let (Value::Int(a), Value::Int(b)) = (self.value(&args[0]), self.value(&args[1]))
                 else {
                     panic!("non-int arguments");
                 };
                 Value::Int(a * 10 + b)
-            }
+            },
             _ => panic!("unexpected test call {name}"),
         }
     }
@@ -118,7 +118,7 @@ impl Machine {
                     panic!("non-int add");
                 };
                 (*dest, Value::Int(left + right))
-            }
+            },
             Op::Binary {
                 operator: BinaryOp::Eq,
                 dest,
@@ -134,7 +134,7 @@ impl Machine {
                     panic!("non-bool not");
                 };
                 (*dest, Value::Bool(!value))
-            }
+            },
             Op::CallMethod {
                 name, dest, args, ..
             } => (*dest, self.call(script, name, args)),
@@ -172,7 +172,7 @@ impl Machine {
                         panic!("non-bool branch");
                     };
                     if value { *when_true } else { *when_false }
-                }
+                },
             };
         }
         panic!("test flow did not terminate");

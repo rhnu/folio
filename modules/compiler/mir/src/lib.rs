@@ -70,7 +70,7 @@ pub fn build(source: &Script, cancelled: &dyn Fn() -> bool) -> Result<Program, E
         match build_body(source, body, cancelled) {
             Ok(graph) => {
                 bodies.insert(body.member, graph);
-            }
+            },
             Err(Error::Rejected(issues)) => errors.extend(issues),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
         }
@@ -152,7 +152,7 @@ impl Body {
                     when_false,
                     ..
                 } => pending.extend([when_true, when_false]),
-                Terminator::Return(_) | Terminator::Unreachable => {}
+                Terminator::Return(_) | Terminator::Unreachable => {},
             }
         }
         reachable

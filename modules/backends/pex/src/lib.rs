@@ -189,7 +189,7 @@ impl<'a> Emitter<'a> {
                     )
                 })?;
                 self.slot(function, *id, source)?
-            }
+            },
         })
     }
 
@@ -309,14 +309,14 @@ impl<'a> Emitter<'a> {
                         )
                     })?;
                     Some(variable.name)
-                }
+                },
                 Some(_) => {
                     return Err(error(
                         prop.source,
                         "pex.property",
                         "an auto property must use its own field",
                     ));
-                }
+                },
                 None => None,
             };
             let is_auto = auto_var.is_some();
