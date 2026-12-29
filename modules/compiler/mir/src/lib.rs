@@ -319,14 +319,6 @@ pub fn state_methods(abi: TargetAbi, source: SourceSpan) -> [Function; 2] {
     }
 }
 
-pub fn is_state_method(abi: TargetAbi, name: &str) -> bool {
-    match abi {
-        TargetAbi::SkyrimSe => skyrim::STATE_METHODS
-            .iter()
-            .any(|item| item.eq_ignore_ascii_case(name)),
-    }
-}
-
 mod skyrim;
 mod validation;
 pub use validation::{Capacity, ValidationError, ValidationErrorKind, validate};

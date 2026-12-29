@@ -119,20 +119,7 @@ pub fn prepare_rename(
             {
                 return Err(RenameError::UnsupportedSymbol);
             }
-            if view
-                .analysis
-                .external_declarations()
-                .iter()
-                .flat_map(|bundle| &bundle.scripts)
-                .any(|script| {
-                    (navigation::derives(view, owner, &script.name)
-                        || navigation::derives(view, &script.name, owner))
-                        && script.members.iter().any(|member| {
-                            member.kind().namespace() == *namespace
-                                && member.name.to_lowercase() == name
-                        })
-                })
-            {
+            if external_conflict(view, owner, *namespace, &name)? {
                 return Err(RenameError::UnsupportedSymbol);
             }
         },
@@ -145,6 +132,17 @@ pub fn prepare_rename(
         span: target.span,
         definition,
     })
+}
+
+fn external_conflict(
+    view: &IdeSnapshot,
+    owner: &str,
+    namespace: MemberNamespace,
+    name: &str,
+) -> Result<bool, RenameError> {
+    view.hierarchy()
+        .and_then(|index| index.external_conflict(view, owner, namespace, name))
+        .ok_or(RenameError::IncompleteAnalysis)
 }
 
 /// Rename the selected symbol only when complete reanalysis preserves every binding.
@@ -178,6 +176,14 @@ pub fn rename(
         ..
     } = &target.symbol
     {
+        let abi = match dialect {
+            folio_papyrus::PapyrusDialect::Skyrim => folio_profiles::TargetAbi::SkyrimSe,
+        };
+        if (*namespace == MemberNamespace::Callable && abi.is_state_method(new_name))
+            || external_conflict(view, owner, *namespace, new_name)?
+        {
+            return Err(RenameError::Collision);
+        }
         let new_key = new_name.to_lowercase();
         for file in view.analysis.file_ids() {
             let script = view

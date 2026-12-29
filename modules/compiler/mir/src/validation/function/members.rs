@@ -32,18 +32,17 @@ impl<'a> Verifier<'a, '_> {
     }
 
     pub(super) fn method(&mut self, name: &str, receiver: &Value, dest: SlotId, args: &[Value]) {
-        let target =
-            if self.receiver(receiver) || crate::is_state_method(self.script.target.abi, name) {
-                self.method_signature(name)
-            } else {
-                None
-            };
+        let target = if self.receiver(receiver) || self.script.target.abi.is_state_method(name) {
+            self.method_signature(name)
+        } else {
+            None
+        };
         self.call(name, target, dest, args);
     }
 
     pub(super) fn global(&mut self, script: &str, name: &str, dest: SlotId, args: &[Value]) {
         declarations::name(script, self.at, self.errors);
-        let target = if crate::is_state_method(self.script.target.abi, name) {
+        let target = if self.script.target.abi.is_state_method(name) {
             self.issue(Kind::InvalidCall(name.into()));
             None
         } else if self.script.name.eq_ignore_ascii_case(script) {
@@ -66,7 +65,7 @@ impl<'a> Verifier<'a, '_> {
         if self.script.parent.is_empty() {
             self.issue(Kind::MissingParent);
         }
-        let target = if crate::is_state_method(self.script.target.abi, name) {
+        let target = if self.script.target.abi.is_state_method(name) {
             self.method_signature(name)
         } else {
             None

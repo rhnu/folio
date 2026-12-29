@@ -11,6 +11,7 @@ pub struct IntrinsicSignature {
 
 /// Script state methods and array operations are selected by the receiver's semantic type.
 pub fn intrinsic_signature(name: &str, receiver: Option<&Type>) -> Option<IntrinsicSignature> {
+    let [get_state, goto_state] = folio_profiles::TargetAbi::SkyrimSe.state_methods();
     let (canonical, result, parameters, callable) = match receiver {
         Some(Type::Array(_)) if name.eq_ignore_ascii_case("Length") => {
             ("Length", Type::Int, Vec::new(), false)
@@ -33,11 +34,11 @@ pub fn intrinsic_signature(name: &str, receiver: Option<&Type>) -> Option<Intrin
                 true,
             )
         },
-        None | Some(Type::Script(_)) if name.eq_ignore_ascii_case("GetState") => {
-            ("GetState", Type::String, Vec::new(), true)
+        None | Some(Type::Script(_)) if name.eq_ignore_ascii_case(get_state) => {
+            (get_state, Type::String, Vec::new(), true)
         },
-        None | Some(Type::Script(_)) if name.eq_ignore_ascii_case("GotoState") => (
-            "GotoState",
+        None | Some(Type::Script(_)) if name.eq_ignore_ascii_case(goto_state) => (
+            goto_state,
             Type::Void,
             vec![("asNewState".into(), Type::String, None)],
             true,
@@ -56,7 +57,8 @@ pub(crate) fn intrinsic_candidates(
     receiver: &Type,
     prefix: &str,
 ) -> Vec<super::CompletionCandidate> {
-    ["Length", "Find", "RFind", "GetState", "GotoState"]
+    let [get_state, goto_state] = folio_profiles::TargetAbi::SkyrimSe.state_methods();
+    ["Length", "Find", "RFind", get_state, goto_state]
         .iter()
         .filter(|name| {
             name.get(..prefix.len())

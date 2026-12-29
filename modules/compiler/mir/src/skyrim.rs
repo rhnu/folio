@@ -4,12 +4,10 @@ use crate::{
     Type, Value,
 };
 
-pub const STATE_METHODS: [&str; 2] = ["GetState", "GotoState"];
-
 /// `GotoState` dispatches the exit callback under the old state and the entry
 /// callback under the new state. Each callback can re-enter the object.
 pub fn state_methods(source: SourceSpan) -> [Function; 2] {
-    let [get, goto] = STATE_METHODS;
+    let [get, goto] = folio_profiles::TargetAbi::SkyrimSe.state_methods();
     let common =
         |name: &str, documentation, return_type, parameters, locals, instructions, ret| Function {
             name: name.into(),

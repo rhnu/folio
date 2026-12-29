@@ -31,7 +31,7 @@ pub(super) fn lower_members(
             continue;
         };
         if matches!(member.kind, MemberKind::Function { .. })
-            && folio_mir::is_state_method(script.target.abi, member_name)
+            && script.target.abi.is_state_method(member_name)
         {
             errors.push(reject(
                 "target.reserved-state-method",

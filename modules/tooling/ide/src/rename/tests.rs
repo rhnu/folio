@@ -2,6 +2,18 @@ use super::*;
 use crate::tests::{file, project};
 
 #[test]
+fn member_rename_rejects_generated_methods_and_external_descendant_collisions() {
+    let text = "ScriptName Example\nFunction Work()\nEndFunction\n";
+    let api = folio_format_declarations::decode(br#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Mid","parent":"Example"},{"name":"Child","parent":"Mid","members":[{"kind":"function","name":"Busy","return_type":"Int"},{"kind":"variable","name":"Open","ty":"Int"}]}]}"#).unwrap();
+    let (view, file) = crate::tests::with_declarations(text, vec![api]);
+    let at = text.find("Work").unwrap();
+    for name in ["getSTATE", "GotoState", "busy"] {
+        assert_eq!(rename(&view, file, at, name), Err(RenameError::Collision));
+    }
+    assert!(rename(&view, file, at, "Open").is_ok());
+}
+
+#[test]
 fn local_rename_preserves_bindings_and_ignores_comments_and_strings() {
     let text = "Scriptname Example\nFunction Use()\n Int value = 1\n value = 2\n ; value\n String text = \"value\"\nEndFunction\n";
     let view = project(&[("Example", text)]);

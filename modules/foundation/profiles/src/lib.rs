@@ -23,6 +23,21 @@ pub enum TargetAbi {
     SkyrimSe,
 }
 
+impl TargetAbi {
+    /// The compiler supplies these methods even when SDK declarations omit them.
+    pub const fn state_methods(self) -> [&'static str; 2] {
+        match self {
+            Self::SkyrimSe => ["GetState", "GotoState"],
+        }
+    }
+
+    pub fn is_state_method(self, name: &str) -> bool {
+        self.state_methods()
+            .iter()
+            .any(|method| method.eq_ignore_ascii_case(name))
+    }
+}
+
 /// A VM and ABI contract independent of installed SDK declarations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct TargetProfile {

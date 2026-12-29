@@ -113,6 +113,50 @@ impl HierarchyIndex {
         Some(result)
     }
 
+    /// Also consider incompatible signatures. Renaming into an existing dispatch
+    /// family could change which body handles an already compiled external call.
+    pub(crate) fn external_conflict(
+        &self,
+        view: &IdeSnapshot,
+        owner: &str,
+        namespace: MemberNamespace,
+        name: &str,
+    ) -> Option<bool> {
+        let mut relatives = BTreeSet::new();
+        let mut current = self.parents.get(&owner.to_ascii_lowercase());
+        while let Some(parent) = current {
+            if !relatives.insert(parent.clone()) {
+                break;
+            }
+            current = self.parents.get(parent);
+        }
+        for child in self.descendants(view, owner)? {
+            if let Symbol::Script(script) = child {
+                relatives.insert(script.to_ascii_lowercase());
+            }
+        }
+        for key in relatives {
+            if view.is_cancelled() {
+                return None;
+            }
+            if self.sources.contains_key(&key) {
+                continue;
+            }
+            let script = view.analysis.external_script(&key)?;
+            if script
+                .members
+                .iter()
+                .chain(script.states.iter().flat_map(|state| &state.members))
+                .any(|member| {
+                    member.kind().namespace() == namespace && member.name.eq_ignore_ascii_case(name)
+                })
+            {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
     /// Find compatible overrides in selected source and external descendant scripts.
     fn member_implementations(
         &self,
