@@ -24,8 +24,12 @@ function watch(pattern: vscode.GlobPattern, changed: (uris: string[]) => void): 
   return vscode.Disposable.from(watcher, new vscode.Disposable(() => clearTimeout(timer)));
 }
 
+/** Use the same physical source languages for project discovery and LSP synchronization. */
+export const sourceSelectors = ['papyrus', 'folio'].map((language) => ({ scheme: 'file', language }));
+
 export function isSource(document: vscode.TextDocument): boolean {
-  return document.uri.scheme === 'file' && document.languageId === 'papyrus';
+  return sourceSelectors.some(({ scheme, language }) =>
+    document.uri.scheme === scheme && document.languageId === language);
 }
 
 export function configuredManifest(folder: vscode.WorkspaceFolder): string | undefined {
@@ -114,7 +118,7 @@ export class WorkspaceSymbols {
   }
 
   private async discover(client: LanguageClient, token: vscode.CancellationToken): Promise<void> {
-    this.watcher = watch('**/*.[pP][sS][cC]', (uris) => {
+    this.watcher = watch('**/*.{[pP][sS][cC],[fF][oO][lL][iI][oO]}', (uris) => {
       void client.sendNotification('folio/symbolFilesChanged', { uris })
         .catch((error: unknown) => this.output.error('Could not update workspace symbols', error));
     });

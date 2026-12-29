@@ -1,0 +1,134 @@
+{
+  "name": "Folio",
+  "scopeName": "source.folio",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#references" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.folio", "match": "//[^\\r\\n]*" },
+        { "include": "#block-comment" }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.folio",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [{ "include": "#block-comment" }]
+    },
+    "strings": {
+      "name": "string.quoted.double.folio",
+      "begin": "\"",
+      "end": "\"|(?=$)",
+      "patterns": [{ "name": "constant.character.escape.folio", "match": "\\\\." }]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(script|impl)\\s+([A-Za-z_][A-Za-z_0-9]*)(?:\\s*(:)\\s*([A-Za-z_][A-Za-z_0-9]*))?",
+          "captures": {
+            "1": { "name": "keyword.declaration.class.folio" },
+            "2": { "name": "entity.name.type.class.folio" },
+            "3": { "name": "punctuation.separator.inheritance.folio" },
+            "4": { "name": "entity.other.inherited-class.folio" }
+          }
+        },
+        {
+          "match": "\\b(module|state)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.namespace.folio" },
+            "2": { "name": "entity.name.namespace.folio" }
+          }
+        },
+        {
+          "match": "\\b(import)\\s+([A-Za-z_][A-Za-z_0-9]*)(?:\\s*\\.\\s*([A-Za-z_][A-Za-z_0-9]*))?(?:\\s+(as)\\s+([A-Za-z_][A-Za-z_0-9]*))?",
+          "captures": {
+            "1": { "name": "keyword.control.import.folio" },
+            "2": { "name": "entity.name.namespace.folio" },
+            "3": { "name": "entity.name.function.folio" },
+            "4": { "name": "keyword.control.import.folio" },
+            "5": { "name": "entity.name.alias.folio" }
+          }
+        },
+        {
+          "match": "\\b(event)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.folio" },
+            "2": { "name": "entity.name.function.event.folio" }
+          }
+        },
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.folio" },
+            "2": { "name": "entity.name.function.folio" }
+          }
+        },
+        {
+          "match": "\\b(property)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.property.folio" },
+            "2": { "name": "variable.other.property.folio" }
+          }
+        },
+        {
+          "match": "\\b(const|let)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.folio" },
+            "2": { "name": "variable.other.constant.folio" }
+          }
+        },
+        {
+          "match": "\\b(var)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.folio" },
+            "2": { "name": "variable.other.readwrite.folio" }
+          }
+        },
+        {
+          "match": "(:)\\s*([A-Za-z_][A-Za-z_0-9]*)(\\s*\\[\\s*\\])?(\\?)?",
+          "captures": {
+            "1": { "name": "punctuation.separator.type.folio" },
+            "2": { "name": "storage.type.folio" },
+            "3": { "name": "storage.type.array.folio" },
+            "4": { "name": "storage.modifier.nullable.folio" }
+          }
+        },
+        { "name": "variable.parameter.folio", "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*:)" },
+        { "name": "storage.type.annotation.folio", "match": "@[A-Za-z_][A-Za-z_0-9]*" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        { "name": "keyword.control.folio", "match": "\\b(?:if|else|while|return|import|as|new)\\b" },
+        { "name": "keyword.declaration.folio", "match": "\\b(?:script|impl|module|state|event|fn|property|const|let|var)\\b" },
+        { "name": "storage.modifier.folio", "match": "\\b(?:private|pub|export|override|inline|auto|native|global)\\b" },
+        { "name": "keyword.declaration.accessor.folio", "match": "(?<!\\.)\\b(?:get|set)\\b(?=\\s*(?:;|=>|\\{|\\([^)]*\\)\\s*(?:=>|\\{)))" },
+        { "name": "storage.type.primitive.folio", "match": "\\b(?:Int|Float|Bool|String)\\b" },
+        { "name": "constant.language.folio", "match": "\\b(?:true|false|none)\\b" },
+        { "name": "variable.language.folio", "match": "\\b(?:self|parent)\\b" }
+      ]
+    },
+    "references": {
+      "patterns": [
+        { "name": "entity.name.function.folio", "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*\\()" },
+        { "name": "variable.other.property.folio", "match": "(?<=\\.)[A-Za-z_][A-Za-z_0-9]*\\b" },
+        { "name": "constant.numeric.folio", "match": "\\b(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\\.[0-9]+)?)\\b" }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.folio", "match": "=>|\\?\\?|\\?\\.|==|!=|<=|>=|&&|\\|\\||[-+*/%]=|[=+*/%<>!?-]" },
+        { "name": "punctuation.terminator.statement.folio", "match": ";" },
+        { "name": "punctuation.section.block.begin.folio", "match": "\\{" },
+        { "name": "punctuation.section.block.end.folio", "match": "\\}" }
+      ]
+    }
+  }
+}

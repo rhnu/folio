@@ -1,8 +1,8 @@
 {
   "name": "folio-vscode",
   "displayName": "Folio",
-  "description": "Papyrus language support powered by the Folio language server",
-  "version": "0.4.0",
+  "description": "Language support for Papyrus and the experimental Folio language",
+  "version": "0.5.0",
   "publisher": "folio-local",
   "private": true,
   "extensionKind": [
@@ -30,6 +30,16 @@
           "light": "./icons/papyrus-psc.svg",
           "dark": "./icons/papyrus-psc.svg"
         }
+      },
+      {
+        "id": "folio",
+        "aliases": ["Folio"],
+        "extensions": [".folio"],
+        "configuration": "./folio-language-configuration.json",
+        "icon": {
+          "light": "./icons/folio.svg",
+          "dark": "./icons/folio.svg"
+        }
       }
     ],
     "grammars": [
@@ -37,6 +47,11 @@
         "language": "papyrus",
         "scopeName": "source.papyrus",
         "path": "./syntaxes/papyrus.tmLanguage.json"
+      },
+      {
+        "language": "folio",
+        "scopeName": "source.folio",
+        "path": "./syntaxes/folio.tmLanguage.json"
       }
     ],
     "semanticTokenScopes": [
@@ -53,6 +68,21 @@
           "variable": ["variable.other.readwrite.papyrus"],
           "variable.readonly": ["variable.other.constant.papyrus"],
           "parameter": ["variable.parameter.papyrus"]
+        }
+      },
+      {
+        "language": "folio",
+        "scopes": {
+          "class": ["entity.name.type.class.folio"],
+          "type": ["storage.type.folio"],
+          "namespace": ["entity.name.namespace.folio"],
+          "function": ["entity.name.function.folio"],
+          "method": ["entity.name.function.folio"],
+          "event": ["entity.name.function.event.folio"],
+          "property": ["variable.other.property.folio"],
+          "variable": ["variable.other.readwrite.folio"],
+          "variable.readonly": ["variable.other.constant.folio"],
+          "parameter": ["variable.parameter.folio"]
         }
       }
     ],
@@ -89,7 +119,7 @@
         },
         "folio.editor.hover.documentation": {
           "type": "boolean", "default": true, "scope": "resource",
-          "description": "Show Papyrus declaration documentation, language explanations, examples and reference links in hover, and documentation in completion details. Applies without restarting the language server."
+          "description": "Show declaration documentation, language explanations, examples and reference links in hover, and documentation in completion details. Applies without restarting the language server."
         },
         "folio.editor.hover.details": {
           "type": "boolean", "default": true, "scope": "resource",
@@ -113,7 +143,7 @@
         },
         "folio.editor.inlayHints.parameterNames": {
           "type": "boolean", "default": true, "scope": "resource",
-          "description": "Show parameter name hints for positional Papyrus call arguments. VS Code's editor.inlayHints.enabled setting also applies."
+          "description": "Show parameter name hints for positional call arguments. VS Code's editor.inlayHints.enabled setting also applies."
         }
       }
     }

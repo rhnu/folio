@@ -1,8 +1,10 @@
 # Folio for VS Code
 
-This extension provides Papyrus `.psc` file icons and syntax highlighting, and connects to `folio lsp` for diagnostics, rich declaration and language hover, completion, signature help, references, inheritance navigation, CodeLens, parameter hints, verified rename, document and workspace symbols, semantic highlighting, and document formatting.
+This extension recognizes Papyrus `.psc` files and experimental Folio `.folio` files. Each language has its own syntax highlighting, file icon, comment commands and bracket pairs. Both use the same project discovery and `folio lsp` connection.
 
-TextMate highlighting uses conventional scopes. The server refines resolved functions, events, types, properties, parameters, and variables with standard VS Code semantic token types. The packaged `icons/papyrus-psc.svg` is the default Papyrus language icon; a theme's specific `.psc` or Papyrus icon takes precedence, and the theme must allow language icons for the default to appear.
+For Papyrus, the server provides diagnostics, rich declaration and language hover, completion, signature help, references, inheritance navigation, CodeLens, parameter hints, verified rename, document and workspace symbols, semantic highlighting and document formatting.
+
+TextMate highlighting uses conventional scopes. The server can refine functions, events, types, properties, parameters and variables with standard VS Code semantic token types. File icon themes can override or hide the default icons.
 
 ## Package and install locally
 
@@ -11,7 +13,7 @@ The extension requires VS Code 1.150.0 or later. To build the VSIX, use Node.js 
 ```powershell
 npm ci
 npm run package
-code --install-extension .\folio-vscode-0.4.0.vsix
+code --install-extension .\folio-vscode-0.5.0.vsix
 ```
 
 Packaging compiles TypeScript and generates `folio-vscode-<version>.vsix`, with the version taken from `package.json`. Use that filename if the package version differs from the example. VS Code also supports **Install from VSIX** in the Extensions view. Repackage and install a new VSIX after changes.
@@ -20,7 +22,7 @@ The VSIX contains only the client. For project features, install the matching Fo
 
 ## Open a project
 
-Open a `.psc` file directly, a project folder, or a parent folder containing several Mods. For example, opening `Skyrim` lets you edit `mods/Essence/src/papyrus` and `base/plugin/src/papyrus` together. Each uses the `folio.toml` in its own project.
+Open a `.psc` or `.folio` file directly, a project folder, or a parent folder containing several Mods. For example, opening `Skyrim` lets you edit `mods/Essence/src/papyrus` and `base/plugin/src/papyrus` together. Each uses the `folio.toml` in its own project.
 
 TextMate coloring is available immediately. The extension looks for the nearest `folio.toml` up to the enclosing workspace folder, or up to the filesystem root for a loose file. With no candidate manifest it skips executable lookup and server startup. Creating, changing, or removing a manifest triggers rediscovery for open files.
 
@@ -31,6 +33,31 @@ The server watches resolved manifests, source directories and dependencies, incl
 Projects can share unchanged SDK declarations. For later sessions Folio stores reusable editor data under `~/.folio/cache/lsp`, or `FOLIO_HOME/cache/lsp` when configured. Folio checks the inputs before reuse and rebuilds missing or unreadable entries. This cache is disposable and separate from the declaration repository and build outputs.
 
 Definition and declaration navigation in root sources and PSC directory dependencies leads to the selected real `.psc` source. Unsaved edits to existing PSC dependency declarations update their API and navigation positions without analyzing dependency bodies. Declaration files, repository entries, and PEX dependencies open a read-only API view with selected provider information. Historical generation paths are descriptive and never treated as files on the local machine. Each project has its own read-only documents, even when two Mods select different declarations for the same script.
+
+## Experimental Folio files
+
+VS Code selects the **Folio** language mode (`folio`) for `.folio` files. To include them in your project, enable the language in that project's `folio.toml`.
+
+```toml
+[experimental]
+folio = true
+```
+
+Save the source under the project's source directory, normally `Source/Scripts`. Keep `languages.papyrus.extensions` for Papyrus filenames. The project-level `.folio/` directory holds generated data.
+
+```folio
+script Charges {
+    export property Remaining: Int = 3 {
+        private set;
+    }
+}
+
+impl Charges {
+    pub property IsEmpty: Bool => Remaining == 0;
+}
+```
+
+Folio identifiers are case-sensitive. Braces delimit blocks, and ordinary statements end with a semicolon. Use **Toggle Line Comment** for `//` and **Toggle Block Comment** for `/* … */`. Papyrus files retain their existing syntax and comment commands. The experimental language can change incompatibly across releases.
 
 ## Editor information and navigation
 

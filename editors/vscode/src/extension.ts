@@ -4,7 +4,7 @@ import type { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscod
 import { navigationCommands, readEditorOptions } from './editorOptions';
 import { resolveExecutable } from './executable';
 import { editorFeatures } from './features';
-import { configuredManifest, isSource, ProjectDiscovery, WorkspaceSymbols } from './files';
+import { configuredManifest, isSource, ProjectDiscovery, sourceSelectors, WorkspaceSymbols } from './files';
 import { DeclarationDocuments, registerNavigation } from './navigation';
 import { ServerStatusTracker, statusLabel } from './serverStatus';
 
@@ -158,10 +158,8 @@ class FolioSession {
       command: launch.command, args, options: { cwd: folder?.uri.fsPath ?? path.dirname(manifest) },
     };
     const options: LanguageClientOptions = {
-      // Include external PSC dependencies. Only Rust interprets the selected providers.
-      documentSelector: [
-        { scheme: 'file', language: 'papyrus' }, { scheme: 'folio-declaration', language: 'papyrus' },
-      ],
+      // Rust handles manifest opt-in and provider selection. API documents remain Papyrus.
+      documentSelector: [...sourceSelectors, { scheme: 'folio-declaration', language: 'papyrus' }],
       workspaceFolder: folder,
       outputChannel: this.output,
       revealOutputChannelOn: RevealOutputChannelOn.Error,
