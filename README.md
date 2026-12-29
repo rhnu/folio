@@ -2,7 +2,7 @@
 
 [English](README.md) | [Simplified Chinese](README.zh.md)
 
-Folio builds Skyrim Papyrus projects and helps you inspect, edit and recover compiled scripts. It reads `folio.toml`, loads local sources and declaration dependencies, checks Skyrim Papyrus, and generates PEX files for the root project. Checking, building, formatting, linting, and editor services share the same project context.
+Folio builds Skyrim Papyrus projects and helps you inspect, edit and recover compiled scripts. It reads `folio.toml`, loads local sources and declaration dependencies, checks Skyrim Papyrus and optional [Folio sources](docs/folio.md), and generates PEX files for the root project. Checking, building, formatting, linting, and editor services share the same project context.
 
 ## Quick start
 
@@ -20,7 +20,18 @@ folio verify
 
 `folio new` creates a manifest and a starter script under `Source/Scripts`. To initialize an existing directory, run `folio init --name MyMod` there. Project commands find the nearest `folio.toml` by searching upward from the current directory; use `--manifest-path <path>` to select one explicitly.
 
-By default, Folio reads `.psc` files from `Source/Scripts`, writes the root project's `.pex` files to `Scripts`, and keeps disposable caches and build records in `.folio`. Output filenames preserve the source spelling, so `MyQuest.psc` produces `MyQuest.pex`. Script lookup remains case-insensitive. Dependencies supply declarations for analysis. Folio does not deploy files to the game directory.
+By default, Folio reads `.psc` files from `Source/Scripts`, writes the root project's `.pex` files to `Scripts`, and keeps disposable caches and build records in `.folio`. Papyrus output filenames preserve the source spelling, so `MyQuest.psc` produces `MyQuest.pex`. Papyrus script lookup remains case-insensitive. Dependencies supply declarations for analysis. Folio does not deploy files to the game directory.
+
+## Experimental Folio language
+
+To use [Folio syntax](docs/folio.md) alongside Papyrus, add the following table to `folio.toml`. Keep `psc` in the Papyrus extension list.
+
+```toml
+[experimental]
+folio = true
+```
+
+A `.folio` file can declare multiple scripts. Each `script` produces one PEX and owns its storage. An `impl` can add methods in another file. A `module` supplies helpers to its callers. Folio uses braces, case-sensitive names, expression blocks and nullable references. Only exported interfaces are visible to Papyrus. The experimental language may change incompatibly.
 
 ## Commands
 
@@ -28,8 +39,8 @@ By default, Folio reads `.psc` files from `Source/Scripts`, writes the root proj
 | ---------------------------- | ---------------------------------------------------------- |
 | `folio check`                | Check semantics and target feasibility without writing PEX |
 | `folio build`                | Generate and publish PEX for the root project              |
-| `folio fmt`                  | Check formatting; use `folio fmt --write` to apply changes |
-| `folio lint`                 | Report configurable code suggestions                       |
+| `folio fmt`                  | Check both languages or apply with `folio fmt --write`     |
+| `folio lint`                 | Report configurable Papyrus suggestions                       |
 | `folio tree`                 | Show dependencies and script provider selection            |
 | `folio metadata`             | Describe the resolved project; JSON is the default         |
 | `folio verify`               | Verify the latest successful build and its outputs         |
@@ -109,9 +120,9 @@ path = "../OtherMod/Source/Scripts"
 
 ## Language and editor support
 
-[Papyrus language reference](docs/papyrus.md) documents the Skyrim baseline, [game dialect differences](docs/papyrus/dialects.md), and [engine semantics](docs/papyrus/runtime.md), with sources and unresolved specification questions. Folio implements the `skyrim` dialect and `skyrim-se` generation target. Source and dependency declarations allow defaults before required parameters and share validation for literal defaults, property forms, and declaration flags; analysis checks lexical scopes, conversions, accessor permissions, and inherited contracts. [Compiler pipeline](docs/architecture/compiler.md) describes the implementation. Folio extensions and unresolved CK/engine verification remain explicit in the reference and [conformance roadmap](docs/planning/roadmap.md#papyrus-conformance). [Tools and editor services](docs/architecture/tooling.md) covers formatting, lint, diagnostics, navigation, and the language server's project model.
+[Papyrus language reference](docs/papyrus.md) documents the Skyrim baseline, [game dialect differences](docs/papyrus/dialects.md), and [engine semantics](docs/papyrus/runtime.md), with sources and unresolved specification questions. Folio implements the `skyrim` Papyrus dialect and `skyrim-se` generation target. Papyrus source and dependency declarations allow defaults before required parameters and share validation for literal defaults, property forms, and declaration flags; analysis checks lexical scopes, conversions, accessor permissions, and inherited contracts. [Compiler pipeline](docs/architecture/compiler.md) describes the implementation. Folio extensions and unresolved CK/engine verification remain explicit in the reference and [conformance roadmap](docs/planning/roadmap.md#papyrus-conformance). [Tools and editor services](docs/architecture/tooling.md) covers formatting, lint, diagnostics, navigation, and the language server's project model.
 
-The client requires VS Code 1.150.0 or later. It provides `.psc` file icons, syntax and semantic highlighting, declaration hover with documentation and source links, offline Skyrim language hover for keywords, built-in types, literals, and operators, completion, signature help, references, inheritance navigation, CodeLens, parameter hints, verified project renames, symbol search, and formatting. Language hover includes literal values, examples, and Creation Kit reference links in source and read-only API documents. Dependencies without PSC source open as read-only API declarations. It uses a configured Folio executable or directory, then searches `PATH`. To package the client, run `npm ci` and `npm run package` in `editors/vscode`. The VSIX does not include the Folio executable. See the [extension README](editors/vscode/README.md) for installation, settings, debugging, and publishing.
+The client requires VS Code 1.150.0 or later. It recognizes `.psc` and `.folio` files and provides file icons, syntax and semantic highlighting, declaration hover with documentation and source links, offline Skyrim language hover for keywords, built-in types, literals, and operators, completion, signature help, references, inheritance navigation, CodeLens, parameter hints, verified project renames, symbol search, and formatting. Papyrus language hover includes literal values, examples, and Creation Kit reference links in source and read-only API documents. Dependencies without PSC source open as read-only API declarations. It uses a configured Folio executable or directory, then searches `PATH`. To package the client, run `npm ci` and `npm run package` in `editors/vscode`. The VSIX does not include the Folio executable. See the [extension README](editors/vscode/README.md) for installation, settings, debugging, and publishing.
 
 The extension shows TextMate highlighting immediately. It starts one language server for the window when it finds a candidate `folio.toml`. You can open a parent folder containing multiple Mods. Each script uses the nearest manifest's source settings, and files outside project sources and selected PSC dependencies keep syntax coloring alone.
 

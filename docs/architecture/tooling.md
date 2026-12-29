@@ -1,10 +1,10 @@
 # Tools and editor services
 
-CLI and LSP use the same project resolution and analysis view. Tooling does not duplicate Papyrus name resolution or type rules. Libraries return structured results; process entry points handle logging, output formats, and protocol messages.
+CLI and LSP use the same project resolution and analysis view. Tooling uses the compiler’s name resolution and type rules. Libraries return structured results. Process entry points handle logging, output formats and protocol messages.
 
 The [shared project check](../../modules/project/build/src/check.rs) combines
 semantic diagnostics and target feasibility. The CLI and language server use
-the same limits and source locations. Only a build retains the resulting MIR
+the same limits and source locations. Only a build retains the validated Skyrim IR
 for PEX generation. Formatting and declaration extraction use the source
 dialect independently of target generation.
 
@@ -20,7 +20,7 @@ The CLI keeps command arguments and error classification in `main.rs`. Internal 
 
 Exit status is 0 on success, 2 for project or source errors, and 1 for I/O or process errors.
 
-In a [mixed project](project-model.md#experimental-folio-sources), `check` and `build` include both languages. `metadata` and `tree` identify each selected script, including multiple scripts from one file. `fmt`, `fmt --write` and `lint` apply Papyrus rules only to `.psc` sources. `declarations generate` reads PSC directories.
+In a [mixed project](project-model.md#experimental-folio-sources), `check` and `build` include both languages. `metadata` and `tree` identify each selected script, including multiple scripts from one file. `fmt` and `fmt --write` select the formatter for each source language. `lint` applies Papyrus rules only to `.psc` sources. `declarations generate` reads PSC directories.
 
 ## PEX tools
 
@@ -70,9 +70,11 @@ The CK dialect targets PapyrusAssembler. It can lose original string indices, he
 
 ## Formatting
 
-`folio fmt` and `folio fmt --check` check root project Papyrus sources, list differing files, and return status 2 when formatting differs. Only `folio fmt --write` writes changes.
+`folio fmt` and `folio fmt --check` check root project sources in both languages, list differing files, and return status 2 when formatting differs. Only `folio fmt --write` writes changes.
 
-The formatter uses lossless CST and does not require complete dependency APIs or a successful semantic build. Its current style uses four-space indentation, basic token spacing, and a final newline. It preserves existing blank lines, each line's existing newline style, comments, string contents, and keyword and identifier spelling.
+[Formatter selection](../../modules/tooling/format/src/lib.rs) uses the language of each source. Both formatters operate on lossless syntax without requiring complete dependency APIs or a successful semantic build. Papyrus style uses four-space indentation, basic token spacing, and a final newline. It preserves existing blank lines, each line's existing newline style, comments, string contents, and keyword and identifier spelling.
+
+The [Folio formatter](../../modules/tooling/format/src/folio.rs) uses brace and expression context to indent blocks and space operators. It respects comment and string contents and uses the source's newline convention when inserting breaks. A syntax error in either language stops formatting.
 
 Each candidate is parsed again and checked against the original non-whitespace tokens. The CLI checks all candidates and their original bytes before writing. It preserves the UTF-8 BOM, stages each complete file beside its destination, checks the displaced original and uses a hard link to install only if the destination is still vacant. A conflict stops the batch. If the original cannot be restored safely, the error identifies its recovery path. Earlier successful writes are retained.
 
@@ -82,13 +84,15 @@ LSP document formatting uses the same formatter and rejects stale results if the
 
 ## Lint
 
-`folio lint` and LSP share rules over typed HIR. The current rule, `papyrus.prefer-truthy-none-check`, defaults to warning. In `If`, `ElseIf`, and `While` conditions, it suggests replacing `value != None` with `value` when `value` resolves to a script reference. The reversed comparison is also recognized. Parentheses and the logical operators `!`, `&&`, and `||` preserve this boolean context. Other comparisons and explicit casts stop the rule because their operands can require a specific type. Arrays, unresolved types, and other types do not trigger the suggestion.
+`folio lint` and LSP share Papyrus rules over typed HIR. Folio sources keep their own Boolean and nullable-reference checks. The current rule, `papyrus.prefer-truthy-none-check`, defaults to warning. In `If`, `ElseIf`, and `While` conditions, it suggests replacing `value != None` with `value` when `value` resolves to a script reference. The reversed comparison is also recognized. Parentheses and the logical operators `!`, `&&`, and `||` preserve this boolean context. Other comparisons and explicit casts stop the rule because their operands can require a specific type. Arrays, unresolved types, and other types do not trigger the suggestion.
 
 The rule reports diagnostics without modifying source. Configure its severity as `off`, `info`, `warning`, or `error` under `[lint.rules]`. Warnings do not fail the command; errors return status 2. Disabling lint does not disable compilation diagnostics in `check` or `build`.
 
 ## Language server capabilities
 
 `folio lsp` serves project diagnostics, rich hover, completion and resolution, definition and declaration navigation, references, implementations, document highlights, signature help, document and workspace symbols, CodeLens and resolution, parameter-name inlay hints, verified rename, semantic tokens, and whole-document formatting over stdio.
+
+For [Folio sources](../folio.md), the [IDE](../../modules/tooling/ide/src/folio.rs) uses exact source occurrences, file positions and per-declaration imports. Completion respects the current owner and accessor permissions. A module helper copied into several scripts retains one editable declaration. Calls from Papyrus see only the exported surface. Moving an implementation can change navigation without changing the runtime script name or its public signature.
 
 The [stdio loop](../../modules/apps/lsp/src/lib.rs) continues processing edits, cancellation and shutdown during loading. It sleeps on the bounded input channel when no project worker has pending work. The [workspace](../../modules/apps/lsp/src/server/workspace.rs) gives each active manifest its own worker, generation, analysis host and diagnostics. Two query workers share a queue of up to 64 waiting requests. Completion, hover, signatures and immediate navigation take priority. After four interactive requests, a waiting background query runs. Identical waiting semantic-token, CodeLens and inlay requests coalesce within a project generation. Different hint ranges remain distinct. Formatting uses the query queue as soon as a project dialect and document text are available. It can run before semantic analysis is ready. Publication checks the captured generation, open document identity and version under the same lock as other edit results.
 
@@ -140,7 +144,7 @@ References use bound symbols, type references, imports, and named-argument label
 
 Rename supports local variables, parameters, and verifiable root members. It requires complete analysis without errors, rejects scripts, state members, accessors, intrinsics, native functions, events, and inherited/overridden APIs, checks identifier and visibility conflicts, and reanalyzes all proposed edits before returning a versioned workspace edit. The [edit preview](../../modules/tooling/ide/src/rename.rs) shares unedited parses and external declarations. It records cumulative end positions per file while replacing names in source order. Every original binding must preserve its selected declaration at its translated byte range. It cannot prove that runtime strings or consumers outside the project refer to a renamed member.
 
-Open unsaved `.psc` buffers override disk text; closing a document restores disk state. When loading a direct PSC dependency, the resolver applies open text to files from the verified directory before extracting declarations. This permits an unsaved correction to an invalid disk header. Mixed results stay out of the shared and persistent declaration caches. Subsequent edits to selected direct PSC dependencies regenerate their declaration API from the open buffers, so hover, signatures, and source locations agree with the edited declaration without analyzing dependency bodies. Only new unsaved scripts within the root project's source directory enter the project graph. Stale results are not published as current diagnostics. Positions default to UTF-16 and can negotiate UTF-8 when the client supports it.
+Open unsaved `.psc` and enabled `.folio` buffers override disk text. Closing a document restores disk state. A primary declaration edit can change the set of selected scripts in a file. When loading a direct PSC dependency, the resolver applies open text to files from the verified directory before extracting declarations. This permits an unsaved correction to an invalid disk header. Mixed results stay out of the shared and persistent declaration caches. Subsequent edits to selected direct PSC dependencies regenerate their declaration API from the open buffers, so hover, signatures, and source locations agree with the edited declaration without analyzing dependency bodies. Only new unsaved scripts within the root project's source directory enter the project graph. Stale results are not published as current diagnostics. Positions default to UTF-16 and can negotiate UTF-8 when the client supports it.
 
 Root sources and direct PSC dependencies support navigation to real source locations. Dependency navigation parses the PSC snapshot loaded for the operation without adding dependency bodies to semantic analysis. Declaration, repository, and PEX inputs show verifiable aliases or carrier provenance. The VS Code client negotiates read-only `folio-declaration:/<project>/<script>.psc` documents, including precise generated member locations and explicit unknown PEX facts; historical generation paths never become file navigation targets.
 
@@ -176,11 +180,11 @@ The `modules/apps/lsp/tests/performance.py` tool can use a release binary to rep
 
 ## VS Code client
 
-The [VS Code extension](../../editors/vscode/src/extension.ts) registers `.psc` with a Papyrus icon and TextMate highlighting. Without a candidate manifest it skips executable lookup and LSP startup. The first candidate starts one `folio lsp` process for the window. Unowned files retain syntax coloring. Owned files acquire semantic tokens as each project becomes ready. The Papyrus grammar also colors hover examples using the active theme.
+The [VS Code extension](../../editors/vscode/src/extension.ts) registers `.psc` and `.folio` with separate file icons, TextMate grammars and comment settings. Without a candidate manifest it skips executable lookup and LSP startup. The first candidate starts one `folio lsp` process for the window. Unowned files retain syntax coloring. Owned files acquire semantic tokens as each project becomes ready. The Papyrus grammar also colors hover examples using the active theme.
 
 Navigation commands validate document schemes and source positions before opening or peeking locations. Trusted Markdown enables only the Folio navigation command allowlist. Read-only declaration buffers refresh on project changes and reconnects. Each affected document tracks its own read. A server cancellation caused by a newer project generation retries when that generation is ready. Closing the document, cancelling the read in the editor or resetting the session retires the request. The status item distinguishes transport connection from project readiness and shows loading phases/counts; clicking it opens output. Source context, CodeLens categories, hover documentation/details, and parameter hints have live settings.
 
-The icon is packaged in the VSIX. VS Code uses it when the active file icon theme allows language icons and has no specific icon for `.psc` or Papyrus.
+Both icons are packaged in the VSIX. An active file icon theme can override or hide them.
 
 Executable lookup checks the extension setting, then `PATH`, then the repository's `target/debug` build in extension development mode only. The initiating folder supplies the executable, log filter and editor preferences for the window. Manifest overrides are per folder. Packaging, installation, publishing, debugging, and settings are documented in the [extension README](../../editors/vscode/README.md). The VSIX contains no Folio executable.
 
@@ -216,6 +220,6 @@ Unit tests of individual functions, module behavior, or private implementation d
 
 When a unit suite grows too large, keep `tests.rs` as its entry and declare responsibility-based child modules in the corresponding `tests/` directory. For example, `src/manifest/tests.rs` can declare `mod parsing;` to load `src/manifest/tests/parsing.rs`.
 
-Comprehensive tests that cover a crate's complete public workflow belong in its `tests/` directory beside `src/`. Each entry is a Cargo test target named for its responsibility and imports the crate's public API. Public parser and codec contracts, semantic analysis, HIR-to-MIR lowering, PEX emission, and project resolution and planning are tested this way with in-memory inputs. Private function and boundary units remain inside their owning source modules. Mixed suites are split according to what each case exercises, without dropping assertions or exposing private production APIs solely for testing.
+Comprehensive tests that cover a crate's complete public workflow belong in its `tests/` directory beside `src/`. Each entry is a Cargo test target named for its responsibility and imports the crate's public API. Public parser and codec contracts, semantic analysis, HIR, shared MIR, Skyrim lowering, PEX emission, and project resolution and planning are tested this way with in-memory inputs. Private function and boundary units remain inside their owning source modules. Mixed suites are split according to what each case exercises, without dropping assertions or exposing private production APIs solely for testing.
 
 Shared fixtures and independent test evaluators live under the test trees, normally `tests/common/support.rs`. An internal unit suite can reference a shared fixture through a test-only helper module. Helpers are not standalone Cargo test entries or production APIs. Unit and comprehensive suites can both test pure logic; their placement alone does not imply real filesystem, process, protocol, editor, or game coverage. External verification still requires the separately authorized workflow and any unresolved results remain in the roadmap.

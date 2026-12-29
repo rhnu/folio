@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-Folio 用于构建 Skyrim Papyrus 项目，也能检查、编辑和还原已编译的脚本。它读取 `folio.toml`，加载本地源码和声明依赖，检查 Skyrim Papyrus，并为根项目生成 PEX。检查、构建、格式化、lint 和编辑器服务共享同一项目上下文。
+Folio 用于构建 Skyrim Papyrus 项目，也能检查、编辑和还原已编译的脚本。它读取 `folio.toml`，加载本地源码和声明依赖，检查 Skyrim Papyrus 和按项目启用的 [Folio 源码](docs/folio.md)，并为根项目生成 PEX。检查、构建、格式化、lint 和编辑器服务共享同一项目上下文。
 
 ## 快速开始
 
@@ -20,7 +20,18 @@ folio verify
 
 `folio new` 创建清单和 `Source/Scripts` 下的起始脚本。要初始化已有目录，在该目录运行 `folio init --name MyMod`。项目命令从当前目录向上查找最近的 `folio.toml`；也可用 `--manifest-path <path>` 显式指定清单。
 
-默认情况下，Folio 从 `Source/Scripts` 读取 `.psc`，将根项目的 `.pex` 写入 `Scripts`，并在 `.folio` 中保存可丢弃的缓存与构建记录。输出文件名保留源文件名的大小写，例如 `MyQuest.psc` 生成 `MyQuest.pex`。查找脚本时仍忽略大小写。依赖为分析提供声明。Folio 不向游戏目录部署文件。
+默认情况下，Folio 从 `Source/Scripts` 读取 `.psc`，将根项目的 `.pex` 写入 `Scripts`，并在 `.folio` 中保存可丢弃的缓存与构建记录。Papyrus 输出文件名保留源文件名的大小写，例如 `MyQuest.psc` 生成 `MyQuest.pex`。Papyrus 查找脚本时仍忽略大小写。依赖为分析提供声明。Folio 不向游戏目录部署文件。
+
+## 实验性 Folio 方言
+
+在 `folio.toml` 中加入以下设置，即可在 Papyrus 项目中使用 [Folio 语法](docs/folio.md)。Papyrus 的扩展名列表保留 `psc`。
+
+```toml
+[experimental]
+folio = true
+```
+
+一个 `.folio` 文件可以声明多个脚本。每个 `script` 对应一份 PEX，并声明该脚本的实例存储。`impl` 可以从其他文件补充方法，`module` 为调用方提供工具函数。方言使用大括号，名称区分大小写，支持块表达式和可空引用。Papyrus 只能访问显式导出的接口。实验性方言允许破坏性变更。
 
 ## 常用命令
 
@@ -28,8 +39,8 @@ folio verify
 | ---------------------------- | ----------------------------------------- |
 | `folio check`                | 检查语义与目标可行性，不写 PEX            |
 | `folio build`                | 为根项目生成并发布 PEX                    |
-| `folio fmt`                  | 检查格式；用 `folio fmt --write` 应用修改 |
-| `folio lint`                 | 报告可配置的代码建议                      |
+| `folio fmt`                  | 检查两种语言的格式，使用 `folio fmt --write` 应用修改 |
+| `folio lint`                 | 报告可配置的 Papyrus 代码建议                      |
 | `folio tree`                 | 查看依赖与脚本提供者的选择                |
 | `folio metadata`             | 描述解析后的项目，默认输出 JSON           |
 | `folio verify`               | 核验最近一次成功构建及其产物              |
@@ -109,9 +120,9 @@ path = "../OtherMod/Source/Scripts"
 
 ## 语言与编辑器支持
 
-[Papyrus 语言参考](docs/papyrus.md) 整理 Skyrim 基线、[游戏方言差异](docs/papyrus/dialects.md)和[引擎语义](docs/papyrus/runtime.md)，并注明来源及尚未解决的规范问题。Folio 实现 `skyrim` 方言和 `skyrim-se` 生成目标。源码与依赖声明允许带默认值的参数位于必填参数之前，并共享字面量默认值、属性形式和声明标志校验；语义分析检查词法作用域、转换、访问器权限和继承契约。[编译管线](docs/architecture/compiler.md) 说明当前实现。Folio 扩展和尚未完成的 CK／引擎验证仍明确记录在参考文档及[符合性路线图](docs/planning/roadmap.md#papyrus-conformance)中。[工具与编辑器服务](docs/architecture/tooling.md) 介绍格式化、lint、诊断、导航及语言服务器的项目模型。
+[Papyrus 语言参考](docs/papyrus.md) 整理 Skyrim 基线、[游戏方言差异](docs/papyrus/dialects.md)和[引擎语义](docs/papyrus/runtime.md)，并注明来源及尚未解决的规范问题。Folio 实现 `skyrim` Papyrus 方言和 `skyrim-se` 生成目标。Papyrus 源码与依赖声明允许带默认值的参数位于必填参数之前，并共享字面量默认值、属性形式和声明标志校验；语义分析检查词法作用域、转换、访问器权限和继承契约。[编译管线](docs/architecture/compiler.md) 说明当前实现。Folio 扩展和尚未完成的 CK／引擎验证仍明确记录在参考文档及[符合性路线图](docs/planning/roadmap.md#papyrus-conformance)中。[工具与编辑器服务](docs/architecture/tooling.md) 介绍格式化、lint、诊断、导航及语言服务器的项目模型。
 
-客户端需要 VS Code 1.150.0 或更高版本。它提供 `.psc` 文件图标、语法与语义高亮、带文档和来源链接的声明 hover、针对关键字、内置类型、字面量和运算符的离线 Skyrim 语言 hover、补全、签名提示、引用查询、继承导航、CodeLens、参数提示、经过验证的项目符号重命名、符号搜索和格式化。语言 hover 在源码和只读 API 文档中提供字面量值、示例与 Creation Kit 参考链接。没有 PSC 源码的依赖以只读 API 声明视图打开。它优先使用配置的 Folio 可执行文件或目录，然后搜索 `PATH`。在 `editors/vscode` 运行 `npm ci` 和 `npm run package` 可打包客户端。VSIX 不包含 Folio 可执行文件。安装、设置、调试和发布方式见[扩展 README](editors/vscode/README.md)。
+客户端需要 VS Code 1.150.0 或更高版本。它识别 `.psc` 和 `.folio` 文件，提供文件图标、语法与语义高亮、带文档和来源链接的声明 hover、针对关键字、内置类型、字面量和运算符的离线 Skyrim 语言 hover、补全、签名提示、引用查询、继承导航、CodeLens、参数提示、经过验证的项目符号重命名、符号搜索和格式化。Papyrus 语言 hover 在源码和只读 API 文档中提供字面量值、示例与 Creation Kit 参考链接。没有 PSC 源码的依赖以只读 API 声明视图打开。它优先使用配置的 Folio 可执行文件或目录，然后搜索 `PATH`。在 `editors/vscode` 运行 `npm ci` 和 `npm run package` 可打包客户端。VSIX 不包含 Folio 可执行文件。安装、设置、调试和发布方式见[扩展 README](editors/vscode/README.md)。
 
 扩展打开文件时立即提供 TextMate 语法高亮。发现候选 `folio.toml` 后，当前窗口才会启动一个语言服务器。可以直接打开包含多个 Mod 的上级目录，扩展会根据最近清单的源码目录和扩展名判断脚本归属。未归属项目且未被选为 PSC 依赖的文件只保留语法高亮。
 

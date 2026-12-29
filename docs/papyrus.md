@@ -490,7 +490,7 @@ This supplemental evidence comes from a compiler project, not Bethesda's languag
 
 Folio's manifest-defined `user-flags` model supports explicit indexes and declaration scopes, deterministic allocation for omitted indexes, and separate property/backing-storage routing. It does not load `.flg` files or claim equivalence to the original compiler's flag-file parser. See [manifest configuration](architecture/project-model.md#manifest).
 
-The current [Folio target profile](architecture/compiler.md#target-lowering-and-mir) documents maximum user-flag bit 31. That implementation parameter is not, by itself, evidence for the original CK compiler's complete flag validation rules.
+The current [Folio target profile](architecture/compiler.md#target-lowering-and-skyrim-ir) documents maximum user-flag bit 31. That implementation parameter is not, by itself, evidence for the original CK compiler's complete flag validation rules.
 
 ## States
 
@@ -617,7 +617,7 @@ This section describes existing implementation behavior, separately from referen
 - Script/filename matching is ASCII-insensitive; same-package duplicate scripts are errors.
 - Lossless CST retains whitespace, comments, continuations, and errors. Recoverable editor facts do not authorize artifact generation.
 - Analysis resolves inheritance, types, members, calls, argument binding, and source locations. Unresolved names remain errors. Dependencies expose APIs without providing runtime implementations.
-- Conditions and logical operands accept documented Bool conversion from Int, Float, String, object/array references, and None. Analysis records conversions; lowering emits MIR Cast operations.
+- Conditions and logical operands accept documented Bool conversion from Int, Float, String, object/array references, and None. Analysis records each conversion. The shared MIR represents it as a cast.
 - Bool conversion does not relax None comparisons for numeric/Bool/String operands. Array conditions and None comparisons are not assumed equivalent.
 - String + and String += accept Int/Float conversion, lowered through string Cast/StrCat. Float remainder is rejected rather than approximated.
 - GetState/GotoState are generated instance operations. Previously documented transition order is OnEndState, update, OnBeginState; runtime caveats require separate evidence.
@@ -658,7 +658,7 @@ Named bindings preserve source evaluation order, including supplied arguments ar
 
 Static review found explicit lowering paths for these contracts; focused probes also confirmed that uninitialized loop-local declarations do not emit per-iteration reset assignments. Remaining validation belongs in the [conformance roadmap](planning/roadmap.md#coverage-and-unresolved-decisions). This does not establish real-engine equivalence or require reproducing CK compiler defects.
 
-A build requires semantic, target, and MIR validation. `check` does not perform final PEX encoding; `build` can report further layout limits. See [Compiler pipeline](architecture/compiler.md) and [Projects and dependencies](architecture/project-model.md).
+A build checks source semantics, constructs shared control-flow MIR and validates the target Skyrim IR. `check` stops before final PEX encoding. `build` can report further layout limits. See [Compiler pipeline](architecture/compiler.md) and [Projects and dependencies](architecture/project-model.md).
 
 ## Source coverage
 

@@ -64,7 +64,7 @@ Add this table to the root project's manifest to scan `.folio` files alongside `
 folio = true
 ```
 
-The option defaults to `false`. Keep `[languages.papyrus]` set to `dialect = "skyrim"` and `extensions = ["psc"]`. Listing `folio` under Papyrus or repeating an extension is an error. Each root file uses the frontend selected by its extension. This setting leaves declaration dependencies and the PEX dependency option unchanged. The Folio language is experimental and may change incompatibly.
+The option defaults to `false`. Keep `[languages.papyrus]` set to `dialect = "skyrim"` and `extensions = ["psc"]`. Listing `folio` under Papyrus or repeating an extension is an error. Each root file uses the frontend selected by its extension. This setting leaves declaration dependencies and the PEX dependency option unchanged. The [Folio language](../folio.md) is experimental and may change incompatibly.
 
 A Folio file can contain several primary `script` declarations. `impl` fragments contribute members to a script in the same project, and `module` declarations supply compile-time helpers. A file containing only these declarations still contributes source text and diagnostics. The [resolver](../../modules/project/resolve/src/graph.rs) registers one provider per primary script and retains the name's source range. The root package's `language` field in metadata is `papyrus` or `folio` for a single language and `null` for mixed sources.
 
