@@ -35,6 +35,9 @@ impl Frame<'_> {
             return Ok(Expr::Literal("Self".into()));
         }
         if let Some(field) = self.context.field(raw)? {
+            if field.auto {
+                self.context.check_self_property(field.name)?;
+            }
             return Ok(Expr::Field(identifier(field.name)?.to_owned()));
         }
         if let Some(property) = self.inherited.get(&raw.to_ascii_lowercase()) {
@@ -45,6 +48,15 @@ impl Frame<'_> {
             return Err(format!("unknown storage slot {raw:?}"));
         }
         Ok(Expr::Field(identifier(raw)?.to_owned()))
+    }
+
+    fn property(&self, receiver: Value, name: Value) -> Result<Expr, String> {
+        let name = identifier(self.name(name)?)?;
+        let receiver = self.value(receiver)?;
+        if matches!(&receiver, Expr::Literal(value) if value == "Self") {
+            self.context.check_self_property(name)?;
+        }
+        Ok(Expr::Property(Box::new(receiver), name.to_owned()))
     }
 
     fn ty(&self, value: Value) -> Option<&str> {
@@ -166,14 +178,12 @@ impl Frame<'_> {
                 }
             },
             (Op::PropGet, &[name, receiver, dest]) => {
-                let name = identifier(self.name(name)?)?.to_owned();
-                self.assign(dest, Expr::Property(Box::new(self.value(receiver)?), name))
+                self.assign(dest, self.property(receiver, name)?)
             },
-            (Op::PropSet, &[name, receiver, value]) => {
-                let name = identifier(self.name(name)?)?.to_owned();
-                let place = Expr::Property(Box::new(self.value(receiver)?), name);
-                Ok(Action::Assign(place, self.value(value)?))
-            },
+            (Op::PropSet, &[name, receiver, value]) => Ok(Action::Assign(
+                self.property(receiver, name)?,
+                self.value(value)?,
+            )),
             _ => self.array(instruction),
         }
     }

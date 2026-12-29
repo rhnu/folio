@@ -218,7 +218,7 @@ fn positional_parameter_aliases_do_not_collide_with_other_slots() {
 }
 
 #[test]
-fn inherited_auto_storage_remains_distinct_from_a_same_named_child_variable() {
+fn inherited_auto_storage_can_bypass_a_parameter_but_not_a_child_field() {
     let mut file = empty_script();
     file.objects[0].parent_class_name = intern(&mut file, "Base");
     let shadow = PexVariable {
@@ -227,8 +227,8 @@ fn inherited_auto_storage_remains_distinct_from_a_same_named_child_variable() {
         user_flags: 0,
         default_value: Value::None,
     };
-    file.objects[0].variables.push(shadow);
     let mut f = function(&mut file, "Read", "Int");
+    parameter(&mut file, &mut f, "count", "Int");
     f.instructions
         .push(op(Op::Return, [id(&mut file, "::Count_var")]));
     file.objects[0].states[0].functions.push(f);
@@ -247,19 +247,58 @@ fn inherited_auto_storage_remains_distinct_from_a_same_named_child_variable() {
     )
     .unwrap();
     let declarations = [&base].into_iter().collect();
-    let confirmed = source(
-        &file,
-        DecompileOptions {
-            declarations: Some(&declarations),
-            ..Default::default()
-        },
-    );
+    let options = DecompileOptions {
+        declarations: Some(&declarations),
+        ..Default::default()
+    };
+    let confirmed = source(&file, options);
     assert!(confirmed.source.contains("Return Self.Count"));
     assert!(
         confirmed
             .warnings
             .iter()
             .all(|message| !message.contains("backing slots"))
+    );
+    file.objects[0].states[0].functions[0].parameters.clear();
+    file.objects[0].variables.push(shadow);
+    for options in [DecompileOptions::default(), options] {
+        let partial = decompile(&file, &options).unwrap();
+        assert!(!partial.complete);
+        assert!(partial.source.contains("::Count_var"));
+        assert!(
+            partial
+                .warnings
+                .iter()
+                .any(|w| w.contains("shadows property"))
+        );
+    }
+}
+
+#[test]
+fn property_instructions_cannot_bind_to_a_shadowing_field_on_self() {
+    let mut file = empty_script();
+    file.objects[0].parent_class_name = intern(&mut file, "Base");
+    let field = PexVariable {
+        name: intern(&mut file, "count"),
+        type_name: intern(&mut file, "Int"),
+        user_flags: 0,
+        default_value: Value::None,
+    };
+    file.objects[0].variables.push(field);
+    let mut f = function(&mut file, "Write", "None");
+    let name = id(&mut file, "Count");
+    let this = id(&mut file, "self");
+    f.instructions
+        .push(op(Op::PropSet, [name, this, Integer(7)]));
+    f.instructions.push(op(Op::Return, [Value::None]));
+    file.objects[0].states[0].functions.push(f);
+    let partial = decompile(&file, &DecompileOptions::default()).unwrap();
+    assert!(!partial.complete);
+    assert!(
+        partial
+            .warnings
+            .iter()
+            .any(|w| w.contains("shadows property"))
     );
 }
 

@@ -177,6 +177,17 @@ impl<'a> Context<'a> {
             .transpose()
     }
 
+    /// Papyrus resolves both a bare name and Self.name to a field first.
+    /// A local variable can be bypassed with Self, a field cannot.
+    pub fn check_self_property(&self, name: &str) -> Result<(), String> {
+        if self.field(name)?.is_some_and(|field| !field.auto) {
+            return Err(format!(
+                "a field shadows property {name:?} even through Self"
+            ));
+        }
+        Ok(())
+    }
+
     pub fn flags(&self, bits: u32, scope: FlagScope, auto: bool) -> Result<String, String> {
         let mut out = String::new();
         let mut remaining = bits;
@@ -463,14 +474,12 @@ impl<'a> Frame<'a> {
                 },
                 None => (name, None),
             };
-            // Property and variable names live in different namespaces.
-            // Explicit Self prevents a local field from taking the read.
-            let name =
-                if self.context.fields.contains_key(&visible) || !self.reserved.insert(visible) {
-                    format!("Self.{name}")
-                } else {
-                    name.to_owned()
-                };
+            self.context.check_self_property(name)?;
+            let name = if self.reserved.insert(visible) {
+                name.to_owned()
+            } else {
+                format!("Self.{name}")
+            };
             self.inherited.insert(key, Inherited { name, ty });
         }
         Ok(())
