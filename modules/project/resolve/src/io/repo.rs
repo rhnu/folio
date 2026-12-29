@@ -248,11 +248,21 @@ fn select_candidate(
 }
 
 /// Follow existing parents while preserving a missing descendant's lexical suffix.
-fn canonical_allow_missing(path: &Path) -> Result<PathBuf, LoadError> {
+///
+/// # Errors
+/// Reports filesystem failures other than missing paths and paths with no existing ancestor.
+pub fn canonical_allow_missing(path: &Path) -> Result<PathBuf, LoadError> {
+    resolve_existing_ancestor(path, |candidate| fs::canonicalize(candidate))
+}
+
+fn resolve_existing_ancestor(
+    path: &Path,
+    mut resolve: impl FnMut(&Path) -> std::io::Result<PathBuf>,
+) -> Result<PathBuf, LoadError> {
     let mut current = path;
     let mut suffix = Vec::new();
     loop {
-        match fs::canonicalize(current) {
+        match resolve(current) {
             Ok(mut actual) => {
                 for component in suffix.iter().rev() {
                     actual.push(component);
@@ -270,7 +280,7 @@ fn canonical_allow_missing(path: &Path) -> Result<PathBuf, LoadError> {
                     reason: "path has no filesystem parent",
                 })?;
             },
-            Err(cause) => return Err(io("resolve repository path", current, cause)),
+            Err(cause) => return Err(io("resolve input path", current, cause)),
         }
     }
 }

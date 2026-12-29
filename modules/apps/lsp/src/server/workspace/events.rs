@@ -1,8 +1,9 @@
 //! Buffer ownership is stable through edits. Reconsider it on manifest or provider changes.
 use super::{
     Arc, BTreeSet, LspError, PathBuf, Value, Workspace, canonical_or_parent, file_uri_path, io,
-    json, parse_range, send, uri_to_path,
+    json, parse_range, send,
 };
+use crate::protocol::client_path;
 
 impl Workspace {
     pub(super) fn open(&mut self, params: &Value) -> Result<(), LspError> {
@@ -186,15 +187,19 @@ impl Workspace {
         uris: impl Iterator<Item = &'a str>,
     ) -> Result<(), LspError> {
         let mut paths = BTreeSet::new();
+        let mut declared = BTreeSet::new();
         let mut manifests = BTreeSet::new();
+        let opened = self.documents.lock()?.opened.clone();
         for uri in uris {
-            if let Some(original) = self.documents.lock()?.opened.path(uri) {
+            if let Some(original) = opened.path(uri) {
                 paths.insert(original.clone());
             }
-            if let Some(path) = uri_to_path(uri).or_else(|| file_uri_path(uri)) {
+            if let Some(logical) = file_uri_path(uri) {
+                let path = canonical_or_parent(&logical).unwrap_or_else(|| logical.clone());
                 if path.file_name().is_some_and(|n| n == io::MANIFEST_FILE) {
                     manifests.insert(path);
                 } else {
+                    declared.insert(logical);
                     paths.insert(path);
                 }
             }
@@ -231,7 +236,18 @@ impl Workspace {
         }
         if !paths.is_empty() {
             for project in self.projects.values_mut() {
-                project.inputs_changed(&paths)?;
+                // A replaced alias can resolve outside all previously selected inputs.
+                // Only structural watches need the original spelling. A source save
+                // still follows the single canonical path through targeted refresh.
+                if project
+                    .watchers_plan
+                    .as_ref()
+                    .is_some_and(|plan| declaration_changed(plan, &declared))
+                {
+                    project.reload_report(true)?;
+                } else {
+                    project.inputs_changed(&paths)?;
+                }
             }
         }
         if rebind {
@@ -240,3 +256,13 @@ impl Workspace {
         Ok(())
     }
 }
+
+fn declaration_changed(plan: &io::WatchPlan, declared: &BTreeSet<PathBuf>) -> bool {
+    plan.files.iter().any(|file| {
+        let logical = client_path(file);
+        declared.iter().any(|changed| logical.starts_with(changed))
+    })
+}
+
+#[cfg(test)]
+mod tests;

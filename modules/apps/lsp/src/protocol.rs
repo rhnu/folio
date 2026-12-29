@@ -119,16 +119,24 @@ pub(super) fn file_uri_path(uri: &str) -> Option<PathBuf> {
 }
 
 pub(super) fn canonical_or_parent(path: &Path) -> Option<PathBuf> {
-    std::fs::canonicalize(path).ok().or_else(|| {
-        let parent = std::fs::canonicalize(path.parent()?).ok()?;
-        Some(parent.join(path.file_name()?))
-    })
+    folio_project_resolve::io::canonical_allow_missing(path).ok()
+}
+
+/// Compare the logical path sent by a client with the path used for registration.
+/// Keep canonical paths untouched for filesystem access and document identity.
+pub(super) fn client_path(path: &Path) -> &Path {
+    #[cfg(windows)]
+    if let Some(plain) = path
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix("//?/")))
+    {
+        return Path::new(plain);
+    }
+    path
 }
 
 pub(super) fn path_to_uri(path: &Path) -> String {
-    let path = path.to_string_lossy().replace('\\', "/");
-    #[cfg(windows)]
-    let path = path.strip_prefix("//?/").unwrap_or(&path).to_owned();
+    let path = client_path(path).to_string_lossy().replace('\\', "/");
     let prefix = if path.starts_with('/') {
         "file://"
     } else {

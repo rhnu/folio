@@ -1,6 +1,6 @@
 //! Watch inputs are planned before decoding any dependency carrier.
 
-use super::{BTreeSet, DependencyKind, FolioHome, Path, PathBuf, discover, fs, repo};
+use super::{BTreeSet, DependencyKind, FolioHome, Path, PathBuf, discover, fs, is_link, repo};
 
 #[derive(Clone, Debug, Default)]
 pub struct WatchPlan {
@@ -74,12 +74,14 @@ fn absolute(path: &Path) -> PathBuf {
 fn add_file(path: &Path, files: &mut BTreeSet<PathBuf>, directories: &mut BTreeSet<PathBuf>) {
     let declared = absolute(path);
     files.insert(declared.clone());
-    if let Ok(actual) = fs::canonicalize(path) {
+    // Missing candidates must compare equal to future canonical file notifications,
+    // including the extended-length prefix returned by Windows.
+    if let Ok(actual) = repo::canonical_allow_missing(&declared) {
         files.insert(actual);
     }
     // A link can be replaced without changing its old target; watch the alias itself.
     for ancestor in declared.ancestors() {
-        if fs::symlink_metadata(ancestor).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        if fs::symlink_metadata(ancestor).is_ok_and(|metadata| is_link(&metadata)) {
             files.insert(ancestor.to_owned());
         }
     }

@@ -25,7 +25,7 @@ mod watch;
 pub use dependencies::{LoadCache, SharedDeclarations, generate_psc_directory};
 use dependencies::{LoadedDependencies, PscBuffers, load_dependencies};
 pub use project::ResolvedProject;
-pub use repo::{FolioHome, RepoEntry, publish_declaration};
+pub use repo::{FolioHome, RepoEntry, canonical_allow_missing, publish_declaration};
 pub use scan::{
     InputSnapshot, SnapshotEntry, SnapshotEntryKind, decode_source, relative_portable,
     verify_snapshots,

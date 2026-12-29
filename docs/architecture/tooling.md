@@ -110,7 +110,7 @@ The compiler can reuse successfully analyzed source bodies across edits when the
 
 ## File monitoring
 
-Repository watches cover both candidate carriers for references without a suffix. Missing paths are watched through their nearest existing parent directory so later creation can be detected.
+Repository watches cover both candidate carriers for references without a suffix. [Watch planning](../../modules/project/resolve/src/io/watch.rs) and discovery resolve the nearest existing ancestor and append any missing path components. This keeps a newly created candidate comparable to the original watch on Windows. The workspace retains both the declared path and the resolved target so replacing a symbolic link or junction also triggers selection. An ordinary source save still uses its resolved document identity.
 
 Clients supporting dynamic relative-path watches receive registrations for resolved manifests, source directories, and dependency carriers, including dependencies outside the workspace folder. Other clients must forward those changes themselves. The workspace combines identical watches across projects and updates registrations when the set changes.
 
