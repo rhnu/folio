@@ -16,9 +16,23 @@ impl PexFile {
         )
         .entered();
         // The model stays borrowed until the last checked object length is consumed.
-        let objects = validate_for_write(self)?;
+        self.encode(validate_for_write(self)?, &super::PexLayout::default())
+    }
 
-        let mut writer = BinaryWriter::new(self.header.target.endianness());
+    /// Write an external file without normalizing lengths, strings, bits or debug associations.
+    /// # Errors
+    /// Rejects incomplete data, bad references, unsafe layout changes or invalid control flow.
+    pub fn write_preserving(&self) -> Result<Vec<u8>, PexWriteError> {
+        let lengths = super::validation::preserving_lengths(self)?;
+        self.encode(self.objects.iter().zip(lengths), &self.layout)
+    }
+
+    fn encode<'a>(
+        &'a self,
+        objects: impl Iterator<Item = (&'a PexObject, u32)>,
+        layout: &super::PexLayout,
+    ) -> Result<Vec<u8>, PexWriteError> {
+        let mut writer = BinaryWriter::new(layout.endianness(), layout);
         writer.write_u32(PEX_MAGIC);
         writer.write_u8(self.header.pex_version.major());
         writer.write_u8(self.header.pex_version.minor());
@@ -34,7 +48,7 @@ impl PexFile {
         }
 
         if let Some(debug_info) = &self.debug_info {
-            writer.write_u8(1);
+            writer.write_u8(layout.debug_flag.unwrap_or(1));
             write_debug_info(&mut writer, debug_info)?;
         } else {
             writer.write_u8(0);
@@ -47,11 +61,15 @@ impl PexFile {
         }
 
         writer.write_len_u16("object table", self.objects.len())?;
-        for (object, length) in objects {
+        for (index, (object, mut length)) in objects.enumerate() {
+            if let Some(size) = layout.object_lengths.get(&index) {
+                length = size.encode(length)?;
+            }
             write_object(&mut writer, object, length)?;
         }
 
-        let bytes = writer.into_bytes();
+        let mut bytes = writer.into_bytes();
+        bytes.extend_from_slice(&layout.trailing);
         tracing::debug!(
             bytes = bytes.len(),
             objects = self.objects.len(),
@@ -72,7 +90,7 @@ fn write_debug_info(
         writer.write_string_id(function.object_name);
         writer.write_string_id(function.state_name);
         writer.write_string_id(function.function_name);
-        writer.write_u8(function.function_type as u8);
+        writer.write_u8(function.function_type.as_byte());
         writer.write_len_u16("debug line map", function.instruction_line_map.len())?;
         for line in &function.instruction_line_map {
             writer.write_u16(*line);
@@ -94,6 +112,7 @@ fn write_object(
     writer.write_string_id(object.auto_state_name);
 
     writer.write_len_u16("object variable table", object.variables.len())?;
+    writer.slots.in_function = false;
     for variable in &object.variables {
         write_variable(writer, variable);
     }
@@ -133,7 +152,17 @@ fn write_property(writer: &mut BinaryWriter, property: &PexProperty) -> Result<(
     if property.is_auto {
         flags |= 0x04;
     }
-    writer.write_u8(flags);
+    let index = writer.slots.property;
+    writer.slots.property += 1;
+    writer.write_u8(
+        flags
+            | writer
+                .layout
+                .property_bits
+                .get(&index)
+                .copied()
+                .unwrap_or(0),
+    );
 
     if let Some(auto_var) = property.auto_var {
         writer.write_string_id(auto_var);
@@ -169,7 +198,16 @@ fn write_function(writer: &mut BinaryWriter, function: &PexFunction) -> Result<(
     if function.is_native {
         flags |= 0x02;
     }
-    writer.write_u8(flags);
+    let index = writer.slots.start_function();
+    writer.write_u8(
+        flags
+            | writer
+                .layout
+                .function_bits
+                .get(&index)
+                .copied()
+                .unwrap_or(0),
+    );
 
     writer.write_len_u16("parameter table", function.parameters.len())?;
     for parameter in &function.parameters {
@@ -233,7 +271,7 @@ fn write_value(writer: &mut BinaryWriter, value: PexValue) {
         },
         PexValue::Bool(value) => {
             writer.write_u8(5);
-            writer.write_u8(u8::from(value));
+            writer.write_bool(value);
         },
     }
 }

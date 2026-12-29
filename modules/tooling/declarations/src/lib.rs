@@ -18,7 +18,7 @@ use folio_papyrus::{
 };
 
 mod pex;
-pub use pex::{ExtractedPex, PexInput, extract_pex};
+pub use pex::{ExtractedPex, PexInput, extract_pex, project_pex_object};
 
 /// A source snapshot whose path is relative to the supplied source root.
 #[derive(Clone, Copy)]

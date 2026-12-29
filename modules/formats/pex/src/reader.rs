@@ -1,119 +1,239 @@
 use super::{
-    BinaryReader, HashMap, PEX_MAGIC, PexDebugFunctionInfo, PexDebugFunctionType, PexDebugInfo,
-    PexFile, PexFunction, PexHeader, PexInstruction, PexLocal, PexObject, PexOpcode, PexParameter,
+    BinaryReader, PEX_MAGIC, PexDebugFunctionInfo, PexDebugFunctionType, PexDebugInfo, PexFile,
+    PexFunction, PexHeader, PexInstruction, PexLocal, PexObject, PexOpcode, PexParameter,
     PexProperty, PexReadError, PexState, PexStringId, PexTarget, PexUserFlag, PexValue,
     PexVariable, PexVersion, validate_structure,
 };
 
-impl PexFile {
-    /// Preserves inconsistent source mappings for inspection via [`Self::debug_warnings`].
-    /// Writing the decoded file still requires valid debug associations.
-    ///
-    /// # Errors
-    /// Returns an error for unsupported headers, malformed data, invalid string IDs, or trailing bytes.
-    pub fn read_from_slice(bytes: &[u8]) -> Result<Self, PexReadError> {
-        let _span = tracing::debug_span!("read_pex", bytes = bytes.len()).entered();
-        let mut reader = BinaryReader::new(bytes);
-        let magic = reader.read_magic()?;
-        if magic != PEX_MAGIC {
-            return Err(PexReadError::InvalidMagic { value: magic });
+/// A nonfatal difference from the compiler's output, located in the input bytes.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PexNotice {
+    pub offset: usize,
+    pub code: &'static str,
+    pub message: String,
+}
+
+/// Inspection preserves the verified prefix even when a later record is damaged.
+/// Incomplete files cannot be serialized. Offsets use physical declaration order.
+#[derive(Debug, Clone)]
+pub struct PexInspection {
+    pub file: PexFile,
+    pub warnings: Vec<PexNotice>,
+    pub errors: Vec<PexReadError>,
+    pub instruction_offsets: Vec<Vec<usize>>,
+}
+
+impl PexInspection {
+    fn complete(self) -> Result<PexFile, PexReadError> {
+        if let Some(error) = self.errors.into_iter().next() {
+            return Err(error);
         }
-
-        let major = reader.read_u8("major version")?;
-        let minor = reader.read_u8("minor version")?;
-        let pex_version = PexVersion::new(major, minor);
-        let file_game_id = reader.read_u16("game id")?;
-        let target =
-            PexTarget::from_pex_game_id(file_game_id).ok_or(PexReadError::UnsupportedGame {
-                game_id: file_game_id,
-            })?;
-        if !target.supports_pex_version(pex_version) {
-            return Err(PexReadError::UnsupportedVersion { major, minor });
-        }
-
-        let compilation_time = reader.read_u64("compilation time")?;
-        let source_file_name = reader.read_counted_str("source file name")?;
-        let user_name = reader.read_counted_str("user name")?;
-        let computer_name = reader.read_counted_str("computer name")?;
-        let string_count = reader.read_u16("string table count")?;
-        let mut strings = Vec::with_capacity(usize::from(string_count));
-        let mut string_lookup = HashMap::new();
-        for index in 0..string_count {
-            let string = reader.read_counted_str("string table entry")?;
-            let id = PexStringId::new(index);
-            string_lookup.insert(string.clone(), id);
-            strings.push(string);
-        }
-
-        let debug_flag_offset = reader.offset();
-        let has_debug_info = match reader.read_u8("debug info flag")? {
-            0 => false,
-            1 => true,
-            value => {
-                return Err(PexReadError::InvalidField {
-                    offset: debug_flag_offset,
-                    what: "debug info flag",
-                    value,
-                });
-            },
-        };
-        let debug_info = has_debug_info
-            .then(|| read_debug_info(&mut reader, strings.len()))
-            .transpose()?;
-
-        let user_flag_count = usize::from(reader.read_u16("user flag table count")?);
-        let mut user_flags = Vec::with_capacity(user_flag_count);
-        for _ in 0..user_flag_count {
-            user_flags.push(PexUserFlag {
-                name: reader.read_string_id(strings.len(), "user flag name")?,
-                bit_index: reader.read_u8("user flag bit index")?,
-            });
-        }
-
-        let object_count = usize::from(reader.read_u16("object table count")?);
-        let mut objects = Vec::with_capacity(object_count);
-        for _ in 0..object_count {
-            objects.push(read_object(&mut reader, strings.len())?);
-        }
-
-        if reader.remaining() != 0 {
-            return Err(PexReadError::TrailingBytes {
-                offset: reader.offset(),
-                len: bytes.len(),
-            });
-        }
-
-        let file = Self {
-            header: PexHeader::read(
-                target,
-                pex_version,
-                compilation_time,
-                source_file_name,
-                user_name,
-                computer_name,
-            ),
-            strings,
-            string_lookup,
-            debug_info,
-            user_flags,
-            objects,
-        };
-        validate_structure(&file, |_| {}).map_err(|error| PexReadError::InvalidStructure {
-            reason: error.to_string(),
-        })?;
-        tracing::debug!(
-            target = %file.header().target().id(),
-            objects = file.objects.len(),
-            strings = file.string_table().len(),
-            user_flags = file.user_flags.len(),
-            debug_info = file.debug_info.is_some(),
-            "finished reading PEX"
-        );
-        Ok(file)
+        Ok(self.file)
     }
 }
 
-pub(crate) fn read_debug_info(
+impl PexFile {
+    /// Checked reader for generated artifacts. Debug associations are reported separately.
+    /// # Errors
+    /// Rejects unsupported headers and invalid references, encodings or layout.
+    pub fn read_from_slice(bytes: &[u8]) -> Result<Self, PexReadError> {
+        decode(bytes, false)?.complete()
+    }
+
+    /// Read a complete third-party PEX without requiring Folio's encoding conventions.
+    /// # Errors
+    /// Rejects incomplete records, unknown instructions and out-of-range references.
+    pub fn read_external(bytes: &[u8]) -> Result<Self, PexReadError> {
+        Self::inspect_bytes(bytes)?.complete()
+    }
+
+    /// Keep readable sections and exact instruction locations for inspection.
+    /// # Errors
+    /// Returns an error when the file header itself cannot be decoded.
+    pub fn inspect_bytes(bytes: &[u8]) -> Result<PexInspection, PexReadError> {
+        decode(bytes, true)
+    }
+}
+
+fn decode(bytes: &[u8], external: bool) -> Result<PexInspection, PexReadError> {
+    let _span = tracing::debug_span!("read_pex", bytes = bytes.len(), external).entered();
+    let mut reader = BinaryReader::new(bytes, external);
+    let magic = reader.read_magic()?;
+    if magic != PEX_MAGIC {
+        return Err(PexReadError::InvalidMagic { value: magic });
+    }
+    let major = reader.read_u8("major version")?;
+    let minor = reader.read_u8("minor version")?;
+    let pex_version = PexVersion::new(major, minor);
+    let game_id = reader.read_u16("game id")?;
+    let target =
+        PexTarget::from_pex_game_id(game_id).ok_or(PexReadError::UnsupportedGame { game_id })?;
+    if !target.supports_pex_version(pex_version) {
+        return Err(PexReadError::UnsupportedVersion { major, minor });
+    }
+    if reader.endianness != target.endianness() {
+        reader.layout.byte_order = Some(reader.endianness);
+        reader.warn(
+            0,
+            "byte_order",
+            format!("using {:?} endian Skyrim data", reader.endianness),
+        );
+    }
+    let header = PexHeader::read(
+        target,
+        pex_version,
+        reader.read_u64("compilation time")?,
+        reader.read_counted_str("source file name")?,
+        reader.read_counted_str("user name")?,
+        reader.read_counted_str("computer name")?,
+    );
+    let mut file = PexFile::new(header);
+    if let Err(error) = read_tables(&mut reader, &mut file) {
+        reader.errors.push(error);
+    }
+
+    file.incomplete = !reader.errors.is_empty();
+    file.layout = reader.layout;
+    if !external && !file.incomplete {
+        validate_structure(&file, |_| {}).map_err(|err| PexReadError::InvalidStructure {
+            reason: err.to_string(),
+        })?;
+    }
+    tracing::debug!(
+        objects = file.objects.len(),
+        strings = file.string_table().len(),
+        warnings = reader.warnings.len(),
+        errors = reader.errors.len(),
+        "PEX read complete"
+    );
+    Ok(PexInspection {
+        file,
+        warnings: reader.warnings,
+        errors: reader.errors,
+        instruction_offsets: reader.instructions,
+    })
+}
+
+fn read_tables(reader: &mut BinaryReader<'_>, file: &mut PexFile) -> Result<(), PexReadError> {
+    let count = reader.read_u16("string table count")?;
+    for index in 0..count {
+        let text = reader.read_counted_str("string table entry")?;
+        file.string_lookup
+            .insert(text.clone(), PexStringId::new(index));
+        file.strings.push(text);
+    }
+    let len = file.strings.len();
+    let offset = reader.offset();
+    let debug = reader.read_u8("debug info flag")?;
+    if debug > 1 {
+        if !reader.external {
+            return Err(PexReadError::InvalidField {
+                offset,
+                what: "debug info flag",
+                value: debug,
+            });
+        }
+        reader.warn(
+            offset,
+            "debug_flag",
+            format!("noncanonical debug info flag {debug}"),
+        );
+        reader.layout.debug_flag = Some(debug);
+    }
+    if debug != 0 {
+        file.debug_info = Some(read_debug_info(reader, len)?);
+    }
+    for _ in 0..reader.read_u16("user flag table count")? {
+        let name = reader.read_string_id(len, "user flag name")?;
+        let bit_index = reader.read_u8("user flag bit index")?;
+        if bit_index >= 32 && reader.external {
+            reader.warn(
+                reader.offset() - 1,
+                "user_flag_bit",
+                format!("bit {bit_index} is outside the user flag mask"),
+            );
+        }
+        file.user_flags.push(PexUserFlag { name, bit_index });
+    }
+
+    let count = reader.read_u16("object table count")?;
+    for index in 0..count {
+        let offset = reader.offset();
+        if let Err(error) = read_object(reader, file) {
+            if !reader.external || index + 1 == count {
+                return Err(error);
+            }
+            // Recover only at an unambiguous object boundary. Never scan for an opcode.
+            let Some(end) = next_object(reader, offset, len) else {
+                return Err(error);
+            };
+            reader.warn(
+                offset,
+                "skipped_object",
+                format!("unreadable data up to offset {end} in object {index}"),
+            );
+            reader.errors.push(error);
+            reader.offset = end;
+        }
+    }
+    if reader.remaining() != 0 {
+        let offset = reader.offset();
+        if !reader.external {
+            return Err(PexReadError::TrailingBytes {
+                offset,
+                len: reader.bytes.len(),
+            });
+        }
+        reader.warn(
+            offset,
+            "trailing_bytes",
+            format!(
+                "preserving {} bytes after the final object",
+                reader.remaining()
+            ),
+        );
+        reader
+            .layout
+            .trailing
+            .extend_from_slice(&reader.bytes[offset..]);
+    }
+    Ok(())
+}
+
+/// Both known size conventions must be considered. Require a plausible next
+/// name, length and object header, and refuse to choose between two candidates.
+fn next_object(reader: &BinaryReader<'_>, offset: usize, strings: usize) -> Option<usize> {
+    let body = offset.checked_add(6)?;
+    let stored: [u8; 4] = reader.bytes.get(offset + 2..body)?.try_into().ok()?;
+    let length = match reader.endianness {
+        super::Endianness::Big => u32::from_be_bytes(stored),
+        super::Endianness::Little => u32::from_le_bytes(stored),
+    };
+    let mut candidates = [Some(length), length.checked_sub(4)]
+        .into_iter()
+        .flatten()
+        .filter_map(|len| body.checked_add(len as usize))
+        .filter(|&start| {
+            if start < reader.offset() {
+                return false;
+            }
+            let Some(bytes) = reader.bytes.get(start..) else {
+                return false;
+            };
+            let mut next = BinaryReader::new(bytes, false);
+            next.endianness = reader.endianness;
+            next.read_string_id(strings, "object name").is_ok()
+                && next.read_u32("object length").is_ok_and(|len| {
+                    len >= 16 && (len as usize) <= next.remaining().saturating_add(4)
+                })
+                && next.read_string_id(strings, "parent").is_ok()
+                && next.read_string_id(strings, "documentation").is_ok()
+        });
+    let first = candidates.next()?;
+    candidates.next().is_none().then_some(first)
+}
+
+fn read_debug_info(
     reader: &mut BinaryReader<'_>,
     string_table_len: usize,
 ) -> Result<PexDebugInfo, PexReadError> {
@@ -125,17 +245,21 @@ pub(crate) fn read_debug_info(
         let state_name = reader.read_string_id(string_table_len, "debug state name")?;
         let function_name = reader.read_string_id(string_table_len, "debug function name")?;
         let function_type_offset = reader.offset();
-        let function_type = match reader.read_u8("debug function type")? {
-            0 => PexDebugFunctionType::Normal,
-            1 => PexDebugFunctionType::Getter,
-            2 => PexDebugFunctionType::Setter,
-            tag => {
+        let tag = reader.read_u8("debug function type")?;
+        let function_type = PexDebugFunctionType::from_byte(tag);
+        if tag > 2 {
+            if !reader.external {
                 return Err(PexReadError::InvalidDebugFunctionType {
                     offset: function_type_offset,
                     tag,
                 });
-            },
-        };
+            }
+            reader.warn(
+                function_type_offset,
+                "debug_kind",
+                format!("unknown debug record type {tag}"),
+            );
+        }
         let line_count = usize::from(reader.read_u16("debug line map count")?);
         let mut instruction_line_map = Vec::with_capacity(line_count);
         for _ in 0..line_count {
@@ -155,70 +279,99 @@ pub(crate) fn read_debug_info(
     })
 }
 
-pub(crate) fn read_object(
-    reader: &mut BinaryReader<'_>,
-    string_table_len: usize,
-) -> Result<PexObject, PexReadError> {
-    let object_offset = reader.offset();
+fn read_object(reader: &mut BinaryReader<'_>, file: &mut PexFile) -> Result<(), PexReadError> {
+    use super::layout::ObjectLength;
+    let index = file.objects.len();
+    let string_table_len = file.strings.len();
+    let offset = reader.offset();
     let name = reader.read_string_id(string_table_len, "object name")?;
-    let raw_body_len = reader.read_u32("object body length")? as usize;
+    let stored = reader.read_u32("object body length")?;
     let body_start = reader.offset();
-    let body_end =
-        body_start
-            .checked_add(raw_body_len)
-            .ok_or(PexReadError::ObjectSizeMismatch {
-                offset: object_offset,
-                expected_end: usize::MAX,
-                actual_end: body_start,
-            })?;
-
-    let parent_class_name = reader.read_string_id(string_table_len, "object parent class")?;
-    let documentation_string = reader.read_string_id(string_table_len, "object documentation")?;
-    let user_flags = reader.read_u32("object user flags")?;
-    let auto_state_name = reader.read_string_id(string_table_len, "object auto state")?;
-
-    let variable_count = usize::from(reader.read_u16("variable count")?);
-    let mut variables = Vec::with_capacity(variable_count);
-    for _ in 0..variable_count {
-        variables.push(read_variable(reader, string_table_len)?);
-    }
-
-    let property_count = usize::from(reader.read_u16("property count")?);
-    let mut properties = Vec::with_capacity(property_count);
-    for _ in 0..property_count {
-        properties.push(read_property(reader, string_table_len)?);
-    }
-
-    let state_count = usize::from(reader.read_u16("state count")?);
-    let mut states = Vec::with_capacity(state_count);
-    for _ in 0..state_count {
-        states.push(read_state(reader, string_table_len)?);
-    }
-
-    // CK includes the four-byte size field in some object lengths. Compare
-    // against bytes actually consumed so multi-object files work as well.
-    let consumed = reader.offset() - body_start;
-    if consumed != raw_body_len && consumed.checked_add(4) != Some(raw_body_len) {
-        return Err(PexReadError::ObjectSizeMismatch {
-            offset: object_offset,
-            expected_end: body_end,
-            actual_end: reader.offset(),
-        });
-    }
-
-    Ok(PexObject {
+    let mut object = PexObject {
         name,
-        parent_class_name,
-        documentation_string,
-        user_flags,
-        auto_state_name,
-        variables,
-        properties,
-        states,
-    })
+        parent_class_name: reader.read_string_id(string_table_len, "object parent class")?,
+        documentation_string: reader.read_string_id(string_table_len, "object documentation")?,
+        user_flags: reader.read_u32("object user flags")?,
+        auto_state_name: reader.read_string_id(string_table_len, "object auto state")?,
+        variables: Vec::new(),
+        properties: Vec::new(),
+        states: Vec::new(),
+    };
+    let result = read_members(reader, file, &mut object);
+    file.objects.push(object);
+    result?;
+    let consumed = reader.offset() - body_start;
+    let mismatch = || PexReadError::ObjectSizeMismatch {
+        offset,
+        expected_end: body_start.saturating_add(stored as usize),
+        actual_end: reader.offset(),
+    };
+    let body = u32::try_from(consumed).map_err(|_| mismatch())?;
+    if let Some(layout) = ObjectLength::classify(stored, body) {
+        if layout != ObjectLength::Inclusive {
+            if !reader.external {
+                return Err(mismatch());
+            }
+            reader.warn(
+                offset + 2,
+                "object_size",
+                format!("object {index} declares {stored} bytes; decoded {body}"),
+            );
+        }
+        reader.layout.object_lengths.insert(index, layout);
+    }
+    Ok(())
 }
 
-pub(crate) fn read_variable(
+fn read_members(
+    reader: &mut BinaryReader<'_>,
+    file: &PexFile,
+    object: &mut PexObject,
+) -> Result<(), PexReadError> {
+    let len = file.strings.len();
+    reader.slots.in_function = false;
+    for _ in 0..reader.read_u16("variable count")? {
+        object.variables.push(read_variable(reader, len)?);
+    }
+    for _ in 0..reader.read_u16("property count")? {
+        let start = reader.offset();
+        let property = read_property(reader, len)?;
+        if reader.external
+            && let Err(err) = file.check_property_contract(&property)
+        {
+            reader.warn(start, "property_contract", err.to_string());
+        }
+        object.properties.push(property);
+        if let Some(err) = reader.body_error.take() {
+            return Err(err);
+        }
+    }
+    for _ in 0..reader.read_u16("state count")? {
+        let name = reader.read_string_id(len, "state name")?;
+        let count = reader.read_u16("state function count")?;
+        let mut state = PexState {
+            name,
+            functions: Vec::new(),
+        };
+        for _ in 0..count {
+            match read_function(reader, len, true, None) {
+                Ok(f) => state.functions.push(f),
+                Err(error) => {
+                    object.states.push(state);
+                    return Err(error);
+                },
+            }
+            if let Some(error) = reader.body_error.take() {
+                object.states.push(state);
+                return Err(error);
+            }
+        }
+        object.states.push(state);
+    }
+    Ok(())
+}
+
+fn read_variable(
     reader: &mut BinaryReader<'_>,
     string_table_len: usize,
 ) -> Result<PexVariable, PexReadError> {
@@ -230,7 +383,7 @@ pub(crate) fn read_variable(
     })
 }
 
-pub(crate) fn read_property(
+fn read_property(
     reader: &mut BinaryReader<'_>,
     string_table_len: usize,
 ) -> Result<PexProperty, PexReadError> {
@@ -240,12 +393,22 @@ pub(crate) fn read_property(
     let user_flags = reader.read_u32("property user flags")?;
     let flags_offset = reader.offset();
     let flags = reader.read_u8("property flags")?;
+    let slot = reader.slots.property;
+    reader.slots.property += 1;
     if flags & !0x07 != 0 {
-        return Err(PexReadError::InvalidField {
-            offset: flags_offset,
-            what: "property flags",
-            value: flags,
-        });
+        if !reader.external {
+            return Err(PexReadError::InvalidField {
+                offset: flags_offset,
+                what: "property flags",
+                value: flags,
+            });
+        }
+        reader.warn(
+            flags_offset,
+            "property_bits",
+            format!("preserving unknown property flags 0x{flags:02x}"),
+        );
+        reader.layout.property_bits.insert(slot, flags & !0x07);
     }
     let is_readable = flags & 0x01 != 0;
     let is_writable = flags & 0x02 != 0;
@@ -260,7 +423,7 @@ pub(crate) fn read_property(
         let getter = is_readable
             .then(|| read_function(reader, string_table_len, false, Some(name)))
             .transpose()?;
-        let setter = is_writable
+        let setter = (is_writable && reader.body_error.is_none())
             .then(|| read_function(reader, string_table_len, false, Some(name)))
             .transpose()?;
         (None, getter, setter)
@@ -280,20 +443,7 @@ pub(crate) fn read_property(
     })
 }
 
-pub(crate) fn read_state(
-    reader: &mut BinaryReader<'_>,
-    string_table_len: usize,
-) -> Result<PexState, PexReadError> {
-    let name = reader.read_string_id(string_table_len, "state name")?;
-    let count = usize::from(reader.read_u16("state function count")?);
-    let mut functions = Vec::with_capacity(count);
-    for _ in 0..count {
-        functions.push(read_function(reader, string_table_len, true, None)?);
-    }
-    Ok(PexState { name, functions })
-}
-
-pub(crate) fn read_function(
+fn read_function(
     reader: &mut BinaryReader<'_>,
     string_table_len: usize,
     has_name: bool,
@@ -309,12 +459,21 @@ pub(crate) fn read_function(
     let user_flags = reader.read_u32("function user flags")?;
     let flags_offset = reader.offset();
     let flags = reader.read_u8("function flags")?;
+    let slot = reader.slots.start_function();
     if flags & !0x03 != 0 {
-        return Err(PexReadError::InvalidField {
-            offset: flags_offset,
-            what: "function flags",
-            value: flags,
-        });
+        if !reader.external {
+            return Err(PexReadError::InvalidField {
+                offset: flags_offset,
+                what: "function flags",
+                value: flags,
+            });
+        }
+        reader.warn(
+            flags_offset,
+            "function_bits",
+            format!("preserving unknown function flags 0x{flags:02x}"),
+        );
+        reader.layout.function_bits.insert(slot, flags & !0x03);
     }
     let is_global = flags & 0x01 != 0;
     let is_native = flags & 0x02 != 0;
@@ -335,9 +494,32 @@ pub(crate) fn read_function(
         });
     }
     let instruction_count = usize::from(reader.read_u16("instruction count")?);
-    let mut instructions = Vec::with_capacity(instruction_count);
-    for _ in 0..instruction_count {
-        instructions.push(read_instruction(reader, string_table_len)?);
+    let mut instructions = Vec::with_capacity(instruction_count.min(reader.remaining()));
+    let mut offsets = Vec::new();
+    for index in 0..instruction_count {
+        let offset = reader.offset();
+        let instruction = match read_instruction(reader, string_table_len) {
+            Ok(instruction) => instruction,
+            Err(error) => {
+                reader.body_error = Some(error);
+                break;
+            },
+        };
+        if reader.external {
+            offsets.push(offset);
+            if let Err(error) = super::validation::validate_jump(
+                &instruction,
+                name,
+                index as u16,
+                instruction_count as u16,
+            ) {
+                reader.warn(offset, "invalid_branch", error.to_string());
+            }
+        }
+        instructions.push(instruction);
+    }
+    if reader.external {
+        reader.instructions.push(offsets);
     }
     Ok(PexFunction {
         name,
@@ -352,7 +534,7 @@ pub(crate) fn read_function(
     })
 }
 
-pub(crate) fn read_instruction(
+fn read_instruction(
     reader: &mut BinaryReader<'_>,
     string_table_len: usize,
 ) -> Result<PexInstruction, PexReadError> {
@@ -398,7 +580,7 @@ pub(crate) fn read_instruction(
     })
 }
 
-pub(crate) fn read_value(
+fn read_value(
     reader: &mut BinaryReader<'_>,
     string_table_len: usize,
 ) -> Result<PexValue, PexReadError> {
@@ -415,9 +597,24 @@ pub(crate) fn read_value(
         4 => Ok(PexValue::Float(reader.read_f32("float value")?)),
         5 => {
             let offset = reader.offset();
+            let (owner, index) = reader.slots.next_bool();
             match reader.read_u8("bool value")? {
                 0 => Ok(PexValue::Bool(false)),
                 1 => Ok(PexValue::Bool(true)),
+                value if reader.external => {
+                    reader
+                        .layout
+                        .bool_bytes
+                        .entry(owner)
+                        .or_default()
+                        .insert(index, value);
+                    reader.warn(
+                        offset,
+                        "boolean_encoding",
+                        format!("preserving noncanonical boolean byte {value}"),
+                    );
+                    Ok(PexValue::Bool(true))
+                },
                 value => Err(PexReadError::InvalidField {
                     offset,
                     what: "bool",

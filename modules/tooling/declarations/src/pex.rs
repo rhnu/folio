@@ -35,7 +35,7 @@ pub fn extract_pex(
     let mut scripts = Vec::new();
     for input in sorted {
         digest_input(&mut digest, input.path, input.bytes);
-        let file = PexFile::read_from_slice(input.bytes).map_err(|cause| GenerationError::Pex {
+        let file = PexFile::read_external(input.bytes).map_err(|cause| GenerationError::Pex {
             path: input.path.into(),
             cause,
         })?;
@@ -58,7 +58,9 @@ pub fn extract_pex(
             );
         }
         for object in &file.objects {
-            scripts.push((extract_object(&file, object), input.path.to_owned()));
+            let script = project_pex_object(&file, object)
+                .map_err(|err| error(input.path, err.to_string()))?;
+            scripts.push((script, input.path.to_owned()));
         }
     }
     if scripts.is_empty() {
@@ -78,11 +80,16 @@ pub fn extract_pex(
     Ok(ExtractedPex { bundle, paths })
 }
 
-/// Recover the API of one validated Skyrim PEX object.
-fn extract_object(file: &PexFile, object: &folio_format_pex::PexObject) -> Script {
-    let name = string(file, object.name).to_owned();
-    let parent = string(file, object.parent_class_name);
-    let auto_state = string(file, object.auto_state_name);
+/// Recover declaration facts without requiring source or valid debug mappings.
+/// # Errors
+/// Rejects unresolved names and inconsistent property contracts.
+pub fn project_pex_object(
+    file: &PexFile,
+    object: &folio_format_pex::PexObject,
+) -> Result<Script, GenerationError> {
+    let name = string(file, object.name)?.to_owned();
+    let parent = string(file, object.parent_class_name)?;
+    let auto_state = string(file, object.auto_state_name)?;
     let mut members = Vec::new();
     let mut states = Vec::new();
     // A PEX string table may contain several IDs for the same Papyrus name.
@@ -91,11 +98,13 @@ fn extract_object(file: &PexFile, object: &folio_format_pex::PexObject) -> Scrip
         .iter()
         .filter_map(|property| property.auto_var)
         .map(|id| string(file, id))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
         .filter(|name| !name.starts_with("::"))
         .map(str::to_ascii_lowercase)
         .collect::<HashSet<_>>();
     for variable in &object.variables {
-        let variable_name = string(file, variable.name);
+        let variable_name = string(file, variable.name)?;
         // Generated auto-property storage has no independent source API.
         if variable_name.starts_with("::")
             || (!backing.is_empty() && backing.contains(&variable_name.to_ascii_lowercase()))
@@ -107,18 +116,20 @@ fn extract_object(file: &PexFile, object: &folio_format_pex::PexObject) -> Scrip
             documentation: None,
             flags: Vec::new(),
             data: MemberData::Variable {
-                ty: string(file, variable.type_name).into(),
+                ty: string(file, variable.type_name)?.into(),
                 initial_literal: None,
             },
         });
     }
     for property in &object.properties {
+        file.check_property_contract(property)
+            .map_err(|err| error(&name, err.to_string()))?;
         members.push(Member {
-            name: string(file, property.name).into(),
-            documentation: documentation(file, property.documentation_string),
+            name: string(file, property.name)?.into(),
+            documentation: documentation(file, property.documentation_string)?,
             flags: Vec::new(),
             data: MemberData::Property {
-                ty: string(file, property.type_name).into(),
+                ty: string(file, property.type_name)?.into(),
                 access: if property.is_auto && property.is_readable && property.is_writable {
                     PropertyAccess::Auto
                 } else if property.is_auto && property.is_readable && !property.is_writable {
@@ -134,12 +145,12 @@ fn extract_object(file: &PexFile, object: &folio_format_pex::PexObject) -> Scrip
         });
     }
     for state in &object.states {
-        let state_name = string(file, state.name);
+        let state_name = string(file, state.name)?;
         let functions = state
             .functions
             .iter()
             .map(|function| callable(file, function))
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
         if state_name.is_empty() {
             members.extend(functions);
         } else {
@@ -151,9 +162,9 @@ fn extract_object(file: &PexFile, object: &folio_format_pex::PexObject) -> Scrip
             });
         }
     }
-    Script {
+    Ok(Script {
         name,
-        documentation: documentation(file, object.documentation_string),
+        documentation: documentation(file, object.documentation_string)?,
         parent: (!parent.is_empty()).then(|| parent.into()),
         is_native: false,
         flags: Vec::new(),
@@ -161,19 +172,23 @@ fn extract_object(file: &PexFile, object: &folio_format_pex::PexObject) -> Scrip
         members,
         states,
         source: None,
-    }
+    })
 }
 
-fn string(file: &PexFile, id: folio_format_pex::PexStringId) -> &str {
-    file.resolve_string(id)
-        .expect("PEX reader validated string IDs")
+fn string(file: &PexFile, id: folio_format_pex::PexStringId) -> Result<&str, GenerationError> {
+    file.resolve_string(id).ok_or_else(|| {
+        error(
+            "PEX declaration",
+            format!("unresolved string ID {}", id.index()),
+        )
+    })
 }
 
-fn callable(file: &PexFile, function: &PexFunction) -> Member {
-    let return_type = string(file, function.return_type_name);
-    Member {
-        name: string(file, function.name).into(),
-        documentation: documentation(file, function.documentation_string),
+fn callable(file: &PexFile, function: &PexFunction) -> Result<Member, GenerationError> {
+    let return_type = string(file, function.return_type_name)?;
+    Ok(Member {
+        name: string(file, function.name)?.into(),
+        documentation: documentation(file, function.documentation_string)?,
         flags: Vec::new(),
         data: MemberData::UnknownCallable {
             return_type: (!return_type.eq_ignore_ascii_case("none")).then(|| return_type.into()),
@@ -183,21 +198,26 @@ fn callable(file: &PexFile, function: &PexFunction) -> Member {
                 .parameters
                 .iter()
                 .enumerate()
-                .map(|(index, parameter)| Parameter {
-                    name: folio_profiles::TargetAbi::SkyrimSe
-                        .parameter_name(index, string(file, parameter.name))
-                        .into(),
-                    ty: string(file, parameter.type_name).into(),
-                    default: ParameterDefault::Unknown,
+                .map(|(index, parameter)| {
+                    Ok(Parameter {
+                        name: folio_profiles::TargetAbi::SkyrimSe
+                            .parameter_name(index, string(file, parameter.name)?)
+                            .into(),
+                        ty: string(file, parameter.type_name)?.into(),
+                        default: ParameterDefault::Unknown,
+                    })
                 })
-                .collect(),
+                .collect::<Result<Vec<_>, GenerationError>>()?,
         },
-    }
+    })
 }
 
-fn documentation(file: &PexFile, id: folio_format_pex::PexStringId) -> Option<String> {
-    let text = string(file, id).trim();
-    (!text.is_empty()).then(|| text.to_owned())
+fn documentation(
+    file: &PexFile,
+    id: folio_format_pex::PexStringId,
+) -> Result<Option<String>, GenerationError> {
+    let text = string(file, id)?.trim();
+    Ok((!text.is_empty()).then(|| text.to_owned()))
 }
 
 #[cfg(test)]

@@ -35,8 +35,30 @@ pub(crate) fn validate_for_write(
 /// Readers have already consumed each body and need no table of output lengths.
 pub(crate) fn validate_structure(
     file: &PexFile,
+    record_length: impl FnMut(u32),
+) -> Result<(), PexWriteError> {
+    validate_file(file, None, record_length)
+}
+
+/// Retain existing wire details but still verify every count, reference, storage
+/// choice and branch. Debug associations are not executable data.
+pub(crate) fn preserving_lengths(file: &PexFile) -> Result<Vec<u32>, PexWriteError> {
+    let mut lengths = Vec::with_capacity(file.objects.len());
+    file.layout.check(file.objects.len(), file.strings.len())?;
+    validate_file(file, Some(&file.layout), |size| lengths.push(size))?;
+    Ok(lengths)
+}
+
+fn validate_file(
+    file: &PexFile,
+    layout: Option<&super::PexLayout>,
     mut record_length: impl FnMut(u32),
 ) -> Result<(), PexWriteError> {
+    if !file.is_complete() {
+        return Err(PexWriteError::LayoutConflict(
+            "incomplete input cannot be written",
+        ));
+    }
     if !file
         .header
         .target
@@ -48,19 +70,30 @@ pub(crate) fn validate_structure(
         });
     }
 
-    counted_string_len("source file name", &file.header.source_file_name)?;
-    counted_string_len("user name", &file.header.user_name)?;
-    counted_string_len("computer name", &file.header.computer_name)?;
+    let check_text = |slot, what, text: &str| {
+        if let Some(layout) = layout {
+            let bytes = layout.encoded_text(slot, text);
+            u16::try_from(bytes.len()).map_err(|_| PexWriteError::StringTooLong {
+                what,
+                len: bytes.len(),
+            })
+        } else {
+            counted_string_len(what, text)
+        }
+    };
+    check_text(0, "source file name", &file.header.source_file_name)?;
+    check_text(1, "user name", &file.header.user_name)?;
+    check_text(2, "computer name", &file.header.computer_name)?;
     ensure_u16("string table", file.strings.len())?;
-    for string in &file.strings {
-        counted_string_len("string table entry", string)?;
+    for (index, string) in file.strings.iter().enumerate() {
+        check_text(index + 3, "string table entry", string)?;
     }
 
     let string_table_len = file.strings.len();
     ensure_u16("user flag table", file.user_flags.len())?;
     for user_flag in &file.user_flags {
         validate_string_id(user_flag.name, string_table_len)?;
-        if user_flag.bit_index >= 32 {
+        if user_flag.bit_index >= 32 && layout.is_none() {
             return Err(PexWriteError::InvalidUserFlagBit {
                 bit_index: user_flag.bit_index,
             });
@@ -69,7 +102,7 @@ pub(crate) fn validate_structure(
 
     ensure_u16("object table", file.objects.len())?;
     for object in &file.objects {
-        record_length(validate_object(object, &file.strings)?);
+        record_length(validate_object(object, &file.strings, layout.is_some())?);
     }
     if let Some(debug_info) = &file.debug_info {
         validate_debug_structure(debug_info, string_table_len)?;
@@ -119,6 +152,16 @@ pub enum PexDebugIssue {
 type DebugKey<'a> = (&'a str, &'a str, &'a str, PexDebugFunctionType);
 
 impl PexFile {
+    /// Check an accessor's signature separately from its instructions and debug info.
+    /// # Errors
+    /// Reports inconsistent property storage or accessor declarations.
+    pub fn check_property_contract(&self, property: &PexProperty) -> Result<(), PexWriteError> {
+        if property.is_auto && property.is_readable && !property.is_writable {
+            return validate_property_storage(property);
+        }
+        validate_property_model(property, &self.strings)
+    }
+
     /// Check the recorded state only. CK can lose state names, and several
     /// implementations of a function may have the same instruction count.
     pub fn debug_warnings(&self) -> impl Iterator<Item = (&PexDebugFunctionInfo, PexDebugIssue)> {
@@ -198,7 +241,11 @@ impl PexFile {
 }
 
 /// Count each field while checking it. The body excludes the object name and size word.
-fn validate_object(object: &PexObject, strings: &[String]) -> Result<u32, PexWriteError> {
+fn validate_object(
+    object: &PexObject,
+    strings: &[String],
+    preserving: bool,
+) -> Result<u32, PexWriteError> {
     let string_table_len = strings.len();
     validate_string_id(object.name, string_table_len)?;
     validate_string_id(object.parent_class_name, string_table_len)?;
@@ -213,7 +260,7 @@ fn validate_object(object: &PexObject, strings: &[String]) -> Result<u32, PexWri
     }
     ensure_u16("property table", object.properties.len())?;
     for property in &object.properties {
-        len = add_len(len, validate_property(property, strings)?)?;
+        len = add_len(len, validate_property(property, strings, preserving)?)?;
     }
     ensure_u16("state table", object.states.len())?;
     for state in &object.states {
@@ -231,7 +278,11 @@ fn validate_variable(
     Ok(2 + 2 + 4 + validate_value(variable.default_value, string_table_len)?)
 }
 
-fn validate_property(property: &PexProperty, strings: &[String]) -> Result<usize, PexWriteError> {
+fn validate_property(
+    property: &PexProperty,
+    strings: &[String],
+    preserving: bool,
+) -> Result<usize, PexWriteError> {
     let string_table_len = strings.len();
     validate_string_id(property.name, string_table_len)?;
     validate_string_id(property.type_name, string_table_len)?;
@@ -247,7 +298,11 @@ fn validate_property(property: &PexProperty, strings: &[String]) -> Result<usize
     if let Some(function) = &property.write_function {
         len = add_len(len, validate_function(function, string_table_len)?)?;
     }
-    validate_property_model(property, strings)?;
+    if preserving {
+        validate_property_storage(property)?;
+    } else {
+        validate_property_model(property, strings)?;
+    }
     Ok(len)
 }
 
@@ -255,15 +310,32 @@ fn validate_property_model(
     property: &PexProperty,
     strings: &[String],
 ) -> Result<(), PexWriteError> {
+    validate_property_storage(property)?;
+    if property.is_auto && (!property.is_readable || !property.is_writable) {
+        return Err(PexWriteError::InvalidPropertyModel {
+            property: property.name,
+            reason: "auto properties must be readable and writable",
+        });
+    }
+    if !property.is_auto && !property.is_readable && !property.is_writable {
+        return Err(PexWriteError::InvalidPropertyModel {
+            property: property.name,
+            reason: "non-auto properties must expose at least one accessor",
+        });
+    }
+    if let Some(function) = &property.read_function {
+        validate_getter_signature(property, function, strings)?;
+    }
+    if let Some(function) = &property.write_function {
+        validate_setter_signature(property, function, strings)?;
+    }
+    Ok(())
+}
+
+fn validate_property_storage(property: &PexProperty) -> Result<(), PexWriteError> {
     if property.is_auto {
         if property.auto_var.is_none() {
             return Err(PexWriteError::AutoPropertyMissingAutoVar);
-        }
-        if !property.is_readable || !property.is_writable {
-            return Err(PexWriteError::InvalidPropertyModel {
-                property: property.name,
-                reason: "auto properties must be readable and writable",
-            });
         }
         if property.read_function.is_some() || property.write_function.is_some() {
             return Err(PexWriteError::InvalidPropertyModel {
@@ -278,12 +350,6 @@ fn validate_property_model(
         return Err(PexWriteError::InvalidPropertyModel {
             property: property.name,
             reason: "non-auto properties cannot carry an auto backing variable",
-        });
-    }
-    if !property.is_readable && !property.is_writable {
-        return Err(PexWriteError::InvalidPropertyModel {
-            property: property.name,
-            reason: "non-auto properties must expose at least one accessor",
         });
     }
     if property.is_readable && property.read_function.is_none() {
@@ -304,13 +370,6 @@ fn validate_property_model(
             reason: "unwritable properties cannot carry a setter function",
         });
     }
-    if let Some(function) = &property.read_function {
-        validate_getter_signature(property, function, strings)?;
-    }
-    if let Some(function) = &property.write_function {
-        validate_setter_signature(property, function, strings)?;
-    }
-
     Ok(())
 }
 
@@ -419,7 +478,7 @@ fn validate_function(
 
 /// Branches count instructions from the jump itself and may land at the exit
 /// immediately after the final instruction. Widen before adding an external i32.
-fn validate_jump(
+pub(crate) fn validate_jump(
     instruction: &PexInstruction,
     function: PexStringId,
     index: u16,

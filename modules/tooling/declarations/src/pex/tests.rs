@@ -37,7 +37,7 @@ fn automatic_property_storage_uses_ascii_name_identity_across_string_ids() {
         }],
         states: vec![],
     };
-    let script = extract_object(&file, &object);
+    let script = project_pex_object(&file, &object).unwrap();
     assert_eq!(
         script
             .members
@@ -77,7 +77,7 @@ fn parameter_names_are_restored_only_from_unambiguous_folio_slots() {
         locals: vec![],
         instructions: vec![],
     };
-    let api = callable(&file, &function);
+    let api = callable(&file, &function).unwrap();
     assert_eq!(
         api.parameters()
             .iter()
@@ -110,7 +110,7 @@ fn native_no_result_signatures_retain_only_the_facts_present_in_pex() {
         locals: vec![],
         instructions: vec![],
     };
-    let api = callable(&file, &function);
+    let api = callable(&file, &function).unwrap();
     assert_eq!(api.kind(), MemberKind::UnknownCallable);
     assert!(api.is_native());
     assert_eq!(api.ty(), None);

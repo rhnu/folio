@@ -465,7 +465,7 @@ fn property_accessors_compare_type_spellings_ignoring_ascii_case() {
         }),
         read_function: Some(getter),
     };
-    let check = |property: &PexProperty| validate_property(property, &file.strings);
+    let check = |property: &PexProperty| validate_property(property, &file.strings, false);
     check(&property).unwrap();
 
     property.read_function.as_mut().unwrap().return_type_name = other;

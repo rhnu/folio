@@ -79,7 +79,8 @@ impl PexTarget {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Endianness {
     Little,
     Big,
@@ -88,7 +89,10 @@ pub enum Endianness {
 mod binary;
 mod dump;
 mod errors;
+mod layout;
+mod member;
 mod model;
+mod normalize;
 mod opcode;
 mod reader;
 mod validation;
@@ -96,11 +100,14 @@ mod writer;
 
 pub(crate) use binary::{BinaryReader, BinaryWriter};
 pub use errors::{PexReadError, PexWriteError};
+pub use layout::{PexLayout, PexTextField};
+pub use member::{PexMemberId, PexMemberKind};
 pub use model::{
     PexDebugFunctionInfo, PexDebugFunctionType, PexDebugInfo, PexFile, PexFunction, PexHeader,
     PexLocal, PexObject, PexParameter, PexProperty, PexState, PexStringId, PexUserFlag,
     PexVariable,
 };
 pub use opcode::{PexInstruction, PexOpcode, PexValue};
+pub use reader::{PexInspection, PexNotice};
 pub use validation::PexDebugIssue;
 pub(crate) use validation::{ensure_u16, escape_dump_text, validate_for_write, validate_structure};

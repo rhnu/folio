@@ -1,16 +1,21 @@
 use super::{
-    Endianness, PEX_MAGIC, PexReadError, PexStringId, PexWriteError, ensure_u16,
-    validation::counted_string_len,
+    Endianness, PEX_MAGIC, PexLayout, PexNotice, PexReadError, PexStringId, PexWriteError,
+    ensure_u16,
+    layout::{Slots, legacy_text},
 };
 
-pub(crate) struct BinaryWriter {
+pub(crate) struct BinaryWriter<'a> {
+    pub(crate) layout: &'a PexLayout,
+    pub(crate) slots: Slots,
     endianness: Endianness,
     bytes: Vec<u8>,
 }
 
-impl BinaryWriter {
-    pub(crate) fn new(endianness: Endianness) -> Self {
+impl<'a> BinaryWriter<'a> {
+    pub(crate) fn new(endianness: Endianness, layout: &'a PexLayout) -> Self {
         Self {
+            layout,
+            slots: Slots::default(),
             endianness,
             bytes: Vec::new(),
         }
@@ -69,9 +74,30 @@ impl BinaryWriter {
         what: &'static str,
         value: &str,
     ) -> Result<(), PexWriteError> {
-        self.write_u16(counted_string_len(what, value)?);
-        self.bytes.extend(value.as_bytes());
+        let bytes = self.layout.encoded_text(self.slots.text, value);
+        self.slots.text += 1;
+        let len = u16::try_from(bytes.len()).map_err(|_| PexWriteError::StringTooLong {
+            what,
+            len: bytes.len(),
+        })?;
+        self.write_u16(len);
+        self.bytes.extend(bytes);
         Ok(())
+    }
+
+    pub(crate) fn write_bool(&mut self, value: bool) {
+        let (owner, index) = self.slots.next_bool();
+        let byte = if value {
+            self.layout
+                .bool_bytes
+                .get(&owner)
+                .and_then(|items| items.get(&index))
+                .copied()
+                .unwrap_or(1)
+        } else {
+            0
+        };
+        self.write_u8(byte);
     }
 
     pub(crate) fn write_string_id(&mut self, id: PexStringId) { self.write_u16(id.index()); }
@@ -83,15 +109,37 @@ pub(crate) struct BinaryReader<'a> {
     pub(crate) bytes: &'a [u8],
     pub(crate) offset: usize,
     pub(crate) endianness: Endianness,
+    pub(crate) external: bool,
+    pub(crate) layout: PexLayout,
+    pub(crate) slots: Slots,
+    pub(crate) warnings: Vec<PexNotice>,
+    pub(crate) instructions: Vec<Vec<usize>>,
+    pub(crate) errors: Vec<PexReadError>,
+    pub(crate) body_error: Option<PexReadError>,
 }
 
 impl<'a> BinaryReader<'a> {
-    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+    pub(crate) fn new(bytes: &'a [u8], external: bool) -> Self {
         Self {
             bytes,
             offset: 0,
             endianness: Endianness::Big,
+            external,
+            layout: PexLayout::default(),
+            slots: Slots::default(),
+            warnings: Vec::new(),
+            instructions: Vec::new(),
+            errors: Vec::new(),
+            body_error: None,
         }
+    }
+
+    pub(crate) fn warn(&mut self, offset: usize, code: &'static str, message: String) {
+        self.warnings.push(PexNotice {
+            offset,
+            code,
+            message,
+        });
     }
 
     pub(crate) const fn offset(&self) -> usize { self.offset }
@@ -163,8 +211,17 @@ impl<'a> BinaryReader<'a> {
         let len = usize::from(self.read_u16(what)?);
         let offset = self.offset;
         let bytes = self.take(len, what)?;
-        String::from_utf8(bytes.to_vec())
-            .map_err(|_cause| PexReadError::InvalidUtf8 { offset, what })
+        let index = self.slots.text;
+        self.slots.text += 1;
+        match std::str::from_utf8(bytes) {
+            Ok(text) => Ok(text.to_owned()),
+            Err(_) if self.external => {
+                self.layout.original_text.insert(index, bytes.to_vec());
+                self.warn(offset,"legacy_text",format!("{what} is not UTF-8; displaying Windows-1252 and preserving {} original bytes", bytes.len()));
+                Ok(legacy_text(bytes))
+            },
+            Err(_) => Err(PexReadError::InvalidUtf8 { offset, what }),
+        }
     }
 
     pub(crate) fn read_string_id(

@@ -76,6 +76,12 @@ impl PexHeader {
 
     pub const fn pex_version(&self) -> PexVersion { self.pex_version }
 
+    /// Retain the original file version when assembling a listing.
+    pub const fn with_version(mut self, version: PexVersion) -> Self {
+        self.pex_version = version;
+        self
+    }
+
     pub const fn compilation_time(&self) -> u64 { self.compilation_time }
 
     pub fn source_file_name(&self) -> &str { &self.source_file_name }
@@ -114,6 +120,27 @@ pub enum PexDebugFunctionType {
     Normal = 0,
     Getter = 1,
     Setter = 2,
+    Unknown(u8),
+}
+
+impl PexDebugFunctionType {
+    pub const fn from_byte(byte: u8) -> Self {
+        match byte {
+            0 => Self::Normal,
+            1 => Self::Getter,
+            2 => Self::Setter,
+            tag => Self::Unknown(tag),
+        }
+    }
+
+    pub const fn as_byte(self) -> u8 {
+        match self {
+            Self::Normal => 0,
+            Self::Getter => 1,
+            Self::Setter => 2,
+            Self::Unknown(tag) => tag,
+        }
+    }
 }
 
 /// In-memory PEX file model for Skyrim-family PEX files.
@@ -122,6 +149,9 @@ pub struct PexFile {
     pub(crate) header: PexHeader,
     pub(crate) strings: Vec<String>,
     pub(crate) string_lookup: HashMap<String, PexStringId>,
+    /// Encoding choices omitted from the executable model.
+    pub layout: super::PexLayout,
+    pub(crate) incomplete: bool,
     pub debug_info: Option<PexDebugInfo>,
     pub user_flags: Vec<PexUserFlag>,
     pub objects: Vec<PexObject>,
@@ -130,6 +160,8 @@ pub struct PexFile {
 impl PartialEq for PexFile {
     fn eq(&self, other: &Self) -> bool {
         self.header == other.header
+            && self.incomplete == other.incomplete
+            && self.layout == other.layout
             && self.strings == other.strings
             && self.debug_info == other.debug_info
             && self.user_flags == other.user_flags
@@ -144,6 +176,8 @@ impl PexFile {
             header,
             strings: Vec::new(),
             string_lookup: HashMap::new(),
+            layout: super::PexLayout::default(),
+            incomplete: false,
             debug_info: None,
             user_flags: Vec::new(),
             objects: Vec::new(),
@@ -154,6 +188,9 @@ impl PexFile {
 
     pub const fn header(&self) -> &PexHeader { &self.header }
 
+    /// Whether all structural boundaries and references were decoded.
+    pub const fn is_complete(&self) -> bool { !self.incomplete }
+
     /// # Errors
     /// Returns an error if the string or the resulting string table exceeds PEX limits.
     pub fn intern(&mut self, text: impl AsRef<str>) -> Result<PexStringId, PexWriteError> {
@@ -163,18 +200,27 @@ impl PexFile {
             return Ok(*id);
         }
 
+        self.push_string(text)
+    }
+
+    /// Append an entry even if another ID has identical content.
+    /// # Errors
+    /// Returns an error when the string or table exceeds the binary format limits.
+    pub fn push_string(&mut self, text: impl Into<String>) -> Result<PexStringId, PexWriteError> {
+        let text = text.into();
         if self.strings.len() >= u16::MAX as usize {
             return Err(PexWriteError::CountTooLarge {
                 what: "string table",
                 len: self.strings.len() + 1,
             });
         }
-        ensure_u16("string length", text.len())?;
+        let encoded = self.layout.encoded_text(3 + self.strings.len(), &text);
+        ensure_u16("string length", encoded.len())?;
 
         let id = PexStringId::new(ensure_u16("string table", self.strings.len())?);
-        self.strings.push(text.to_owned());
-        self.string_lookup.insert(text.to_owned(), id);
-        tracing::trace!(id = id.index(), len = text.len(), "interned PEX string");
+        tracing::trace!(id = id.index(), len = text.len(), "appended PEX string");
+        self.string_lookup.insert(text.clone(), id);
+        self.strings.push(text);
         Ok(id)
     }
 

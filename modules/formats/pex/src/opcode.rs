@@ -133,7 +133,58 @@ impl PexOpcode {
         }
     }
 
-    pub(crate) const fn has_variadic_arguments(self) -> bool {
+    /// Recover the assembler mnemonic independent of ASCII case.
+    pub fn from_name(name: &str) -> Option<Self> {
+        (0..=Self::ArrayRFindElement as u8)
+            .filter_map(Self::from_byte)
+            .find(|op| {
+                op.name().eq_ignore_ascii_case(name) || op.ck_name().eq_ignore_ascii_case(name)
+            })
+    }
+
+    /// Spelling accepted and emitted by Skyrim's PapyrusAssembler.
+    pub const fn ck_name(self) -> &'static str {
+        match self {
+            Self::Nop => "Noop",
+            Self::IAdd => "IAdd",
+            Self::FAdd => "FAdd",
+            Self::ISub => "ISubtract",
+            Self::FSub => "FSubtract",
+            Self::IMul => "IMultiply",
+            Self::FMul => "FMultiply",
+            Self::IDiv => "IDivide",
+            Self::FDiv => "FDivide",
+            Self::IMod => "IMod",
+            Self::Not => "Not",
+            Self::INeg => "INegate",
+            Self::FNeg => "FNegate",
+            Self::Assign => "Assign",
+            Self::Cast => "Cast",
+            Self::CmpEq => "CompareEQ",
+            Self::CmpLt => "CompareLT",
+            Self::CmpLte => "CompareLTE",
+            Self::CmpGt => "CompareGT",
+            Self::CmpGte => "CompareGTE",
+            Self::Jmp => "Jump",
+            Self::JmpT => "JumpT",
+            Self::JmpF => "JumpF",
+            Self::CallMethod => "CallMethod",
+            Self::CallParent => "CallParent",
+            Self::CallStatic => "CallStatic",
+            Self::Return => "Return",
+            Self::StrCat => "StrCat",
+            Self::PropGet => "PropGet",
+            Self::PropSet => "PropSet",
+            Self::ArrayCreate => "ArrayCreate",
+            Self::ArrayLength => "ArrayLength",
+            Self::ArrayGetElement => "ArrayGetElement",
+            Self::ArraySetElement => "ArraySetElement",
+            Self::ArrayFindElement => "ArrayFindElement",
+            Self::ArrayRFindElement => "ArrayRFindElement",
+        }
+    }
+
+    pub const fn has_variadic_arguments(self) -> bool {
         matches!(self, Self::CallMethod | Self::CallParent | Self::CallStatic)
     }
 

@@ -2,6 +2,7 @@ use super::{Error, PexDebugFunctionType, PexOpcode, PexStringId, fmt};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PexWriteError {
+    LayoutConflict(&'static str),
     UnsupportedTarget {
         target: &'static str,
     },
@@ -78,6 +79,7 @@ pub enum PexWriteError {
 impl fmt::Display for PexWriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::LayoutConflict(reason) => write!(f, "cannot write PEX: {reason}"),
             Self::UnsupportedTarget { target } => write!(f, "unsupported PEX target {target}"),
             Self::UnsupportedVersion { major, minor } => {
                 write!(f, "unsupported Skyrim PEX version {major}.{minor}")
