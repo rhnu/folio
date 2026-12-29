@@ -3,11 +3,14 @@ use std::collections::HashMap;
 use super::{
     PexDebugFunctionInfo, PexDebugFunctionType, PexDebugInfo, PexFile, PexFunction, PexInstruction,
     PexObject, PexOpcode, PexProperty, PexState, PexStringId, PexValue, PexVariable, PexWriteError,
-    validate_property_model,
 };
 
-pub(crate) fn validate_for_write(file: &PexFile) -> Result<(), PexWriteError> {
-    validate_structure(file)?;
+/// Keep one length per object, paired with the same immutable input throughout encoding.
+pub(crate) fn validate_for_write(
+    file: &PexFile,
+) -> Result<impl Iterator<Item = (&PexObject, u32)>, PexWriteError> {
+    let mut lengths = Vec::new();
+    validate_structure(file, |length| lengths.push(length))?;
     if let Some((function, issue)) = file.debug_warnings().next() {
         return Err(match issue {
             PexDebugIssue::UnresolvedFunction => PexWriteError::InvalidDebugFunctionReference {
@@ -25,11 +28,15 @@ pub(crate) fn validate_for_write(file: &PexFile) -> Result<(), PexWriteError> {
             },
         });
     }
-    Ok(())
+    Ok(file.objects.iter().zip(lengths))
 }
 
 /// Binary constraints shared by external files and generated output.
-pub(crate) fn validate_structure(file: &PexFile) -> Result<(), PexWriteError> {
+/// Readers have already consumed each body and need no table of output lengths.
+pub(crate) fn validate_structure(
+    file: &PexFile,
+    mut record_length: impl FnMut(u32),
+) -> Result<(), PexWriteError> {
     if !file
         .header
         .target
@@ -41,12 +48,12 @@ pub(crate) fn validate_structure(file: &PexFile) -> Result<(), PexWriteError> {
         });
     }
 
-    validate_counted_str("source file name", &file.header.source_file_name)?;
-    validate_counted_str("user name", &file.header.user_name)?;
-    validate_counted_str("computer name", &file.header.computer_name)?;
+    counted_string_len("source file name", &file.header.source_file_name)?;
+    counted_string_len("user name", &file.header.user_name)?;
+    counted_string_len("computer name", &file.header.computer_name)?;
     ensure_u16("string table", file.strings.len())?;
     for string in &file.strings {
-        validate_counted_str("string table entry", string)?;
+        counted_string_len("string table entry", string)?;
     }
 
     let string_table_len = file.strings.len();
@@ -62,7 +69,7 @@ pub(crate) fn validate_structure(file: &PexFile) -> Result<(), PexWriteError> {
 
     ensure_u16("object table", file.objects.len())?;
     for object in &file.objects {
-        validate_object_for_write(object, string_table_len, &file.strings)?;
+        record_length(validate_object(object, &file.strings)?);
     }
     if let Some(debug_info) = &file.debug_info {
         validate_debug_structure(debug_info, string_table_len)?;
@@ -71,18 +78,15 @@ pub(crate) fn validate_structure(file: &PexFile) -> Result<(), PexWriteError> {
     Ok(())
 }
 
-pub(crate) fn validate_counted_str(what: &'static str, text: &str) -> Result<(), PexWriteError> {
-    if text.len() > u16::MAX as usize {
-        return Err(PexWriteError::StringTooLong {
-            what,
-            len: text.len(),
-        });
-    }
-    Ok(())
+pub(super) fn counted_string_len(what: &'static str, text: &str) -> Result<u16, PexWriteError> {
+    u16::try_from(text.len()).map_err(|_overflow| PexWriteError::StringTooLong {
+        what,
+        len: text.len(),
+    })
 }
 
-pub(crate) fn validate_string_id(id: PexStringId, table_len: usize) -> Result<(), PexWriteError> {
-    if id.index() as usize >= table_len {
+fn validate_string_id(id: PexStringId, table_len: usize) -> Result<(), PexWriteError> {
+    if usize::from(id.index()) >= table_len {
         return Err(PexWriteError::StringIdOutOfRange { id, table_len });
     }
     Ok(())
@@ -193,68 +197,203 @@ impl PexFile {
     }
 }
 
-pub(crate) fn validate_object_for_write(
-    object: &PexObject,
-    string_table_len: usize,
-    strings: &[String],
-) -> Result<(), PexWriteError> {
+/// Count each field while checking it. The body excludes the object name and size word.
+fn validate_object(object: &PexObject, strings: &[String]) -> Result<u32, PexWriteError> {
+    let string_table_len = strings.len();
     validate_string_id(object.name, string_table_len)?;
     validate_string_id(object.parent_class_name, string_table_len)?;
     validate_string_id(object.documentation_string, string_table_len)?;
     validate_string_id(object.auto_state_name, string_table_len)?;
-    let body_len = encoded_object_body_len(object, string_table_len, strings)?;
-    if body_len > u32::MAX as usize {
-        return Err(PexWriteError::ObjectTooLarge { len: body_len });
+
+    // Parent, documentation, user flags, auto state, and three table counts.
+    let mut len = 2 + 2 + 4 + 2 + 3 * 2;
+    ensure_u16("object variable table", object.variables.len())?;
+    for variable in &object.variables {
+        len = add_len(len, validate_variable(variable, string_table_len)?)?;
     }
-    Ok(())
+    ensure_u16("property table", object.properties.len())?;
+    for property in &object.properties {
+        len = add_len(len, validate_property(property, strings)?)?;
+    }
+    ensure_u16("state table", object.states.len())?;
+    for state in &object.states {
+        len = add_len(len, validate_state(state, string_table_len)?)?;
+    }
+    u32::try_from(len).map_err(|_overflow| PexWriteError::ObjectTooLarge { len })
 }
 
-pub(crate) fn validate_variable_for_write(
+fn validate_variable(
     variable: &PexVariable,
     string_table_len: usize,
-) -> Result<(), PexWriteError> {
+) -> Result<usize, PexWriteError> {
     validate_string_id(variable.name, string_table_len)?;
     validate_string_id(variable.type_name, string_table_len)?;
-    validate_value_for_write(variable.default_value, string_table_len)
+    Ok(2 + 2 + 4 + validate_value(variable.default_value, string_table_len)?)
 }
 
-pub(crate) fn validate_property_for_write(
-    property: &PexProperty,
-    string_table_len: usize,
-    strings: &[String],
-) -> Result<(), PexWriteError> {
+fn validate_property(property: &PexProperty, strings: &[String]) -> Result<usize, PexWriteError> {
+    let string_table_len = strings.len();
     validate_string_id(property.name, string_table_len)?;
     validate_string_id(property.type_name, string_table_len)?;
     validate_string_id(property.documentation_string, string_table_len)?;
+    let mut len = 2 + 2 + 2 + 4 + 1;
     if let Some(auto_var) = property.auto_var {
         validate_string_id(auto_var, string_table_len)?;
+        len += 2;
     }
     if let Some(function) = &property.read_function {
-        validate_function_for_write(function, string_table_len)?;
+        len = add_len(len, validate_function(function, string_table_len)?)?;
     }
     if let Some(function) = &property.write_function {
-        validate_function_for_write(function, string_table_len)?;
+        len = add_len(len, validate_function(function, string_table_len)?)?;
     }
     validate_property_model(property, strings)?;
+    Ok(len)
+}
+
+fn validate_property_model(
+    property: &PexProperty,
+    strings: &[String],
+) -> Result<(), PexWriteError> {
+    if property.is_auto {
+        if property.auto_var.is_none() {
+            return Err(PexWriteError::AutoPropertyMissingAutoVar);
+        }
+        if !property.is_readable || !property.is_writable {
+            return Err(PexWriteError::InvalidPropertyModel {
+                property: property.name,
+                reason: "auto properties must be readable and writable",
+            });
+        }
+        if property.read_function.is_some() || property.write_function.is_some() {
+            return Err(PexWriteError::InvalidPropertyModel {
+                property: property.name,
+                reason: "auto properties cannot carry accessor functions",
+            });
+        }
+        return Ok(());
+    }
+
+    if property.auto_var.is_some() {
+        return Err(PexWriteError::InvalidPropertyModel {
+            property: property.name,
+            reason: "non-auto properties cannot carry an auto backing variable",
+        });
+    }
+    if !property.is_readable && !property.is_writable {
+        return Err(PexWriteError::InvalidPropertyModel {
+            property: property.name,
+            reason: "non-auto properties must expose at least one accessor",
+        });
+    }
+    if property.is_readable && property.read_function.is_none() {
+        return Err(PexWriteError::ReadablePropertyMissingGetter);
+    }
+    if !property.is_readable && property.read_function.is_some() {
+        return Err(PexWriteError::InvalidPropertyModel {
+            property: property.name,
+            reason: "unreadable properties cannot carry a getter function",
+        });
+    }
+    if property.is_writable && property.write_function.is_none() {
+        return Err(PexWriteError::WritablePropertyMissingSetter);
+    }
+    if !property.is_writable && property.write_function.is_some() {
+        return Err(PexWriteError::InvalidPropertyModel {
+            property: property.name,
+            reason: "unwritable properties cannot carry a setter function",
+        });
+    }
+    if let Some(function) = &property.read_function {
+        validate_getter_signature(property, function, strings)?;
+    }
+    if let Some(function) = &property.write_function {
+        validate_setter_signature(property, function, strings)?;
+    }
+
     Ok(())
 }
 
-pub(crate) fn validate_state_for_write(
-    state: &PexState,
-    string_table_len: usize,
+fn validate_getter_signature(
+    property: &PexProperty,
+    function: &PexFunction,
+    strings: &[String],
 ) -> Result<(), PexWriteError> {
-    validate_string_id(state.name, string_table_len)?;
-    ensure_u16("function table", state.functions.len())?;
-    for function in &state.functions {
-        validate_function_for_write(function, string_table_len)?;
+    if !same_type_name(strings, function.return_type_name, property.type_name) {
+        return Err(PexWriteError::InvalidAccessorSignature {
+            property: property.name,
+            accessor: "getter",
+            reason: "return type must match property type",
+        });
+    }
+    if !function.parameters.is_empty() {
+        return Err(PexWriteError::InvalidAccessorSignature {
+            property: property.name,
+            accessor: "getter",
+            reason: "getter must not have parameters",
+        });
     }
     Ok(())
 }
 
-pub(crate) fn validate_function_for_write(
+fn validate_setter_signature(
+    property: &PexProperty,
+    function: &PexFunction,
+    strings: &[String],
+) -> Result<(), PexWriteError> {
+    if !strings
+        .get(usize::from(function.return_type_name.index()))
+        .is_some_and(|name| name.eq_ignore_ascii_case("None"))
+    {
+        return Err(PexWriteError::InvalidAccessorSignature {
+            property: property.name,
+            accessor: "setter",
+            reason: "setter must return None",
+        });
+    }
+    if function.parameters.len() != 1 {
+        return Err(PexWriteError::InvalidAccessorSignature {
+            property: property.name,
+            accessor: "setter",
+            reason: "setter must have exactly one parameter",
+        });
+    }
+    if !same_type_name(
+        strings,
+        function.parameters[0].type_name,
+        property.type_name,
+    ) {
+        return Err(PexWriteError::InvalidAccessorSignature {
+            property: property.name,
+            accessor: "setter",
+            reason: "setter parameter type must match property type",
+        });
+    }
+    Ok(())
+}
+
+fn same_type_name(strings: &[String], left: PexStringId, right: PexStringId) -> bool {
+    strings
+        .get(usize::from(left.index()))
+        .zip(strings.get(usize::from(right.index())))
+        .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right))
+}
+
+fn validate_state(state: &PexState, string_table_len: usize) -> Result<usize, PexWriteError> {
+    validate_string_id(state.name, string_table_len)?;
+    ensure_u16("function table", state.functions.len())?;
+    // Only state entries prefix a function body with its name.
+    let mut len = 2 + 2 + 2 * state.functions.len();
+    for function in &state.functions {
+        len = add_len(len, validate_function(function, string_table_len)?)?;
+    }
+    Ok(len)
+}
+
+fn validate_function(
     function: &PexFunction,
     string_table_len: usize,
-) -> Result<(), PexWriteError> {
+) -> Result<usize, PexWriteError> {
     validate_string_id(function.name, string_table_len)?;
     validate_string_id(function.return_type_name, string_table_len)?;
     validate_string_id(function.documentation_string, string_table_len)?;
@@ -269,11 +408,13 @@ pub(crate) fn validate_function_for_write(
         validate_string_id(local.type_name, string_table_len)?;
     }
     let count = ensure_u16("instruction table", function.instructions.len())?;
+    // Return type, documentation, flags, three counts, and the two fixed-width tables.
+    let mut len = 2 + 2 + 4 + 1 + 3 * 2 + 4 * (function.parameters.len() + function.locals.len());
     for (index, instruction) in (0..count).zip(&function.instructions) {
-        validate_instruction_for_write(instruction, string_table_len)?;
+        len = add_len(len, validate_instruction(instruction, string_table_len)?)?;
         validate_jump(instruction, function.name, index, count)?;
     }
-    Ok(())
+    Ok(len)
 }
 
 /// Branches count instructions from the jump itself and may land at the exit
@@ -308,10 +449,10 @@ fn validate_jump(
     Ok(())
 }
 
-pub(crate) fn validate_instruction_for_write(
+fn validate_instruction(
     instruction: &PexInstruction,
     string_table_len: usize,
-) -> Result<(), PexWriteError> {
+) -> Result<usize, PexWriteError> {
     let expected = instruction.opcode.fixed_arg_count();
     let actual = instruction.arguments.len();
     if actual != expected {
@@ -321,143 +462,43 @@ pub(crate) fn validate_instruction_for_write(
             actual,
         });
     }
-    if !instruction.opcode.has_variadic_arguments() && !instruction.variadic_arguments.is_empty() {
+
+    let mut len = 1; // Opcode.
+    if instruction.opcode.has_variadic_arguments() {
+        variadic_count(instruction.variadic_arguments.len())?;
+        len += 1 + 4; // Tagged integer count, including for a call with no extra arguments.
+    } else if !instruction.variadic_arguments.is_empty() {
         return Err(PexWriteError::UnexpectedVariadicArguments {
             opcode: instruction.opcode,
         });
     }
-    if instruction.variadic_arguments.len() > i32::MAX as usize {
-        return Err(PexWriteError::VariadicArgumentCountTooLarge {
-            len: instruction.variadic_arguments.len(),
-        });
-    }
-    for argument in &instruction.arguments {
-        validate_value_for_write(*argument, string_table_len)?;
-    }
-    for argument in &instruction.variadic_arguments {
-        validate_value_for_write(*argument, string_table_len)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_value_for_write(
-    value: PexValue,
-    string_table_len: usize,
-) -> Result<(), PexWriteError> {
-    match value {
-        PexValue::Identifier(id) | PexValue::String(id) => validate_string_id(id, string_table_len),
-        PexValue::None | PexValue::Integer(_) | PexValue::Float(_) | PexValue::Bool(_) => Ok(()),
-    }
-}
-
-pub(crate) fn encoded_object_body_len(
-    object: &PexObject,
-    string_table_len: usize,
-    strings: &[String],
-) -> Result<usize, PexWriteError> {
-    let mut len = 2 + 2 + 4 + 2;
-    ensure_u16("object variable table", object.variables.len())?;
-    len = add_len(len, 2)?;
-    for variable in &object.variables {
-        validate_variable_for_write(variable, string_table_len)?;
-        len = add_len(len, encoded_variable_len(variable))?;
-    }
-    ensure_u16("property table", object.properties.len())?;
-    len = add_len(len, 2)?;
-    for property in &object.properties {
-        validate_property_for_write(property, string_table_len, strings)?;
-        len = add_len(len, encoded_property_len(property)?)?;
-    }
-    ensure_u16("state table", object.states.len())?;
-    len = add_len(len, 2)?;
-    for state in &object.states {
-        validate_state_for_write(state, string_table_len)?;
-        len = add_len(len, encoded_state_len(state)?)?;
-    }
-    Ok(len)
-}
-
-pub(crate) fn encoded_variable_len(variable: &PexVariable) -> usize {
-    2 + 2 + 4 + encoded_value_len(variable.default_value)
-}
-
-pub(crate) fn encoded_property_len(property: &PexProperty) -> Result<usize, PexWriteError> {
-    let mut len = 2 + 2 + 2 + 4 + 1;
-    if property.is_auto {
-        return add_len(len, 2);
-    }
-    if property.is_readable
-        && let Some(function) = &property.read_function
+    for &argument in instruction
+        .arguments
+        .iter()
+        .chain(&instruction.variadic_arguments)
     {
-        len = add_len(len, encoded_function_len(function, false)?)?;
-    }
-    if property.is_writable
-        && let Some(function) = &property.write_function
-    {
-        len = add_len(len, encoded_function_len(function, false)?)?;
+        len = add_len(len, validate_value(argument, string_table_len)?)?;
     }
     Ok(len)
 }
 
-pub(crate) fn encoded_state_len(state: &PexState) -> Result<usize, PexWriteError> {
-    let mut len = 2 + 2;
-    for function in &state.functions {
-        len = add_len(len, encoded_function_len(function, true)?)?;
-    }
-    Ok(len)
+pub(super) fn variadic_count(len: usize) -> Result<i32, PexWriteError> {
+    i32::try_from(len).map_err(|_overflow| PexWriteError::VariadicArgumentCountTooLarge { len })
 }
 
-pub(crate) fn encoded_function_len(
-    function: &PexFunction,
-    include_name: bool,
-) -> Result<usize, PexWriteError> {
-    let mut len = if include_name { 2 } else { 0 };
-    len = add_len(len, 2 + 2 + 4 + 1)?;
-    len = add_len(len, 2 + function.parameters.len() * 4)?;
-    len = add_len(len, 2 + function.locals.len() * 4)?;
-    len = add_len(len, 2)?;
-    for instruction in &function.instructions {
-        len = add_len(len, encoded_instruction_len(instruction)?)?;
-    }
-    Ok(len)
-}
-
-pub(crate) fn encoded_instruction_len(
-    instruction: &PexInstruction,
-) -> Result<usize, PexWriteError> {
-    let mut len = 1;
-    for argument in &instruction.arguments {
-        len = add_len(len, encoded_value_len(*argument))?;
-    }
-    if instruction.opcode.has_variadic_arguments() {
-        len = add_len(
-            len,
-            encoded_value_len(PexValue::Integer(
-                i32::try_from(instruction.variadic_arguments.len()).map_err(|_cause| {
-                    PexWriteError::CountTooLarge {
-                        what: "variadic argument count",
-                        len: instruction.variadic_arguments.len(),
-                    }
-                })?,
-            )),
-        )?;
-        for argument in &instruction.variadic_arguments {
-            len = add_len(len, encoded_value_len(*argument))?;
-        }
-    }
-    Ok(len)
-}
-
-pub(crate) const fn encoded_value_len(value: PexValue) -> usize {
+fn validate_value(value: PexValue, string_table_len: usize) -> Result<usize, PexWriteError> {
     match value {
-        PexValue::None => 1,
-        PexValue::Identifier(_) | PexValue::String(_) => 3,
-        PexValue::Integer(_) | PexValue::Float(_) => 5,
-        PexValue::Bool(_) => 2,
+        PexValue::None => Ok(1),
+        PexValue::Identifier(id) | PexValue::String(id) => {
+            validate_string_id(id, string_table_len)?;
+            Ok(3)
+        },
+        PexValue::Integer(_) | PexValue::Float(_) => Ok(5),
+        PexValue::Bool(_) => Ok(2),
     }
 }
 
-pub(crate) fn add_len(lhs: usize, rhs: usize) -> Result<usize, PexWriteError> {
+fn add_len(lhs: usize, rhs: usize) -> Result<usize, PexWriteError> {
     lhs.checked_add(rhs)
         .ok_or(PexWriteError::ObjectTooLarge { len: usize::MAX })
 }

@@ -1,8 +1,11 @@
-use super::{Endianness, PEX_MAGIC, PexReadError, PexStringId, PexWriteError, ensure_u16};
+use super::{
+    Endianness, PEX_MAGIC, PexReadError, PexStringId, PexWriteError, ensure_u16,
+    validation::counted_string_len,
+};
 
 pub(crate) struct BinaryWriter {
-    pub(crate) endianness: Endianness,
-    pub(crate) bytes: Vec<u8>,
+    endianness: Endianness,
+    bytes: Vec<u8>,
 }
 
 impl BinaryWriter {
@@ -66,35 +69,12 @@ impl BinaryWriter {
         what: &'static str,
         value: &str,
     ) -> Result<(), PexWriteError> {
-        if value.len() > u16::MAX as usize {
-            return Err(PexWriteError::StringTooLong {
-                what,
-                len: value.len(),
-            });
-        }
-
-        self.write_u16(u16::try_from(value.len()).map_err(|_cause| {
-            PexWriteError::StringTooLong {
-                what,
-                len: value.len(),
-            }
-        })?);
+        self.write_u16(counted_string_len(what, value)?);
         self.bytes.extend(value.as_bytes());
         Ok(())
     }
 
-    pub(crate) fn write_string_id(
-        &mut self,
-        id: PexStringId,
-        table_len: usize,
-    ) -> Result<(), PexWriteError> {
-        if usize::from(id.index()) >= table_len {
-            return Err(PexWriteError::StringIdOutOfRange { id, table_len });
-        }
-
-        self.write_u16(id.index());
-        Ok(())
-    }
+    pub(crate) fn write_string_id(&mut self, id: PexStringId) { self.write_u16(id.index()); }
 
     pub(crate) fn write_user_flags(&mut self, user_flags: u32) { self.write_u32(user_flags); }
 }

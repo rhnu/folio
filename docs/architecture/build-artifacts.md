@@ -38,6 +38,8 @@ PEX timestamps are zero, user and machine names are empty, and source paths are 
 
 Target planning rejects more than 127 local named states because the empty state occupies the remaining slot in the target's 128-state table. The PEX backend consumes the read-only `ValidatedScript` produced by lowering. Its standalone `emit` entry validates raw MIR first. Both paths check PEX layout and encoding limits. This local gate does not establish inherited state-count or engine-loading behavior.
 
+The [PEX codec](../../modules/formats/pex/src/validation.rs) checks the mutable file model and computes each object's byte length during the same traversal. The writer borrows those objects with their checked lengths and emits directly into the output buffer. The reader validates binary bounds and the decoded structure independently.
+
 Property layout reflects the analyzed storage contract. Mutable Auto properties serialize their backing variables; Variable-applicable metadata, including Conditional, is placed on that storage, while Property-applicable metadata remains on the property entry. AutoReadOnly serializes a literal getter without an ordinary backing variable. Parent-owned fields retain owner identities for validation and are not serialized as child variables.
 
 Build reports retain diagnostics and cache decisions, including argument filling warnings when the build uses cached output.

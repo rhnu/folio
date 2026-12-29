@@ -10,6 +10,23 @@ fn with_debug_records(records: &[(u16, u8, &[u16])]) -> Vec<u8> {
 }
 
 fn with_instructions(records: &[(u16, u8, &[u16])], count: u16, code: &[u8]) -> Vec<u8> {
+    let body = "
+        00 00 00 00 00 00 00 00 00 00
+        00 00 00 00 00 01
+        00 00 00 01
+        00 03 00 02 00 00 00 00 00 00 00
+        00 00 00 00
+    ";
+    let mut body = body
+        .split_whitespace()
+        .map(|part| u8::from_str_radix(part, 16).unwrap())
+        .collect::<Vec<_>>();
+    body.extend(count.to_be_bytes());
+    body.extend(code);
+    with_objects(records, &[(1, &body)])
+}
+
+fn with_objects(records: &[(u16, u8, &[u16])], objects: &[(u16, &[u8])]) -> Vec<u8> {
     let hex = "
         fa 57 c0 de 03 02 00 01 00 00 00 00 00 00 00 00
         00 00 00 00 00 00
@@ -35,23 +52,28 @@ fn with_instructions(records: &[(u16, u8, &[u16])], count: u16, code: &[u8]) -> 
             bytes.extend(line.to_be_bytes());
         }
     }
-    let body = "
-        00 00 00 00 00 00 00 00 00 00
-        00 00 00 00 00 01
-        00 00 00 01
-        00 03 00 02 00 00 00 00 00 00 00
-        00 00 00 00
-    ";
-    let mut body = body
-        .split_whitespace()
-        .map(|part| u8::from_str_radix(part, 16).unwrap())
-        .collect::<Vec<_>>();
-    body.extend(count.to_be_bytes());
-    body.extend(code);
-    bytes.extend([0, 0, 0, 1, 0, 1]); // No user flags, one object named Test.
-    bytes.extend(u32::try_from(body.len()).unwrap().to_be_bytes());
-    bytes.extend(body);
+    bytes.extend([0, 0]); // No user flags.
+    bytes.extend(u16::try_from(objects.len()).unwrap().to_be_bytes());
+    for &(name, body) in objects {
+        bytes.extend(name.to_be_bytes());
+        bytes.extend(u32::try_from(body.len()).unwrap().to_be_bytes());
+        bytes.extend(body);
+    }
     bytes
+}
+
+#[test]
+fn each_object_records_only_its_own_body_length() {
+    // The second object contains a string variable and an auto property.
+    let body = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // object header
+        0, 1, 0, 3, 0, 2, 0, 0, 0, 0, 2, 0, 1, // variables
+        0, 1, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 7, 0, 3, // properties
+        0, 0, // states
+    ];
+    let bytes = with_objects(&[], &[(1, &[0; 16]), (3, &body)]);
+    let file = PexFile::read_from_slice(&bytes).unwrap();
+    assert_eq!(file.write_to_vec().unwrap(), bytes);
 }
 
 // JMP, JMPT true, JMPF true. Put the branch after NOP to exercise both bounds.
@@ -169,7 +191,20 @@ fn debug_records_distinguish_methods_and_property_accessors() {
         write_function: Some(setter),
     });
     assert_eq!(file.debug_warnings().count(), 0);
-    file.write_to_vec().unwrap();
+    let bytes = file.write_to_vec().unwrap();
+    assert_eq!(PexFile::read_from_slice(&bytes).unwrap(), file);
+
+    // Accessor names are implicit on the wire, but the public model still needs valid IDs.
+    let mut edited = file.clone();
+    let getter = edited.objects[0].properties[0]
+        .read_function
+        .as_mut()
+        .unwrap();
+    getter.name = PexStringId::new(u16::MAX);
+    assert!(matches!(
+        edited.write_to_vec(),
+        Err(PexWriteError::StringIdOutOfRange { .. })
+    ));
 
     let state = file.intern("Active").unwrap();
     file.debug_info.as_mut().unwrap().functions[1].state_name = state;
@@ -307,6 +342,70 @@ fn malformed_debug_fields_and_instructions_still_fail() {
 }
 
 #[test]
+fn writing_checks_mutated_operand_ids_and_variadic_placement() {
+    let mut file = PexFile::read_from_slice(&carrier(&[], 3)).unwrap();
+    let missing = PexStringId::new(4);
+    file.objects[0].states[0].functions[0].instructions[0].arguments[0] =
+        PexValue::Identifier(missing);
+    assert!(matches!(
+        file.write_to_vec(),
+        Err(PexWriteError::StringIdOutOfRange { id, .. }) if id == missing
+    ));
+    let instruction = &mut file.objects[0].states[0].functions[0].instructions[0];
+    instruction.arguments[0] = PexValue::None;
+    instruction.variadic_arguments.push(PexValue::Bool(false));
+    assert!(matches!(
+        file.write_to_vec(),
+        Err(PexWriteError::UnexpectedVariadicArguments {
+            opcode: PexOpcode::Return
+        })
+    ));
+
+    file.objects[0].states[0].functions[0].instructions[0] = PexInstruction::new(
+        PexOpcode::CallParent,
+        vec![PexValue::Identifier(PexStringId::new(3)), PexValue::None],
+    )
+    .unwrap();
+    let bytes = file.write_to_vec().unwrap();
+    assert_eq!(PexFile::read_from_slice(&bytes).unwrap(), file);
+    file.objects[0].states[0].functions[0].instructions[0]
+        .variadic_arguments
+        .push(PexValue::String(missing));
+    assert!(matches!(
+        file.write_to_vec(),
+        Err(PexWriteError::StringIdOutOfRange { id, .. }) if id == missing
+    ));
+}
+
+#[test]
+fn oversized_fields_keep_their_encoding_errors() {
+    let too_many = usize::from(u16::MAX) + 1;
+    let mut file = PexFile::read_from_slice(&carrier(&[], 3)).unwrap();
+    file.debug_info.as_mut().unwrap().functions[0].instruction_line_map = vec![1; too_many];
+    assert_eq!(
+        file.write_to_vec(),
+        Err(PexWriteError::CountTooLarge {
+            what: "debug line map",
+            len: too_many
+        })
+    );
+    let mut file = PexFile::default();
+    file.header.source_file_name = "é".repeat(too_many / 2);
+    assert_eq!(
+        file.write_to_vec(),
+        Err(PexWriteError::StringTooLong {
+            what: "source file name",
+            len: too_many
+        })
+    );
+    let len = i32::MAX as usize + 1;
+    assert_eq!(
+        variadic_count(len),
+        Err(PexWriteError::VariadicArgumentCountTooLarge { len })
+    );
+}
+
+#[test]
 fn pex_preserves_calls_larger_than_the_packed_vm_count() {
     let mut file = PexFile::read_from_slice(&carrier(&[], 3)).unwrap();
     let method = file.intern("Handle").unwrap();
@@ -366,9 +465,7 @@ fn property_accessors_compare_type_spellings_ignoring_ascii_case() {
         }),
         read_function: Some(getter),
     };
-    let check = |property: &PexProperty| {
-        validate_property_for_write(property, file.strings.len(), &file.strings)
-    };
+    let check = |property: &PexProperty| validate_property(property, &file.strings);
     check(&property).unwrap();
 
     property.read_function.as_mut().unwrap().return_type_name = other;

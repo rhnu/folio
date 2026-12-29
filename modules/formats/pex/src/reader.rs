@@ -98,7 +98,7 @@ impl PexFile {
             user_flags,
             objects,
         };
-        validate_structure(&file).map_err(|error| PexReadError::InvalidStructure {
+        validate_structure(&file, |_| {}).map_err(|error| PexReadError::InvalidStructure {
             reason: error.to_string(),
         })?;
         tracing::debug!(
