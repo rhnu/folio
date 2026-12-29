@@ -501,24 +501,30 @@ fn path_setting(
             span: span(source, 0..0),
         });
     };
-    relative(source, field, &value)?;
-    let path = value.get_ref();
-    if path.contains('\\')
-        || path
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-        || path.eq_ignore_ascii_case(".folio")
-        || path.to_ascii_lowercase().starts_with(".folio/")
-    {
+    if !safe_workspace_path(value.get_ref()) {
         return Err(invalid(
             source,
             field,
-            "must be a workspace-relative path outside .folio",
+            "must be a portable workspace-relative path outside .folio",
             Some(value.span()),
         ));
     }
     fields.insert(field.into(), span(source, value.span()));
     Ok(located(source, value))
+}
+
+/// Manifests and persisted output selections use the same directory rules.
+/// Each component is pushed separately during inspection, so a drive prefix
+/// at any depth could reset the base path on Windows.
+#[must_use]
+pub fn safe_workspace_path(path: &str) -> bool {
+    let mut parts = path.split('/');
+    let valid = |part: &str| !part.is_empty() && !part.ends_with(['.', ' ']);
+    !path.contains(['\\', ':'])
+        && parts
+            .next()
+            .is_some_and(|first| valid(first) && !first.eq_ignore_ascii_case(".folio"))
+        && parts.all(valid)
 }
 
 fn paths_overlap(source: &str, output: &str) -> bool {

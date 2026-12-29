@@ -38,6 +38,9 @@ fn ownership_requires_a_consistent_record_even_without_generation_bytes() {
     let record = selection();
     assert!(valid_index(&record));
     let mut invalid = record.clone();
+    invalid.output = "Build/D:/Scripts".into();
+    assert!(!valid_index(&invalid));
+    let mut invalid = record.clone();
     invalid.schema += 1;
     assert!(!valid_index(&invalid));
     let mut invalid = record.clone();

@@ -111,6 +111,29 @@ fn psc_encoding_is_explicit_and_located() {
 }
 
 #[test]
+fn workspace_directories_cannot_reset_the_base_or_alias_reserved_names() {
+    for setting in ["source", "output"] {
+        for path in [
+            "Build/D:/Scripts",
+            "Build/c:Scripts",
+            "Build/Scripts:stream",
+            "SDK/.. /Scripts",
+            ".Folio./cache",
+            "Scripts/",
+        ] {
+            let input = format!("{MINIMAL}\n[paths]\n{setting} = '{path}'\n");
+            let err = parse("folio.toml", &input).unwrap_err();
+            assert!(
+                matches!(err.kind, ManifestErrorKind::InvalidValue { field, .. } if field == format!("paths.{setting}"))
+            );
+        }
+    }
+    let input =
+        format!("{MINIMAL}\n[paths]\nsource = 'Sources 1.2/Mod'\noutput = 'Build/My Scripts'\n");
+    assert!(parse("folio.toml", &input).is_ok());
+}
+
+#[test]
 fn repo_keys_are_portable_without_parent_traversal() {
     for key in ["ck/1.6.1170.0", "skse/2.2.8.json"] {
         assert!(validate_repo_key(key).is_ok());

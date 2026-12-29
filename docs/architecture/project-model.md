@@ -41,7 +41,7 @@ debug-info = true
 "papyrus.prefer-truthy-none-check" = "warning"
 ```
 
-The source and output paths default to `Source/Scripts` and `Scripts`. Both must be relative directories within the project, must not overlap, and must not point into `.folio` or contain symbolic links or other reparse points. The source directory must exist; the build creates the output directory. The build profile contributes to build identity but does not select an optimization level.
+The source and output paths default to `Source/Scripts` and `Scripts`. Both must be relative directories within the project, must not overlap, and must not point into `.folio` or contain symbolic links or other reparse points. Use `/` between components. Empty segments, colons, backslashes and components ending in a space or dot are invalid. The source directory must exist. The build creates the output directory. The build profile contributes to build identity but does not select an optimization level.
 
 `user-flags` declares custom Papyrus flags. A string keeps the shorthand above; a table can set the PEX bit and allowed declaration sites:
 

@@ -3,11 +3,11 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use folio_project_resolve::io::is_link;
+use folio_project_resolve::{io::is_link, manifest::safe_workspace_path};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
 
@@ -129,21 +129,6 @@ fn error(operation: &'static str, path: &Path, cause: impl std::fmt::Display) ->
         path: path.to_owned(),
         cause: format!("{cause}"),
     }
-}
-
-/// Keep configured output and persisted index paths inside the workspace.
-#[must_use]
-pub fn safe_workspace_path(value: &str) -> bool {
-    !value.is_empty()
-        && !value.contains('\\')
-        && value
-            .split('/')
-            .all(|part| !matches!(part, "" | "." | ".."))
-        && !value.to_ascii_lowercase().starts_with(".folio/")
-        && !value.eq_ignore_ascii_case(".folio")
-        && Path::new(value)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
 }
 
 fn output_directory(project_root: &Path, relative: &str) -> Result<PathBuf, OutputError> {
