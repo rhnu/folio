@@ -18,6 +18,8 @@ pub(crate) fn script() -> Script {
     Script {
         target: TargetProfile::skyrim_se(),
         name: "Child".into(),
+        documentation: None,
+        member_documentation: std::sync::Arc::default(),
         parent: "Base".into(),
         flags: 0,
         flag_table: vec![],

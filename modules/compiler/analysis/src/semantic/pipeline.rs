@@ -48,36 +48,15 @@ pub(super) fn collect_source_scripts(
                 {
                     file_analysis.script.flags.clone_from(flags);
                     let node = source_declaration_node(view, file, item.range);
-                    let name_span = node
-                        .as_ref()
-                        .and_then(|node| name_token(node, &["scriptname"]))
-                        .map_or(
-                            SourceSpan {
-                                file,
-                                range: item.range,
-                            },
-                            |token| token_span(file, &token),
-                        );
-                    let name_ref = NameRef {
-                        text: name.clone(),
-                        span: name_span,
-                    };
-                    if let Some(parent) = parent {
-                        let parent_span = node
-                            .as_ref()
-                            .and_then(|node| {
-                                node.children_with_tokens()
-                                    .filter_map(rowan::NodeOrToken::into_token)
-                                    .filter(|token| token.kind() == SyntaxKind::Ident)
-                                    .find(|token| token.text().eq_ignore_ascii_case(parent))
-                            })
-                            .map_or(name_span, |token| token_span(file, &token));
-                        file_analysis.script.parent = Some(NameRef {
-                            text: parent.clone(),
-                            span: parent_span,
-                        });
-                    }
-                    file_analysis.script.name = Some(name_ref);
+                    let name_span = file_analysis.collect_header(
+                        node.as_ref(),
+                        SourceSpan {
+                            file,
+                            range: item.range,
+                        },
+                        name,
+                        parent.as_deref(),
+                    );
                     if let Some(previous) = world.scripts.get(&key(name)) {
                         let mut error = diagnostic(
                             "semantic.duplicate-script",
@@ -227,7 +206,7 @@ pub(super) fn collect_source_members(
                         property,
                         name: member.name,
                     };
-                    file_analysis.script.members.push(accessor);
+                    file_analysis.push_member(&node, accessor);
                     continue;
                 }
                 register_source_member(script, file_analysis, &node, &item.declaration, member);
@@ -293,10 +272,10 @@ fn register_source_member(
             .definition
             .expect("source members retain declaration spans"),
     });
-    file_analysis
-        .script
-        .members
-        .push(source_member_fact(node, declaration, &script.name, &member));
+    file_analysis.push_member(
+        node,
+        source_member_fact(node, declaration, &script.name, &member),
+    );
     if let Some(state) = state {
         script
             .states
@@ -305,6 +284,51 @@ fn register_source_member(
             .insert(member_key, member);
     } else {
         script.members.insert(member_key, member);
+    }
+}
+
+impl FileAnalysis {
+    /// Use the same declaration node for header documentation and both name locations.
+    fn collect_header(
+        &mut self,
+        node: Option<&SyntaxNode>,
+        header: SourceSpan,
+        name: &str,
+        parent: Option<&str>,
+    ) -> SourceSpan {
+        self.script.documentation = node
+            .and_then(folio_papyrus::declaration_documentation)
+            .map(Arc::from);
+        let name_span = node
+            .and_then(|node| name_token(node, &["scriptname"]))
+            .map_or(header, |token| token_span(header.file, &token));
+        self.script.name = Some(NameRef {
+            text: name.to_owned(),
+            span: name_span,
+        });
+        if let Some(parent) = parent {
+            let span = node
+                .and_then(|node| {
+                    node.children_with_tokens()
+                        .filter_map(rowan::NodeOrToken::into_token)
+                        .filter(|token| token.kind() == SyntaxKind::Ident)
+                        .find(|token| token.text().eq_ignore_ascii_case(parent))
+                })
+                .map_or(name_span, |token| token_span(header.file, &token));
+            self.script.parent = Some(NameRef {
+                text: parent.to_owned(),
+                span,
+            });
+        }
+        name_span
+    }
+
+    fn push_member(&mut self, node: &SyntaxNode, member: MemberFact) {
+        if let Some(text) = folio_papyrus::declaration_documentation(node) {
+            Arc::make_mut(&mut self.script.member_documentation)
+                .insert((member.span, member.kind.namespace()), text);
+        }
+        self.script.members.push(member);
     }
 }
 

@@ -1,6 +1,8 @@
 //! Target-legalized, source-mapped operations with typed storage and explicit control flow.
 
-use folio_profiles::{Selection, TargetAbi, TargetProfile};
+use std::{collections::HashMap, sync::Arc};
+
+use folio_profiles::{MemberNamespace, Selection, TargetAbi, TargetProfile};
 use folio_source::SourceSpan;
 
 /// ABI type selected by target lowering. A semantic error cannot be represented.
@@ -228,15 +230,6 @@ pub enum FunctionOrigin {
     Generated { documentation: &'static str },
 }
 
-impl FunctionOrigin {
-    pub fn documentation(self) -> &'static str {
-        match self {
-            Self::Source => "",
-            Self::Generated { documentation } => documentation,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: String,
@@ -260,6 +253,9 @@ pub struct Script {
     /// Complete metadata table, including the dialect's built-in flags.
     pub flag_table: Vec<(String, u8)>,
     pub name: String,
+    pub documentation: Option<Arc<str>>,
+    /// A synthesized getter shares the property's span but has no callable declaration.
+    pub member_documentation: Arc<HashMap<(SourceSpan, MemberNamespace), String>>,
     pub parent: String,
     pub flags: u32,
     pub auto_state: String,
@@ -273,8 +269,24 @@ pub struct Script {
     pub decisions: Vec<Decision>,
 }
 
-/// A checked lookup for MIR validation and final identifier allocation.
 impl Script {
+    pub fn property_documentation(&self, property: &Property) -> &str {
+        self.member_documentation
+            .get(&(property.source, MemberNamespace::Property))
+            .map_or("", String::as_str)
+    }
+
+    pub fn function_documentation(&self, function: &Function) -> &str {
+        match function.origin {
+            FunctionOrigin::Source => self
+                .member_documentation
+                .get(&(function.source, MemberNamespace::Callable))
+                .map_or("", String::as_str),
+            FunctionOrigin::Generated { documentation } => documentation,
+        }
+    }
+
+    /// A checked lookup for MIR validation and final identifier allocation.
     pub fn slot<'a>(
         &'a self,
         function: &'a Function,

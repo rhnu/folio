@@ -1,5 +1,7 @@
 //! Owned, source mapped semantic input and typed facts shared by analysis clients.
 
+use std::{collections::HashMap, sync::Arc};
+
 pub use folio_papyrus::{
     Constant, ConstantValue, MemberNamespace, decode_integer_literal, decode_string_literal,
     normalize_constant_literal_text,
@@ -244,6 +246,9 @@ pub struct DeclarationFact {
 pub struct Script {
     pub dialect: folio_papyrus::PapyrusDialect,
     pub name: Option<NameRef>,
+    pub documentation: Option<Arc<str>>,
+    /// Only local declarations own documentation. Inherited signatures never copy it.
+    pub member_documentation: Arc<HashMap<(SourceSpan, MemberNamespace), String>>,
     pub parent: Option<NameRef>,
     pub flags: Vec<String>,
     pub members: Vec<MemberFact>,

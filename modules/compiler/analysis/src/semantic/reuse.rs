@@ -44,6 +44,7 @@ pub(super) fn reuse_declarations(
         return false;
     }
     *info = Arc::clone(prior);
+    result.script.member_documentation = Arc::clone(&old.script.member_documentation);
     result.script.members.clone_from(&old.script.members);
     result.script.states.clone_from(&old.script.states);
     result.script.declarations.extend(

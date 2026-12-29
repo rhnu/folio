@@ -129,6 +129,34 @@ fn conditional_and_custom_flags_route_to_declared_storage_and_property_scopes() 
 }
 
 #[test]
+fn declaration_documentation_stays_with_the_original_declaration() {
+    let mut method = callable("Run", Type::Void, true);
+    method.span.range = folio_source::TextRange { start: 30, end: 33 };
+    let mut source = script(vec![property(true), method]);
+    source.documentation = Some("Script docs".into());
+    source.member_documentation = HashMap::from([
+        ((span(), MemberNamespace::Property), "Amount docs".into()),
+        (
+            (source.members[1].span, MemberNamespace::Callable),
+            "Run docs".into(),
+        ),
+    ])
+    .into();
+    let output = lower_script(&source, TargetProfile::skyrim_se(), &[]).unwrap();
+    assert_eq!(output.documentation.as_deref(), Some("Script docs"));
+    let property = &output.properties[0];
+    assert_eq!(output.property_documentation(property), "Amount docs");
+    assert_eq!(
+        output.function_documentation(property.getter.as_ref().unwrap()),
+        ""
+    );
+    assert_eq!(
+        output.function_documentation(source_function(&output, "Run")),
+        "Run docs"
+    );
+}
+
+#[test]
 fn read_only_property_has_a_literal_getter_without_persistent_storage() {
     let mut source = script(vec![property(true)]);
     let mut body = TestBody::default();

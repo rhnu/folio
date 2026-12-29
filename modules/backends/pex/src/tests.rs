@@ -15,6 +15,8 @@ fn script() -> Script {
     Script {
         target: TargetProfile::skyrim_se(),
         name: "Example".into(),
+        documentation: None,
+        member_documentation: Arc::default(),
         parent: String::new(),
         flags: 0,
         flag_table: vec![("Hidden".into(), 0), ("Conditional".into(), 1)],
@@ -132,6 +134,54 @@ fn conditional_is_serialized_on_auto_storage_separately_from_property_metadata()
     let output = decoded(&input);
     assert_eq!(output.objects[0].variables[0].user_flags, 2);
     assert_eq!(output.objects[0].properties[0].user_flags, 1);
+}
+
+#[test]
+fn source_documentation_is_emitted_independently_of_debug_lines() {
+    use folio_profiles::MemberNamespace;
+
+    let mut input = script();
+    input.documentation = Some("Object docs".into());
+    input.properties.push(Property {
+        name: "Answer".into(),
+        ty: Type::Int,
+        auto_var: None,
+        read_only: true,
+        getter: Some(getter(Value::Int(42))),
+        setter: None,
+        flags: 0,
+        source: source(),
+    });
+    let mut function = getter(Value::Int(1));
+    function.source.range = TextRange { start: 20, end: 23 };
+    input.member_documentation = HashMap::from([
+        ((source(), MemberNamespace::Property), "Answer docs".into()),
+        (
+            (function.source, MemberNamespace::Callable),
+            "Read 雪\nLine two".into(),
+        ),
+    ])
+    .into();
+    input.functions.push(function);
+    let output = decoded(&input);
+    assert!(output.debug_info.is_none());
+    let object = &output.objects[0];
+    assert_eq!(
+        output.resolve_string(object.documentation_string),
+        Some("Object docs")
+    );
+    let property = &object.properties[0];
+    assert_eq!(
+        output.resolve_string(property.documentation_string),
+        Some("Answer docs")
+    );
+    let getter = property.read_function.as_ref().unwrap();
+    assert_eq!(output.resolve_string(getter.documentation_string), Some(""));
+    let method = object.states[0].functions.last().unwrap();
+    assert_eq!(
+        output.resolve_string(method.documentation_string),
+        Some("Read 雪\nLine two")
+    );
 }
 
 #[test]

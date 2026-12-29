@@ -11,6 +11,74 @@ fn replace_source(host: &mut AnalysisHost, file: u32, revision: u64, text: &str)
 }
 
 #[test]
+fn declaration_docs_follow_the_owning_revision_and_survive_rebinding() {
+    let text = "ScriptName Child Extends Base
+{ Child docs }
+Int Property Count = 1 AutoReadOnly
+{ Count docs }
+Function Read() Native
+{ Native docs }
+Event OnInit()
+{ Event docs }
+EndEvent
+State Active
+ Function Read()
+ { State docs }
+ EndFunction
+EndState
+Int Property Amount
+{ Amount docs }
+ Int Function Get()
+ { Getter docs }
+ Return Count
+ EndFunction
+EndProperty
+";
+    let file = FileId(1);
+    let mut host = AnalysisHost::new();
+    replace_source(&mut host, 0, 1, "ScriptName Base\n");
+    replace_source(&mut host, 1, 1, text);
+    let initial = host.view();
+    let check = |view: &AnalysisView, script_doc: &str, event_doc: &str| {
+        assert_eq!(view.diagnostics(file).unwrap(), []);
+        let script = view.hir(file).unwrap();
+        assert_eq!(script.documentation.as_deref(), Some(script_doc));
+        for (member, expected) in script.members.iter().zip([
+            "Count docs",
+            "Native docs",
+            event_doc,
+            "State docs",
+            "Amount docs",
+            "Getter docs",
+        ]) {
+            assert_eq!(
+                script.member_documentation[&(member.span, member.kind.namespace())],
+                expected
+            );
+        }
+        assert_eq!(script.member_documentation.len(), 6);
+    };
+    check(&initial, "Child docs", "Event docs");
+
+    // Neither edit moves the declarations or changes the semantic signatures.
+    let edited = text
+        .replace("Child docs", "Other docs")
+        .replace("Event docs", "Fresh docs");
+    replace_source(&mut host, 1, 2, &edited);
+    let updated = host.view();
+    check(&updated, "Other docs", "Fresh docs");
+    check(&initial, "Child docs", "Event docs");
+
+    replace_source(&mut host, 0, 2, "ScriptName Base\nInt value\n");
+    let rebound = host.view();
+    check(&rebound, "Other docs", "Fresh docs");
+    assert!(!Arc::ptr_eq(
+        &updated.hir(file).unwrap(),
+        &rebound.hir(file).unwrap()
+    ));
+}
+
+#[test]
 fn a_body_edit_preserves_callers_but_a_changed_contract_rebinds_them() {
     let mut host = AnalysisHost::new();
     replace_source(

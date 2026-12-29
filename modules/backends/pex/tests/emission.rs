@@ -18,6 +18,8 @@ fn script(ops: Vec<Op>) -> Script {
     Script {
         target: folio_profiles::TargetProfile::skyrim_se(),
         name: "Sample".into(),
+        documentation: None,
+        member_documentation: std::sync::Arc::default(),
         parent: String::new(),
         flags: 0,
         flag_table: vec![("Hidden".into(), 0), ("Conditional".into(), 1)],

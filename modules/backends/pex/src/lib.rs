@@ -175,7 +175,8 @@ impl<'a> Emitter<'a> {
         Ok(PexObject {
             name,
             parent_class_name,
-            documentation_string: empty,
+            documentation_string: self
+                .intern(self.script.documentation.as_deref().unwrap_or(""), source)?,
             user_flags: self.script.flags,
             auto_state_name,
             variables,
@@ -280,7 +281,8 @@ impl<'a> Emitter<'a> {
             properties.push(PexProperty {
                 name: prop_name,
                 type_name,
-                documentation_string: empty,
+                documentation_string: self
+                    .intern(self.script.property_documentation(prop), prop.source)?,
                 user_flags: prop.flags,
                 is_readable: is_auto || read_function.is_some(),
                 is_writable: (is_auto && !prop.read_only) || write_function.is_some(),
@@ -303,7 +305,8 @@ impl<'a> Emitter<'a> {
         let source = function.source;
         let name = self.intern(&function.name, source)?;
         let return_type_name = self.intern(&function.return_type.spelling(), source)?;
-        let documentation_string = self.intern(function.origin.documentation(), source)?;
+        let documentation_string =
+            self.intern(self.script.function_documentation(function), source)?;
         let mut parameters = Vec::with_capacity(function.parameters.len());
         for parameter in &function.parameters {
             parameters.push(PexParameter {

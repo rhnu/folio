@@ -25,6 +25,29 @@ fn only_selected_dependency_apis_affect_artifact_identity() {
 }
 
 #[test]
+fn only_documentation_emitted_by_the_current_build_affects_its_key() {
+    let key = |text: &str, api_doc: &str| {
+        let mut loaded = support::fixture(text, "Sky");
+        let mut bundle = support::declarations();
+        let actor = bundle
+            .scripts
+            .iter_mut()
+            .find(|script| script.name == "Actor")
+            .unwrap();
+        actor.documentation = Some(api_doc.into());
+        support::add_declarations(&mut loaded, "api", bundle);
+        command_fingerprint(&loaded.resolve().unwrap(), "compiler", &[])
+    };
+    let text = "ScriptName Sky\n{ Original }\n";
+    let original = key(text, "Actor docs");
+    assert_ne!(
+        original,
+        key("ScriptName Sky\n{ Replaced }\n", "Actor docs")
+    );
+    assert_eq!(original, key(text, "Revised actor docs"));
+}
+
+#[test]
 fn identity_follows_the_revision_and_target_limits() {
     let loaded = support::fixture("ScriptName Sky\n", "Sky");
     let path = loaded.source_inputs[0].canonical_path.clone();

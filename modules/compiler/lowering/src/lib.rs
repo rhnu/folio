@@ -226,6 +226,8 @@ fn script_header(
         target,
         flag_table,
         name: name.text.clone(),
+        documentation: source.documentation.clone(),
+        member_documentation: std::sync::Arc::clone(&source.member_documentation),
         parent: source
             .parent
             .as_ref()
