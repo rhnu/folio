@@ -4,7 +4,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::{
     Analysis, AnalysisCancelled, AnalysisView, Arc, Body, DeclarationFact, Facts, Implementation,
-    Job, MemberFact, SourceSpan, Symbol, TextRange, Type, WorkingAnalysis, World, checkpoint, key,
+    Import, Job, MemberFact, SourceSpan, Symbol, TextRange, Type, WorkingAnalysis, World,
+    checkpoint, key,
 };
 
 /// Semantic output before any helper is rebound to a runtime script.
@@ -124,6 +125,12 @@ impl<'a> Reuse<'a> {
             return;
         }
         let mut names = BTreeSet::from([job.part.name().to_owned()]);
+        // An inherited import records the declaring ancestor in its occurrence.
+        // A change anywhere from the lookup root to that ancestor can redirect it.
+        for import in world.folio.scopes[job.part.scope].imports.values() {
+            let (Import::Owner(owner) | Import::Member(owner, _)) = import;
+            names.insert(owner.clone());
+        }
         for occurrence in value.facts.occurrences.values().flatten() {
             match &occurrence.symbol {
                 Symbol::Member { script, .. }

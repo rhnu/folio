@@ -380,6 +380,42 @@ fn imports_constants_and_target_spelling_affect_retained_bodies() {
 }
 
 #[test]
+fn imported_constants_follow_changed_ancestry_and_intermediate_shadowing() {
+    let int = "script A; pub const K: Int = 1;";
+    let boolean = "script B; pub const K: Bool = true;";
+    let child = "script Child: Middle;";
+    let caller = "script D; import Child.K as Value; pub fn Read(): Int => Value;";
+    let usage = caller.rfind("Value").unwrap();
+    let mut project = host(&[int, boolean, "script Middle: A;", child, caller]);
+    let before = project.view();
+    valid(&before);
+    assert_eq!(before.definition(FileId(4), usage).unwrap().file, FileId(0));
+
+    let shadow = "script Middle: A; pub const K: Int = 2;";
+    project.apply_batch([edit(2, 2, shadow)]).unwrap();
+    let second = project.view();
+    valid(&second);
+    assert_eq!(second.definition(FileId(4), usage).unwrap().file, FileId(2));
+    assert!(second.script("D").unwrap().expressions().any(|(_, expr)| {
+        matches!(&expr.kind, folio_hir::ExpressionKind::Literal(value) if value.spelling() == "2")
+    }));
+
+    let redirected = "script Child: B;";
+    project.apply_batch([edit(3, 2, redirected)]).unwrap();
+    let incremental = project.view();
+    let fresh = host(&[int, boolean, shadow, redirected, caller]).view();
+    assert_eq!(codes(&incremental, 4), ["folio.type-mismatch"]);
+    assert_eq!(
+        incremental.diagnostics(FileId(4)),
+        fresh.diagnostics(FileId(4))
+    );
+    assert_eq!(
+        incremental.definition(FileId(4), usage).unwrap().file,
+        FileId(1)
+    );
+}
+
+#[test]
 fn access_changes_are_observed_by_both_calling_languages() {
     let public = "script Api; export property Remaining: Int = 5;";
     let mut host = host(&[
