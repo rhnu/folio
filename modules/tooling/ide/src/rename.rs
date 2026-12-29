@@ -111,15 +111,14 @@ pub fn prepare_rename(
             {
                 return Err(RenameError::UnsupportedSymbol);
             }
-            let name = name.to_lowercase();
             if script
                 .external_members
                 .iter()
-                .any(|item| member_matches(&item.symbol, *namespace, &name))
+                .any(|item| member_matches(&item.symbol, *namespace, name))
             {
                 return Err(RenameError::UnsupportedSymbol);
             }
-            if external_conflict(view, owner, *namespace, &name)? {
+            if external_conflict(view, owner, *namespace, name)? {
                 return Err(RenameError::UnsupportedSymbol);
             }
         },
@@ -184,7 +183,6 @@ pub fn rename(
         {
             return Err(RenameError::Collision);
         }
-        let new_key = new_name.to_lowercase();
         for file in view.analysis.file_ids() {
             let script = view
                 .analysis
@@ -202,7 +200,7 @@ pub fn rename(
                     .chain(&script.external_members)
                     .any(|item| {
                         !same(&item.symbol, &target.symbol)
-                            && member_matches(&item.symbol, *namespace, &new_key)
+                            && member_matches(&item.symbol, *namespace, new_name)
                     })
             {
                 return Err(RenameError::Collision);
@@ -327,13 +325,13 @@ fn map_offset(file: FileId, byte: usize, edits: &[RenameEdit]) -> usize {
 }
 
 /// A callable and a property with the same spelling can both be visible.
-fn member_matches(symbol: &Symbol, namespace: MemberNamespace, lower_name: &str) -> bool {
+fn member_matches(symbol: &Symbol, namespace: MemberNamespace, candidate: &str) -> bool {
     let kind = match symbol {
         Symbol::Member { namespace, .. } => *namespace,
         Symbol::StateMember { .. } => MemberNamespace::Callable,
         _ => return false,
     };
-    kind == namespace && name(symbol).to_lowercase() == lower_name
+    kind == namespace && name(symbol).eq_ignore_ascii_case(candidate)
 }
 
 fn renamed_symbol(symbol: &Symbol, target: &Symbol, new_name: &str) -> Symbol {

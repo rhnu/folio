@@ -636,7 +636,7 @@ This section describes existing implementation behavior, separately from referen
 
 ### Explicit Folio policies
 
-Event documentation is accepted as an extension alongside documented script/property/function header documentation. State, variable, inline, and statement documentation is rejected. Identifiers use ASCII letters/digits/underscore. Expression unary plus and repeated unary/casts, `\r` string escapes, and reopened named states remain Folio extensions without established CK equivalence.
+Event documentation is accepted as an extension alongside documented script/property/function header documentation. State, variable, inline, and statement documentation is rejected. Source identifiers use ASCII letters/digits/underscore. Folio folds ASCII case when matching names against external declarations. It allows variables, properties and callables in separate namespaces to share a name. These rules describe Folio and do not establish the full CK collision matrix. Expression unary plus and repeated unary/casts, `\r` string escapes, and reopened named states remain Folio extensions without established CK equivalence.
 
 Reopening a named state with any ASCII casing adds members to a single state. Its first declaration determines its spelling and position. An `Auto` marker on any block selects that state. Member names must still be unique within the merged state.
 

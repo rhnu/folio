@@ -17,6 +17,25 @@ fn with_external(scripts: &str) -> AnalysisHost {
 }
 
 #[test]
+fn unicode_case_mapping_does_not_turn_an_unrelated_api_into_an_ascii_type() {
+    let mut host = with_external(r#"{"name":"\u212a"}"#);
+    host.upsert(
+        FileId(0),
+        Revision(1),
+        "ScriptName Example\nK Property P Auto\n".into(),
+        PapyrusDialect::Skyrim,
+    )
+    .unwrap();
+    let issues = host.view().diagnostics(FileId(0)).unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.code == "semantic.unknown-type"),
+        "{issues:?}"
+    );
+}
+
+#[test]
 fn selected_external_states_and_callbacks_must_accept_the_dispatched_arguments() {
     let host = with_external(
         r#"{"name":"Api","members":[

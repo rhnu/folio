@@ -300,7 +300,7 @@ impl Outline {
                 let id = names.len();
                 names.push(OutlineName {
                     name: item.name.clone(),
-                    folded: item.name.to_lowercase(),
+                    folded: item.name.to_ascii_lowercase(),
                     kind: item.kind,
                     range: item.selection_range,
                     parent,

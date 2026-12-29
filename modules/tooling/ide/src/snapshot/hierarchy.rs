@@ -30,8 +30,10 @@ impl HierarchyIndex {
                 continue;
             };
             if let Some(name) = &script.name {
-                sources.entry(name.text.to_lowercase()).or_insert(file);
-                scripts.entry(name.text.to_lowercase()).or_insert((
+                sources
+                    .entry(name.text.to_ascii_lowercase())
+                    .or_insert(file);
+                scripts.entry(name.text.to_ascii_lowercase()).or_insert((
                     name.text.clone(),
                     script.parent.as_ref().map(|item| item.text.clone()),
                 ));
@@ -46,7 +48,7 @@ impl HierarchyIndex {
             if view.is_cancelled() {
                 return None;
             }
-            let key = script.name.to_lowercase();
+            let key = script.name.to_ascii_lowercase();
             if scripts.contains_key(&key) {
                 continue;
             }
@@ -57,7 +59,7 @@ impl HierarchyIndex {
         let mut children = HashMap::<String, Vec<Symbol>>::new();
         for (key, (name, parent)) in scripts {
             if let Some(parent) = parent {
-                let parent = parent.to_lowercase();
+                let parent = parent.to_ascii_lowercase();
                 parents.insert(key, parent.clone());
                 children
                     .entry(parent)
@@ -75,8 +77,8 @@ impl HierarchyIndex {
     }
 
     pub(crate) fn derives(&self, child: &str, ancestor: &str) -> bool {
-        let ancestor = ancestor.to_lowercase();
-        let mut current = self.parents.get(&child.to_lowercase());
+        let ancestor = ancestor.to_ascii_lowercase();
+        let mut current = self.parents.get(&child.to_ascii_lowercase());
         let mut seen = BTreeSet::new();
         while let Some(name) = current {
             if *name == ancestor {
@@ -91,7 +93,7 @@ impl HierarchyIndex {
     }
 
     fn descendants(&self, view: &IdeSnapshot, ancestor: &str) -> Option<Vec<Symbol>> {
-        let mut pending = vec![ancestor.to_lowercase()];
+        let mut pending = vec![ancestor.to_ascii_lowercase()];
         let mut seen = BTreeSet::new();
         let mut result = Vec::new();
         while let Some(name) = pending.pop() {
@@ -104,7 +106,7 @@ impl HierarchyIndex {
             if let Some(children) = self.children.get(&name) {
                 for child in children {
                     if let Symbol::Script(name) = child {
-                        pending.push(name.to_lowercase());
+                        pending.push(name.to_ascii_lowercase());
                     }
                     result.push(child.clone());
                 }
@@ -173,14 +175,13 @@ impl HierarchyIndex {
             .into_iter()
             .filter_map(|symbol| {
                 if let Symbol::Script(name) = symbol {
-                    Some(name.to_lowercase())
+                    Some(name.to_ascii_lowercase())
                 } else {
                     None
                 }
             })
             .collect::<BTreeSet<_>>();
-        eligible.insert(owner.to_lowercase());
-        let name = name.to_lowercase();
+        eligible.insert(owner.to_ascii_lowercase());
         let mut candidates = Vec::new();
         for child in &eligible {
             if view.is_cancelled() {
@@ -201,7 +202,7 @@ impl HierarchyIndex {
                                     namespace: MemberNamespace::Callable,
                                     ..
                                 } | Symbol::StateMember { .. }
-                            ) && crate::navigation::name(&item.symbol).to_lowercase() == name
+                            ) && crate::navigation::name(&item.symbol).eq_ignore_ascii_case(name)
                         })
                         .map(|item| item.symbol.clone()),
                 );
@@ -216,7 +217,7 @@ impl HierarchyIndex {
                     .iter()
                     .filter(|item| {
                         item.kind().namespace() == MemberNamespace::Callable
-                            && item.name.to_lowercase() == name
+                            && item.name.eq_ignore_ascii_case(name)
                     })
                     .map(|item| Symbol::Member {
                         namespace: MemberNamespace::Callable,
@@ -232,7 +233,7 @@ impl HierarchyIndex {
                     state
                         .members
                         .iter()
-                        .filter(|item| item.name.to_lowercase() == name)
+                        .filter(|item| item.name.eq_ignore_ascii_case(name))
                         .map(|item| Symbol::StateMember {
                             script: script.name.clone(),
                             state: state.name.clone(),
@@ -279,7 +280,7 @@ impl HierarchyIndex {
             } => self.member_implementations(view, target, owner, name)?,
             _ => Vec::new(),
         };
-        result.sort_by_key(|symbol| format!("{symbol:?}").to_lowercase());
+        result.sort_by_key(|symbol| format!("{symbol:?}").to_ascii_lowercase());
         result.dedup_by(|a, b| crate::navigation::same(a, b));
         if view.is_cancelled() {
             return None;

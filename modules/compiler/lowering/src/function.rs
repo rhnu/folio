@@ -29,7 +29,7 @@ impl<'a> Layout<'a> {
         let mut fields = BTreeSet::new();
         let mut storage = HashMap::new();
         for (index, field) in script.variables.iter().enumerate() {
-            fields.insert(field.name.to_lowercase());
+            fields.insert(field.name.to_ascii_lowercase());
             storage.insert(
                 Symbol::Member {
                     script: script.name.clone(),
@@ -40,7 +40,7 @@ impl<'a> Layout<'a> {
             );
         }
         for (index, field) in script.external_slots.iter().enumerate() {
-            fields.insert(field.name.to_lowercase());
+            fields.insert(field.name.to_ascii_lowercase());
             storage.insert(
                 Symbol::Member {
                     script: field.owner.clone(),
@@ -160,8 +160,8 @@ impl<'a> FunctionLowerer<'a> {
         let mut used_names = BTreeSet::new();
         for (index, parameter) in member.parameters.iter().enumerate() {
             let parameter_name = parameter.name.clone();
-            let slot = if !layout.fields.contains(&parameter_name.to_lowercase())
-                && used_names.insert(parameter_name.to_lowercase())
+            let slot = if !layout.fields.contains(&parameter_name.to_ascii_lowercase())
+                && used_names.insert(parameter_name.to_ascii_lowercase())
             {
                 parameter_name.clone()
             } else {
@@ -315,8 +315,8 @@ impl<'a> FunctionLowerer<'a> {
         };
         let index = self.function.locals.len();
         let slot = SlotId::Local(index);
-        let name = if self.layout.fields.contains(&name.to_lowercase())
-            || !self.used_names.insert(name.to_lowercase())
+        let name = if self.layout.fields.contains(&name.to_ascii_lowercase())
+            || !self.used_names.insert(name.to_ascii_lowercase())
         {
             format!("::folio_local{index}")
         } else {

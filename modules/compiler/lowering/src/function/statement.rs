@@ -53,7 +53,7 @@ impl FunctionLowerer<'_> {
         self.slots
             .retain(|_, slot| !matches!(slot, SlotId::Local(index) if *index >= locals));
         for local in self.function.locals.drain(locals..) {
-            self.used_names.remove(&local.name.to_lowercase());
+            self.used_names.remove(&local.name.to_ascii_lowercase());
         }
     }
 

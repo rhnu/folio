@@ -47,7 +47,8 @@ impl Scope<'_> {
                 }),
             );
         }
-        if let Some(state) = &self.state
+        if access == Access::Callee
+            && let Some(state) = &self.state
             && let Some((owner, member)) =
                 lookup_state_member(self.world, &self.script.name, state, &name.text)
         {

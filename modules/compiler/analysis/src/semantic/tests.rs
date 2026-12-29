@@ -30,6 +30,42 @@ fn analyze_sources(sources: &[&str]) -> (Vec<Diagnostic>, Vec<Script>) {
 }
 
 #[test]
+fn field_access_and_state_dispatch_use_distinct_namespaces() {
+    let (issues, scripts) = analyze_sources(&[
+        "ScriptName Example\nInt busy\nFunction Busy() Native\nState Active\nFunction BUSY()\n busy = 1\n Busy()\nEndFunction\nEndState\n",
+    ]);
+    assert!(issues.is_empty(), "{issues:?}");
+    let symbols = scripts[0]
+        .expressions()
+        .filter_map(|(_, expr)| expr.binding.as_ref().map(|b| &b.symbol))
+        .collect::<Vec<_>>();
+    assert!(symbols.iter().any(|symbol| matches!(
+        symbol,
+        Symbol::Member {
+            namespace: folio_hir::MemberNamespace::Variable,
+            ..
+        }
+    )));
+    assert!(
+        symbols
+            .iter()
+            .any(|symbol| matches!(symbol, Symbol::StateMember { .. }))
+    );
+
+    let (duplicates, _) = analyze_sources(&[
+        "ScriptName Example\nInt busy\nInt BuSy\nFunction Busy() Native\nEvent BUSY()\nEndEvent\n",
+    ]);
+    assert_eq!(
+        duplicates
+            .iter()
+            .filter(|issue| issue.code == "semantic.duplicate-member")
+            .count(),
+        2,
+        "{duplicates:?}"
+    );
+}
+
+#[test]
 fn void_calls_are_statements_even_in_unreachable_code() {
     for prefix in ["", "Return\n"] {
         let text = format!(

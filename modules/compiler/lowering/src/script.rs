@@ -119,7 +119,7 @@ pub(super) fn lower_bodies(
     let mut properties = script
         .properties
         .iter_mut()
-        .map(|item| (item.name.to_lowercase(), item))
+        .map(|item| (item.name.to_ascii_lowercase(), item))
         .collect::<std::collections::HashMap<_, _>>();
     for (index, member) in source.members.iter().enumerate() {
         if cancelled() {
@@ -162,7 +162,7 @@ pub(super) fn lower_bodies(
         if let Some(function) = function {
             if let Symbol::PropertyAccessor { property, name, .. } = &member.symbol {
                 let slot = properties
-                    .get_mut(&property.to_lowercase())
+                    .get_mut(&property.to_ascii_lowercase())
                     .and_then(|item| {
                         if name.eq_ignore_ascii_case("get") {
                             Some(&mut item.getter)

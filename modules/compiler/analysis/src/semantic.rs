@@ -142,7 +142,7 @@ struct World {
     scripts: BTreeMap<String, Arc<ScriptInfo>>,
 }
 
-fn key(name: &str) -> String { name.to_lowercase() }
+fn key(name: &str) -> String { name.to_ascii_lowercase() }
 
 fn state_runtime_intrinsic_type(name: &str) -> Option<Type> {
     crate::intrinsic_signature(name, None).map(|signature| signature.result)

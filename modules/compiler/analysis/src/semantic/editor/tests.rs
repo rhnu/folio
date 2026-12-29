@@ -159,10 +159,27 @@ fn candidate_enumeration_cancels_after_warmup_and_can_retry() {
 
 #[test]
 fn ascii_prefix_matching_does_not_accept_unicode_case_folding() {
-    assert!(matches_prefix("Kept", "kE"));
-    assert!(!matches_prefix("\u{212a}ept", "ke"));
-    assert!(!matches_prefix("Äpfel", "ä"));
-    assert!(matches_prefix("Äpfel", "Ä"));
+    let text = "ScriptName User\nFunction Run()\nEndFunction\n";
+    let api = r#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Äpfel"},{"name":"Kept"},{"name":"\u212aept"}]}"#;
+    let view = external_view(text, api.as_bytes());
+    for (prefix, expected) in [("kE", vec!["Kept"]), ("Ä", vec!["Äpfel"]), ("ä", vec![])] {
+        let result = view
+            .completion_candidates(
+                FileId(0),
+                text.find("EndFunction").unwrap(),
+                None,
+                prefix,
+                &|| false,
+            )
+            .unwrap();
+        assert_eq!(
+            result
+                .iter()
+                .map(|c| symbol_name(&c.symbol))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
 }
 
 fn external_view(text: &str, declarations: &[u8]) -> AnalysisView {
@@ -181,7 +198,7 @@ fn external_view(text: &str, declarations: &[u8]) -> AnalysisView {
 }
 
 #[test]
-fn filtered_unicode_member_still_shadows_an_ascii_script_name() {
+fn unicode_member_leaves_the_distinct_ascii_script_visible() {
     let text = "ScriptName User Extends Api\nFunction Run()\nEndFunction\n";
     let declarations = r#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Api","members":[{"name":"\u212aept","kind":"property","ty":"Int","access":{"kind":"auto"}}]},{"name":"Kept","members":[]}]}"#;
     let view = external_view(text, declarations.as_bytes());
@@ -189,7 +206,8 @@ fn filtered_unicode_member_still_shadows_an_ascii_script_name() {
     let filtered = view
         .completion_candidates(FileId(0), at, None, "k", &|| false)
         .unwrap();
-    assert_eq!(filtered, [] as [crate::CompletionCandidate; 0]);
+    assert_eq!(filtered.len(), 1);
+    assert!(matches!(&filtered[0].symbol, Symbol::Script(name) if name == "Kept"));
     let all = view
         .completion_candidates(FileId(0), at, None, "", &|| false)
         .unwrap();
@@ -199,13 +217,13 @@ fn filtered_unicode_member_still_shadows_an_ascii_script_name() {
         )
     );
     assert!(
-        !all.iter()
+        all.iter()
             .any(|item| matches!(&item.symbol, Symbol::Script(name) if name == "Kept"))
     );
 }
 
 #[test]
-fn filtered_unicode_import_still_participates_in_ambiguity() {
+fn unicode_import_keeps_the_distinct_ascii_callable_unambiguous() {
     let text = "ScriptName User\nImport One\nImport Two\nFunction Run()\nEndFunction\n";
     let declarations = r#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"One","members":[{"name":"Kept","kind":"function","return_type":"Int","global":true}]},{"name":"Two","members":[{"name":"\u212aept","kind":"function","return_type":"Int","global":true}]}]}"#;
     let view = external_view(text, declarations.as_bytes());
@@ -218,7 +236,10 @@ fn filtered_unicode_import_still_participates_in_ambiguity() {
             &|| false,
         )
         .unwrap();
-    assert_eq!(filtered, [] as [crate::CompletionCandidate; 0]);
+    assert_eq!(filtered.len(), 1);
+    assert!(
+        matches!(&filtered[0].symbol, Symbol::Member {script, name, ..} if script == "One" && name == "Kept")
+    );
 }
 
 #[test]

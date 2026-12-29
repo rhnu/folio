@@ -106,32 +106,32 @@ impl SymbolKey {
             match symbol {
                 Symbol::Script(name)
                 | Symbol::ParentReceiver { script: name }
-                | Symbol::Intrinsic { name } => *name = name.to_lowercase(),
+                | Symbol::Intrinsic { name } => name.make_ascii_lowercase(),
                 Symbol::Member { script, name, .. } => {
-                    *script = script.to_lowercase();
-                    *name = name.to_lowercase();
+                    script.make_ascii_lowercase();
+                    name.make_ascii_lowercase();
                 },
                 Symbol::StateMember {
                     script,
                     state,
                     name,
                 } => {
-                    *script = script.to_lowercase();
-                    *state = state.to_lowercase();
-                    *name = name.to_lowercase();
+                    script.make_ascii_lowercase();
+                    state.make_ascii_lowercase();
+                    name.make_ascii_lowercase();
                 },
                 Symbol::PropertyAccessor {
                     script,
                     property,
                     name,
                 } => {
-                    *script = script.to_lowercase();
-                    *property = property.to_lowercase();
-                    *name = name.to_lowercase();
+                    script.make_ascii_lowercase();
+                    property.make_ascii_lowercase();
+                    name.make_ascii_lowercase();
                 },
                 Symbol::Parameter { owner, name } | Symbol::Local { owner, name, .. } => {
                     normalize(owner);
-                    *name = name.to_lowercase();
+                    name.make_ascii_lowercase();
                 },
             }
         }

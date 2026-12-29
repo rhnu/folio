@@ -214,12 +214,19 @@ fn renaming_a_property_leaves_an_inherited_callable_untouched() {
 }
 
 #[test]
-fn reanalysis_rejects_a_duplicate_name_in_the_same_script() {
-    let text = "ScriptName Example\nInt Property Count Auto\nInt Function Total()\n Return Count\nEndFunction\nFunction Use()\n Count = Total()\nEndFunction\n";
+fn rename_distinguishes_same_namespace_collisions_from_disjoint_callable_names() {
+    let text = "ScriptName Example\nInt Property Count Auto\nInt Property Other Auto\nInt Function Total()\n Return Count\nEndFunction\nFunction Use()\n Count = Total()\nEndFunction\n";
     let view = project(&[("Example", text)]);
     let file = file(&view, "Example");
     assert_eq!(
-        rename(&view, file, text.find("Count").unwrap(), "Total"),
+        rename(&view, file, text.find("Count").unwrap(), "other"),
         Err(RenameError::Collision)
+    );
+    let edits = rename(&view, file, text.find("Count").unwrap(), "Total").unwrap();
+    assert_eq!(edits.len(), 3);
+    assert!(
+        edits
+            .iter()
+            .all(|edit| &text[edit.span.range.start..edit.span.range.end] == "Count")
     );
 }

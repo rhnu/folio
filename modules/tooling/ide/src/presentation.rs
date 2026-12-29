@@ -220,11 +220,10 @@ pub(crate) fn external_member<'a>(view: &'a IdeSnapshot, symbol: &Symbol) -> Opt
             namespace, name, ..
         } => (&script.members, *namespace, name),
         Symbol::StateMember { state, name, .. } => {
-            let state = state.to_lowercase();
             let selected = script
                 .states
                 .iter()
-                .find(|item| item.name.to_lowercase() == state)?;
+                .find(|item| item.name.eq_ignore_ascii_case(state))?;
             (
                 &selected.members,
                 folio_hir::MemberNamespace::Callable,
@@ -233,10 +232,9 @@ pub(crate) fn external_member<'a>(view: &'a IdeSnapshot, symbol: &Symbol) -> Opt
         },
         _ => return None,
     };
-    let key = name.to_lowercase();
-    members
-        .iter()
-        .find(|member| member.kind().namespace() == namespace && member.name.to_lowercase() == key)
+    members.iter().find(|member| {
+        member.kind().namespace() == namespace && member.name.eq_ignore_ascii_case(name)
+    })
 }
 
 /// Formatting into a String is infallible; keep that invariant at one boundary.

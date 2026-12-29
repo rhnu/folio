@@ -107,7 +107,6 @@ pub(crate) fn completion_candidates(
 /// Candidate identity and cancellation are shared across completion lookup priorities.
 struct CandidateCollector<'a> {
     world: &'a World,
-    prefix: &'a str,
     indexed_prefix: String,
     names: BTreeMap<String, Vec<crate::CompletionCandidate>>,
     cancellation: Cancellation<'a>,
@@ -117,7 +116,6 @@ impl<'a> CandidateCollector<'a> {
     fn new(world: &'a World, prefix: &'a str, cancelled: &'a dyn Fn() -> bool) -> Self {
         Self {
             world,
-            prefix,
             indexed_prefix: key(prefix),
             names: BTreeMap::new(),
             cancellation: Cancellation::new(cancelled),
@@ -181,14 +179,11 @@ impl<'a> CandidateCollector<'a> {
             }
             self.names.insert(
                 name_key,
-                matches_prefix(symbol_name(&declaration.symbol), self.prefix)
-                    .then(|| crate::CompletionCandidate {
-                        symbol: declaration.symbol.clone(),
-                        ty: declaration.ty.clone(),
-                        definition: Some(declaration.span),
-                    })
-                    .into_iter()
-                    .collect(),
+                vec![crate::CompletionCandidate {
+                    symbol: declaration.symbol.clone(),
+                    ty: declaration.ty.clone(),
+                    definition: Some(declaration.span),
+                }],
             );
         }
         Ok(())
@@ -260,7 +255,7 @@ impl<'a> CandidateCollector<'a> {
                     receiver.is_none() || !m.global
                 }
             })) {
-                let candidate = matches_prefix(&member.name, self.prefix).then(|| {
+                let candidate = {
                     let symbol = if let Some(state) = state.filter(|_| {
                         selected.is_some()
                             && member.kind.namespace() == folio_hir::MemberNamespace::Callable
@@ -282,11 +277,11 @@ impl<'a> CandidateCollector<'a> {
                         ty: member.ty.clone(),
                         definition: member.definition,
                     }
-                });
+                };
                 self.names
                     .entry(member_name.to_owned())
                     .or_default()
-                    .extend(candidate);
+                    .push(candidate);
             }
         }
         Ok(())
@@ -297,14 +292,11 @@ impl<'a> CandidateCollector<'a> {
         for (script_key, script) in prefix_entries(&self.world.scripts, &self.indexed_prefix) {
             self.cancellation.check()?;
             self.names.entry(script_key.clone()).or_insert_with(|| {
-                matches_prefix(&script.name, self.prefix)
-                    .then(|| crate::CompletionCandidate {
-                        symbol: Symbol::Script(script.name.clone()),
-                        ty: Type::Script(script.name.clone()),
-                        definition: script.definition,
-                    })
-                    .into_iter()
-                    .collect()
+                vec![crate::CompletionCandidate {
+                    symbol: Symbol::Script(script.name.clone()),
+                    ty: Type::Script(script.name.clone()),
+                    definition: script.definition,
+                }]
             });
         }
         let mut imported: BTreeMap<String, Vec<(&ScriptInfo, &MemberInfo)>> = BTreeMap::new();
@@ -347,18 +339,15 @@ impl<'a> CandidateCollector<'a> {
             self.cancellation.check()?;
             if let [(owner, member)] = items.as_slice() {
                 self.names.entry(name_key).or_insert_with(|| {
-                    matches_prefix(&member.name, self.prefix)
-                        .then(|| crate::CompletionCandidate {
-                            symbol: Symbol::Member {
-                                namespace: member.kind.namespace(),
-                                script: owner.name.clone(),
-                                name: member.name.clone(),
-                            },
-                            ty: member.ty.clone(),
-                            definition: member.definition,
-                        })
-                        .into_iter()
-                        .collect()
+                    vec![crate::CompletionCandidate {
+                        symbol: Symbol::Member {
+                            namespace: member.kind.namespace(),
+                            script: owner.name.clone(),
+                            name: member.name.clone(),
+                        },
+                        ty: member.ty.clone(),
+                        definition: member.definition,
+                    }]
                 });
             }
         }
@@ -375,11 +364,6 @@ fn prefix_entries<'a, T>(
     entries
         .range::<str, _>((Included(prefix), Unbounded))
         .take_while(move |(name, _)| name.starts_with(prefix))
-}
-
-fn matches_prefix(name: &str, prefix: &str) -> bool {
-    name.get(..prefix.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 fn checkpoint(cancelled: &dyn Fn() -> bool) -> Result<(), AnalysisCancelled> {

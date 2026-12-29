@@ -387,7 +387,7 @@ impl Index {
             fallback: Some(slot),
             ..Default::default()
         }));
-        let query = query.to_lowercase();
+        let query = query.to_ascii_lowercase();
         let cache = self.cache.clone();
         self.submit(
             id,

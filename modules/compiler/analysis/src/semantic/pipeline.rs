@@ -251,7 +251,11 @@ fn register_source_member(
             .states
             .get(&key(state))
             .and_then(|members| members.get(&member_key)),
-        None => script.members.get(&member_key),
+        None => match member.kind.namespace() {
+            folio_hir::MemberNamespace::Variable => script.members.fields.get(&member_key),
+            folio_hir::MemberNamespace::Property => script.members.properties.get(&member_key),
+            folio_hir::MemberNamespace::Callable => script.members.callables.get(&member_key),
+        },
     };
     if let Some(previous) = previous {
         let mut error = diagnostic(

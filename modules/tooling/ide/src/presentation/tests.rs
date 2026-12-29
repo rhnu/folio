@@ -156,7 +156,7 @@ fn external_signature_reports_unknown_kind_and_default_even_without_source() {
 }
 
 #[test]
-fn external_hover_uses_folded_names_and_distinguishes_member_namespaces() {
+fn external_hover_folds_ascii_only_and_distinguishes_member_namespaces() {
     let view = external();
     let mut bundle = view.analysis.external_declarations()[0].clone();
     bundle.scripts[0].members[0].name = "\u{212a}ept".into();
@@ -177,14 +177,22 @@ fn external_hover_uses_folded_names_and_distinguishes_member_namespaces() {
         sources: view.sources.clone(),
         issues: Vec::new(),
     });
-    for (namespace, expected) in [
-        (folio_hir::MemberNamespace::Callable, "Callable \u{212a}ept"),
-        (folio_hir::MemberNamespace::Property, "Property Kept"),
+    for (namespace, name, expected) in [
+        (
+            folio_hir::MemberNamespace::Callable,
+            "\u{212a}EPT",
+            "Callable \u{212a}ept",
+        ),
+        (
+            folio_hir::MemberNamespace::Property,
+            "kept",
+            "Property Kept",
+        ),
     ] {
         let symbol = Symbol::Member {
             namespace,
             script: "API".into(),
-            name: "kept".into(),
+            name: name.into(),
         };
         assert!(
             hover_symbol(&view, &symbol)
@@ -193,4 +201,10 @@ fn external_hover_uses_folded_names_and_distinguishes_member_namespaces() {
                 .contains(expected)
         );
     }
+    let unrelated = Symbol::Member {
+        namespace: folio_hir::MemberNamespace::Callable,
+        script: "API".into(),
+        name: "kept".into(),
+    };
+    assert!(external_member(&view, &unrelated).is_none());
 }

@@ -101,11 +101,6 @@ pub fn completion(
         .completion_candidates(file, byte, receiver, prefix, cancelled)?;
     let receiver = receiver.map(|fact| &fact.ty);
     let mut result = present_candidates(candidates, receiver, replacement, &mut cancellation)?;
-    // Checker maps already order ASCII identifiers; preserve legacy ordering for
-    // declaration carriers with Unicode names using an allocation-free comparator.
-    if result.iter().any(|item| !item.label.is_ascii()) {
-        result.sort_by(|a, b| compare_labels(&a.label, &b.label));
-    }
     if receiver.is_none() {
         result = merge_keywords(
             result,

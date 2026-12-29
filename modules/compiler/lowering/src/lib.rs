@@ -313,7 +313,7 @@ fn validate_function_shapes(source: &folio_hir::Script, errors: &mut Vec<Diagnos
             && !matches!(member.symbol, Symbol::PropertyAccessor { .. })
             && let Some(name) = member_name(&member.symbol)
         {
-            functions.entry(name.to_lowercase()).or_insert(member);
+            functions.entry(name.to_ascii_lowercase()).or_insert(member);
         }
     }
     for member in &source.members {
@@ -336,7 +336,7 @@ fn validate_function_shapes(source: &folio_hir::Script, errors: &mut Vec<Diagnos
             ));
         }
         if !global
-            && let Some(other) = functions.get(&name.to_lowercase())
+            && let Some(other) = functions.get(&name.to_ascii_lowercase())
             && member.symbol != other.symbol
             && (event != matches!(other.kind, MemberKind::Function { event: true, .. })
                 || !member.ty.same_type(&other.ty)
