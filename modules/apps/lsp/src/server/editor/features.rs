@@ -207,17 +207,15 @@ impl QueryContext {
         }
         let mut documents = Vec::with_capacity(grouped.len());
         for (file, edits) in grouped {
-            let uri = self
-                .opened
-                .uri(&view.sources[&file].canonical_path)
-                .ok_or_else(|| {
-                    (
-                        -32801,
-                        String::from("rename target URI belongs to another open document"),
-                    )
-                })?;
+            let path = &view.sources[&file].canonical_path;
+            let uri = self.opened.uri(path).ok_or_else(|| {
+                (
+                    -32801,
+                    String::from("rename target URI belongs to another open document"),
+                )
+            })?;
             documents.push(json!({
-                "textDocument":{"uri":uri,"version":self.versions.get(&file)},
+                "textDocument":{"uri":uri,"version":self.versions.get(path)},
                 "edits":edits
             }));
         }

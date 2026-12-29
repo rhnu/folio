@@ -1,7 +1,6 @@
 use super::*;
 
-#[test]
-fn nearest_manifest_scope_checks_directory_components_and_extensions() {
+fn layout(source: &str) -> Layout {
     let manifest = folio_project_resolve::manifest::parse(
         "folio.toml",
         r#"
@@ -20,15 +19,68 @@ emit=["pex"]
 "#,
     )
     .unwrap();
-    let layout = Layout {
+    Layout {
         manifest,
-        source: PathBuf::from("mods/One/src"),
+        source: PathBuf::from(source),
         dependencies: vec![],
-    };
+    }
+}
+
+#[test]
+fn nearest_manifest_scope_checks_directory_components_and_extensions() {
+    let layout = layout("mods/One/src");
     assert!(layout.contains(Path::new("mods/One/src/sub/Script.PSC")));
     assert!(!layout.contains(Path::new("mods/One/src-old/Script.psc")));
     assert!(!layout.contains(Path::new("mods/One/src/Script.pex")));
     assert!(!layout.contains(Path::new("mods/Two/src/Script.psc")));
+}
+
+#[test]
+fn nested_project_owns_the_query_but_both_source_roots_consume_the_buffer() {
+    let mut discovery = Discovery::default();
+    let user = Path::new("A/src/B/src/User.psc");
+    let outer = Path::new("A/folio.toml");
+    let inner = Path::new("A/src/B/folio.toml");
+    discovery.folders.push("A".into());
+    discovery
+        .ancestors
+        .insert("A/src/B/src".into(), Some(inner.into()));
+    discovery
+        .manifests
+        .insert(outer.into(), Some(layout("A/src")));
+    discovery
+        .manifests
+        .insert(inner.into(), Some(layout("A/src/B/src")));
+    assert_eq!(discovery.owner(user, None).as_deref(), Some(inner));
+    // The file might have been created in the editor and have no disk identity yet.
+    let selected = DocumentIndex::default();
+    let outer_input = discovery.input(outer, user, Some(&selected)).unwrap();
+    let inner_input = discovery.input(inner, user, Some(&selected)).unwrap();
+    assert!(matches!(outer_input, Input::Source(_)));
+    assert!(inner_input > outer_input);
+    assert_eq!(discovery.owner(user, Some(outer)).as_deref(), Some(outer));
+}
+
+#[test]
+fn resolved_psc_inputs_replace_tentative_directory_membership() {
+    let mut discovery = Discovery::default();
+    let manifest = Path::new("A/folio.toml");
+    let prior = Path::new("old/Foo.psc");
+    let selected = Path::new("new/Foo.psc");
+    let mut config = layout("A/src");
+    config.dependencies.push("old".into());
+    discovery.manifests.insert(manifest.into(), Some(config));
+    let mut index = DocumentIndex::default();
+    index.external_paths.insert(selected.into(), "foo".into());
+    assert_eq!(
+        discovery.input(manifest, prior, None),
+        Some(Input::Dependency)
+    );
+    assert_eq!(discovery.input(manifest, prior, Some(&index)), None);
+    assert_eq!(
+        discovery.input(manifest, selected, Some(&index)),
+        Some(Input::Dependency)
+    );
 }
 
 #[test]

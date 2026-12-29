@@ -3,12 +3,13 @@ use folio_project_resolve::io::{self, SharedDeclarations};
 
 use super::{
     Arc, BTreeMap, BTreeSet, FolioHome, Instant, LspError, Output, Path, PathBuf, PositionEncoding,
-    Server, Value, canonical_or_parent, capabilities, documents::SessionDocuments, editor, json,
+    Server, Value, canonical_or_parent, capabilities, documents::WorkspaceDocuments, editor, json,
     negotiate_encoding, parse_range, presentation, scheduling, send, settings, symbols,
     uri_to_path,
 };
 use crate::protocol::file_uri_path;
 
+mod diagnostics;
 mod discovery;
 mod events;
 mod refresh;
@@ -29,7 +30,8 @@ pub(crate) struct Workspace {
     discovery: Discovery,
     pub(super) retired: BTreeMap<String, u64>,
     projects: BTreeMap<String, Server>,
-    documents: SessionDocuments,
+    pub(super) documents: WorkspaceDocuments,
+    diagnostics: diagnostics::Published,
     owners: BTreeMap<PathBuf, Option<String>>,
     pub(super) index: symbols::Index,
     shutdown: bool,
@@ -58,7 +60,8 @@ impl Workspace {
             discovery: Discovery::default(),
             retired: BTreeMap::new(),
             projects: BTreeMap::new(),
-            documents: SessionDocuments::default(),
+            documents: WorkspaceDocuments::default(),
+            diagnostics: diagnostics::Published::default(),
             owners: BTreeMap::new(),
             index: symbols::Index::default(),
             shutdown: false,
@@ -116,17 +119,32 @@ impl Workspace {
     pub(crate) fn poll_background(&mut self) -> Result<bool, LspError> {
         let mut rebind = false;
         for project in self.projects.values_mut() {
+            let previous = project.diagnostics_generation;
             project.poll_background()?;
             rebind |= std::mem::take(&mut project.updates.routes);
+            self.diagnostics.dirty |= previous != project.diagnostics_generation;
             self.refresh.watches |= std::mem::take(&mut project.updates.watches);
             if std::mem::take(&mut project.updates.refresh) {
                 self.refresh.all();
             }
         }
         if rebind && !self.shutdown {
+            self.diagnostics.dirty = true;
             self.rebind_all()?;
         }
         if !self.shutdown {
+            // A newly selected source may already have an unsaved buffer in another project.
+            // Route all such buffers before admitting requests against a ready snapshot.
+            for project in self
+                .projects
+                .values_mut()
+                .filter(|p| !p.loading && !p.deferred.is_empty())
+            {
+                project.poll_deferred()?;
+            }
+            if std::mem::take(&mut self.diagnostics.dirty) {
+                self.publish_diagnostics()?;
+            }
             self.flush_updates()?;
         }
         Ok(self.projects.values().any(|p| p.reload.busy()))
@@ -271,13 +289,15 @@ impl Workspace {
             .as_str()
             .or_else(|| params["uri"].as_str())
             .unwrap_or("");
-        let path = self.documents.opened.resolve(uri);
+        let path = self.documents.lock()?.opened.resolve(uri);
         let project_id = if matches!(method, "completionItem/resolve" | "codeLens/resolve") {
             params["data"]["project"].as_str().map(str::to_owned)
         } else if let Some(owner) = presentation::virtual_project(uri) {
             Some(owner.to_owned())
         } else {
-            path.as_ref().and_then(|p| self.owner_for_query(p))
+            path.as_ref()
+                .and_then(|p| self.owner_for_query(p))
+                .map(str::to_owned)
         };
         let Some(project) = project_id.as_ref().and_then(|key| self.projects.get(key)) else {
             if matches!(method, "completionItem/resolve" | "codeLens/resolve")
@@ -294,7 +314,7 @@ impl Workspace {
             && let Some(path) = path.as_ref()
             && let Some(manifest) = project.manifest_path.as_ref()
             && let Some(dialect) = self.discovery.source(manifest, path)
-            && let Some((_, text)) = self.documents.files.buffer(path)
+            && let Some((_, text)) = self.documents.lock()?.files.buffer(path)
         {
             self.index
                 .document(id, path, text, dialect, project, self.transport());
@@ -306,23 +326,26 @@ impl Workspace {
             .editor_request(id.clone(), method, params, received)
     }
 
-    fn owner_for_query(&self, path: &Path) -> Option<String> {
+    fn owner_for_query(&self, path: &Path) -> Option<&str> {
         if let Some(owner) = self.owners.get(path) {
-            return owner.clone();
+            return owner.as_deref();
         }
+        // For a closed source, prefer the deepest active source root. A declaration
+        // consumer can answer only when no active project owns the source itself.
         self.projects
             .iter()
-            .find(|(_, project)| {
-                project
-                    .manifest_path
-                    .as_ref()
-                    .is_some_and(|manifest| self.discovery.source(manifest, path).is_some())
-                    || project
-                        .project
-                        .as_ref()
-                        .is_some_and(|p| p.documents.external_paths.contains_key(path))
+            .rev()
+            .filter_map(|(id, project)| {
+                let manifest = project.manifest_path.as_deref()?;
+                let input = self.discovery.input(
+                    manifest,
+                    path,
+                    project.project.as_ref().map(|p| p.documents.as_ref()),
+                )?;
+                Some((input, id))
             })
-            .map(|(id, _)| id.clone())
+            .max_by_key(|(input, _)| *input)
+            .map(|(_, id)| id.as_str())
     }
 
     fn reply(&self, id: &Value, result: &Value) -> Result<(), LspError> {

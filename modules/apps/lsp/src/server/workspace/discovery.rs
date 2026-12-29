@@ -9,7 +9,17 @@ use folio_project_model::{DependencyKind, Manifest};
 use folio_project_resolve::io::{MANIFEST_FILE, editor_manifest};
 use serde_json::Value;
 
-use crate::protocol::{canonical_or_parent, uri_to_path};
+use crate::{
+    protocol::{canonical_or_parent, uri_to_path},
+    server::project::DocumentIndex,
+};
+
+/// Deeper source roots take precedence for closed files. Open sources use discovery.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Input {
+    Dependency,
+    Source(usize),
+}
 
 #[derive(Default)]
 pub(super) struct Discovery {
@@ -172,7 +182,27 @@ impl Discovery {
             .then_some(layout.manifest.compilation.dialect)
     }
 
-    pub fn dependency(&self, manifest: &Path, path: &Path) -> bool {
+    /// Every containing root needs the buffer, including unsaved files absent from
+    /// the previous index. For PSC dependencies the selected providers are authoritative.
+    pub fn input(
+        &self,
+        manifest: &Path,
+        path: &Path,
+        index: Option<&DocumentIndex>,
+    ) -> Option<Input> {
+        if self.source(manifest, path).is_some()
+            || index.is_some_and(|i| i.paths.contains_key(path))
+        {
+            return Some(Input::Source(manifest.components().count()));
+        }
+        let selected = index.map_or_else(
+            || self.dependency(manifest, path),
+            |i| i.external_paths.contains_key(path),
+        );
+        selected.then_some(Input::Dependency)
+    }
+
+    fn dependency(&self, manifest: &Path, path: &Path) -> bool {
         self.manifests
             .get(manifest)
             .and_then(Option::as_ref)

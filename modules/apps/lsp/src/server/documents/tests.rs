@@ -90,3 +90,47 @@ fn closing_a_redirected_link_leaves_the_other_open_file_alone() {
     assert_eq!(documents.files.version(&other), Some(1));
     assert_eq!(documents.opened.path(destination), Some(&other));
 }
+
+#[test]
+fn rename_rejects_an_opened_disk_target_a_version_advance_and_a_same_version_reopen() {
+    let path = PathBuf::from("A/src/B/src/User.psc");
+    let uri = "file:///A/src/B/src/User.psc";
+    let mut live = SessionDocuments::default();
+    let mut index = DocumentIndex::default();
+    index.paths.insert(path.clone(), folio_source::FileId(1));
+    let closed = live.opened.clone();
+    let text = Arc::<str>::from("ScriptName User");
+    live.open(uri, 7, Arc::clone(&text), |_| Some(path.clone()))
+        .unwrap();
+    assert!(!live.edits_current(&index, &closed, &BTreeMap::new()));
+    let captured = live.opened.clone();
+    let versions = BTreeMap::from([(path.clone(), 7)]);
+    assert!(live.edits_current(&index, &captured, &versions));
+    // A different project does not participate in this rename.
+    live.open("file:///Other.psc", 7, Arc::from("other"), |_| {
+        Some("Other.psc".into())
+    })
+    .unwrap();
+    assert!(live.edits_current(&index, &captured, &versions));
+    live.change(uri, 8, &[(None, text.to_string())], PositionEncoding::Utf16)
+        .unwrap();
+    assert!(!live.edits_current(&index, &captured, &versions));
+    live.close(uri).unwrap();
+    assert!(!live.edits_current(&index, &captured, &versions));
+    live.open(uri, 7, text, |_| Some(path.clone())).unwrap();
+    assert!(!live.edits_current(&index, &captured, &versions));
+}
+
+#[test]
+fn a_new_alias_cannot_claim_the_uri_of_an_unversioned_edit() {
+    let mut live = SessionDocuments::default();
+    let mut index = DocumentIndex::default();
+    let uri = "file:///folder/Old.psc";
+    index.uris.insert(uri.into(), folio_source::FileId(2));
+    let closed = live.opened.clone();
+    live.open(uri, 1, Arc::from("different"), |_| {
+        Some("dst/New.psc".into())
+    })
+    .unwrap();
+    assert!(!live.edits_current(&index, &closed, &BTreeMap::new()));
+}

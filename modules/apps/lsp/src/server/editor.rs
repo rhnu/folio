@@ -3,9 +3,12 @@ use folio_hir::Symbol;
 use folio_source::{SourceSpan, TextRange};
 
 use super::{
-    Arc, BTreeMap, BTreeSet, FileId, Instant, LspError, Mutex, Ordering, PositionEncoding, Server,
-    Value, documents::OpenUris, json, presentation, project::EditorProject, requests, scheduling,
-    send, settings, uri_to_path,
+    Arc, BTreeMap, BTreeSet, FileId, Instant, LspError, Mutex, Ordering, PathBuf, PositionEncoding,
+    Server, Value,
+    documents::{OpenUris, SessionDocuments},
+    json, presentation,
+    project::EditorProject,
+    requests, scheduling, send, settings, uri_to_path,
 };
 use crate::protocol::{parse_position, range_json};
 
@@ -19,7 +22,7 @@ pub(super) struct QueryContext {
     project_id: String,
     project: EditorProject,
     opened: OpenUris,
-    versions: BTreeMap<FileId, i32>,
+    versions: BTreeMap<PathBuf, i32>,
     encoding: PositionEncoding,
     generation: u64,
     settings: settings::EditorSettings,
@@ -162,12 +165,18 @@ impl Server {
         loading_wait_us: u128,
     ) -> Result<(), LspError> {
         let context_started = Instant::now();
-        let Some(mut context) = self.query_context(method) else {
+        let Some(mut context) = self.query_context() else {
             return self.reply(&id, &empty_answer(method));
         };
+        let workspace = (method == "textDocument/rename").then(|| self.workspace_documents.clone());
+        if let Some(live) = &workspace {
+            let documents = live.lock()?;
+            if !context.capture_edit_inputs(&documents) {
+                return self.error(&id, -32801, "open buffers differ from the project snapshot");
+            }
+        }
         let method = method.to_owned();
         let params = params.clone();
-        let generation = Arc::clone(&self.generation);
         let cancelled = Arc::clone(&self.cancelled);
         let pending = Arc::clone(&self.pending);
         let output = Arc::clone(&self.output);
@@ -178,106 +187,137 @@ impl Server {
             .map_err(|_poisoned| LspError::Protocol("pending lock poisoned".into()))?
             .insert(key.clone());
         let rejected_id = id.clone();
-        let rejected_key = key.clone();
+        let obsolete = self.query_cancellation(context.generation, key.clone());
         let meta = query_meta(&self.project_id, &key, context.generation, &method, &params);
-        let cancelled_id = id.clone();
-        let cancelled_key = key.clone();
-        let cancelled_method = method.clone();
-        let cancelled_output = Arc::clone(&output);
-        let cancelled_pending = Arc::clone(&pending);
-        let cancelled_items = Arc::clone(&cancelled);
+        let cancel_queued =
+            self.queued_cancellation(id.clone(), method.clone(), received, loading_wait_us);
         let context_us = context_started.elapsed().as_micros();
         let queued = Instant::now();
-        let accepted = self.queries.submit(meta, move || {
-            let started = Instant::now();
-            let queue_wait_us = queued.elapsed().as_micros();
-            let request_generation = context.generation;
-            let query_cancelled = Arc::clone(&cancelled);
-            let query_key = key.clone();
-            let obsolete: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
-                requests::request_stale(
-                    request_generation,
-                    generation.load(Ordering::SeqCst),
-                    query_cancelled.lock().is_ok_and(|items| items.contains(&query_key)),
-                )
-            });
-            context.project.view = context.project.view.with_cancellation(Arc::clone(&obsolete));
-            let result = context.answer_cancellable(&method, &params, &*obsolete);
-            let query_us = started.elapsed().as_micros();
-            let publication_started = Instant::now();
-            // The handler cannot invalidate or cancel between this check and the write.
-            let publication_guard = publication.lock();
-            let result = if publication_guard.is_err() {
-                Err((-32603, "publication state unavailable".into()))
-            } else if obsolete() {
-                Err((-32800, "request cancelled".into()))
-            } else {
-                result
-            };
-            let publication_wait_us = publication_started.elapsed().as_micros();
-            let cancelled_response = result.as_ref().is_err_and(|error| error.0 == -32800);
-            let response_started = Instant::now();
-            let response = query_response(&id,result);
-            if let Err(error) = finish_request(&pending, &cancelled, &key, || send(&output, &response)) {
-                tracing::error!(%error, method, "failed to send editor query response");
-            }
-            drop(publication_guard);
-            tracing::debug!(
-                method,
-                generation = context.generation,
-                loading_wait_us,
-                context_us,
-                queue_wait_us,
-                query_us,
-                publication_wait_us,
-                response_us = response_started.elapsed().as_micros(),
-                elapsed_us = received.elapsed().as_micros(),
-                cancelled = cancelled_response,
-                "completed editor query"
-            );
-        }, move || {
-            let response = json!({"jsonrpc":"2.0","id":cancelled_id,
-                "error":{"code":-32800,"message":"queued request cancelled"}});
-            if let Err(error) = finish_request(&cancelled_pending, &cancelled_items, &cancelled_key,
-                || send(&cancelled_output, &response)) {
-                tracing::error!(%error, method = cancelled_method, "failed to send query cancellation");
-            }
-            tracing::debug!(method = cancelled_method, loading_wait_us,
-                elapsed_us = received.elapsed().as_micros(), "cancelled queued editor query");
-        });
+        let accepted = self.queries.submit(
+            meta,
+            move || {
+                let started = Instant::now();
+                let queue_wait_us = queued.elapsed().as_micros();
+                context.project.view = context
+                    .project
+                    .view
+                    .with_cancellation(Arc::clone(&obsolete));
+                let result = context.answer_cancellable(&method, &params, &*obsolete);
+                let query_us = started.elapsed().as_micros();
+                let publication_started = Instant::now();
+                // The handler cannot invalidate or cancel between this check and the write.
+                let publication_guard = publication.lock();
+                let live = workspace
+                    .as_ref()
+                    .map(super::documents::WorkspaceDocuments::lock)
+                    .transpose();
+                let result = if publication_guard.is_err() || live.is_err() {
+                    Err((-32603, "publication state unavailable".into()))
+                } else if obsolete() {
+                    Err((-32800, "request cancelled".into()))
+                } else if let Ok(Some(documents)) = &live
+                    && !documents.edits_current(
+                        &context.project.documents,
+                        &context.opened,
+                        &context.versions,
+                    )
+                {
+                    Err((-32801, "open buffers changed during rename".into()))
+                } else {
+                    result
+                };
+                let publication_wait_us = publication_started.elapsed().as_micros();
+                let cancelled_response = result.as_ref().is_err_and(|error| error.0 == -32800);
+                let response_started = Instant::now();
+                let response = query_response(&id, result);
+                if let Err(error) =
+                    finish_request(&pending, &cancelled, &key, || send(&output, &response))
+                {
+                    tracing::error!(%error, method, "failed to send editor query response");
+                }
+                drop(live);
+                drop(publication_guard);
+                tracing::debug!(
+                    method,
+                    generation = context.generation,
+                    loading_wait_us,
+                    context_us,
+                    queue_wait_us,
+                    query_us,
+                    publication_wait_us,
+                    response_us = response_started.elapsed().as_micros(),
+                    elapsed_us = received.elapsed().as_micros(),
+                    cancelled = cancelled_response,
+                    "completed editor query"
+                );
+            },
+            cancel_queued,
+        );
         if !accepted {
-            if let Ok(mut pending) = self.pending.lock() {
-                pending.remove(&rejected_key);
-            }
-            tracing::warn!(id=%rejected_id, "editor query queue full");
-            self.error(
-                &rejected_id,
-                -32800,
-                "editor query queue is full; retry request",
-            )?;
+            return self.reject_query(&rejected_id);
         }
         Ok(())
     }
 
+    fn query_cancellation(
+        &self,
+        request_generation: u64,
+        key: String,
+    ) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let generation = Arc::clone(&self.generation);
+        let cancelled = Arc::clone(&self.cancelled);
+        Arc::new(move || {
+            requests::request_stale(
+                request_generation,
+                generation.load(Ordering::SeqCst),
+                cancelled.lock().is_ok_and(|items| items.contains(&key)),
+            )
+        })
+    }
+
+    fn reject_query(&self, id: &Value) -> Result<(), LspError> {
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.remove(&id.to_string());
+        }
+        tracing::warn!(%id, "editor query queue full");
+        self.error(id, -32800, "editor query queue is full; retry request")
+    }
+
+    /// A task evicted from the queue never starts the normal query handler.
+    fn queued_cancellation(
+        &self,
+        id: Value,
+        method: String,
+        received: Instant,
+        loading_wait_us: u128,
+    ) -> impl FnOnce() + Send + use<> {
+        let output = Arc::clone(&self.output);
+        let pending = Arc::clone(&self.pending);
+        let cancelled = Arc::clone(&self.cancelled);
+        move || {
+            let response = query_response(&id, Err((-32800, "queued request cancelled".into())));
+            if let Err(error) = finish_request(&pending, &cancelled, &id.to_string(), || {
+                send(&output, &response)
+            }) {
+                tracing::error!(%error, method, "failed to send query cancellation");
+            }
+            tracing::debug!(
+                method,
+                loading_wait_us,
+                elapsed_us = received.elapsed().as_micros(),
+                "cancelled queued editor query"
+            );
+        }
+    }
+
     /// Capture all query inputs before a worker starts using the immutable generation.
-    fn query_context(&self, method: &str) -> Option<QueryContext> {
+    fn query_context(&self) -> Option<QueryContext> {
         let project = self.project.as_ref()?;
         Some(QueryContext {
             project_id: self.project_id.clone(),
             project: project.clone(),
             opened: self.documents.opened.clone(),
-            versions: if method == "textDocument/rename" {
-                self.documents
-                    .opened
-                    .paths()
-                    .filter_map(|path| {
-                        let file = *project.documents.paths.get(path)?;
-                        Some((file, self.documents.files.version(path)?))
-                    })
-                    .collect()
-            } else {
-                BTreeMap::new()
-            },
+            versions: BTreeMap::new(),
             encoding: self.encoding,
             generation: self.generation.load(Ordering::SeqCst),
             settings: self.editor_settings.clone(),
@@ -342,6 +382,35 @@ impl Server {
 }
 
 impl QueryContext {
+    /// Use the connection's authoritative URI and version even when a different
+    /// manifest owns navigation for a source that this project also compiles.
+    fn capture_edit_inputs(&mut self, live: &SessionDocuments) -> bool {
+        self.opened = live.opened.clone();
+        let index = &self.project.documents;
+        for path in self.opened.paths() {
+            let Some((version, text)) = live.files.buffer(path) else {
+                return false;
+            };
+            if let Some(file) = index.paths.get(path) {
+                if self.project.view.analysis.text(*file) != Some(text.as_ref()) {
+                    return false;
+                }
+            } else if let Some(owner) = index.external_paths.get(path) {
+                if self
+                    .project
+                    .declaration_source(owner)
+                    .is_none_or(|(_, selected)| selected != text)
+                {
+                    return false;
+                }
+            } else {
+                continue;
+            }
+            self.versions.insert(path.clone(), version);
+        }
+        true
+    }
+
     /// Published snapshots already contain complete semantic results.
     fn answer_cancellable(
         &self,

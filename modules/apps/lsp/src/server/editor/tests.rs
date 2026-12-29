@@ -161,12 +161,12 @@ fn context_project(
         .sync_project(&loaded.resolve().unwrap())
         .unwrap();
     let project = EditorProject::new(&snapshot, None);
-    let file = *project.documents.paths.values().next().unwrap();
+    let path = project.documents.paths.keys().next().unwrap().clone();
     QueryContext {
         project_id: "demo".into(),
         project,
         opened: OpenUris::default(),
-        versions: BTreeMap::from([(file, 7)]),
+        versions: BTreeMap::from([(path, 7)]),
         encoding: PositionEncoding::Utf16,
         generation: 4,
         settings: settings::EditorSettings::default(),

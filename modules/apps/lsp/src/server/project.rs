@@ -96,9 +96,10 @@ impl Server {
             self.documents.files.retain_disk_paths(&disk_paths);
         }
         let previous = self.project.as_ref();
-        self.updates.routes = previous.is_none_or(|old| {
+        self.updates.routes |= previous.is_none_or(|old| {
             !Arc::ptr_eq(&old.documents, &next.documents)
-                && old.documents.external_paths != next.documents.external_paths
+                && (old.documents.external_paths != next.documents.external_paths
+                    || old.documents.paths != next.documents.paths)
         });
         let refresh_declarations = previous
             .is_none_or(|old| !std::ptr::eq(old.resolved.metadata(), next.resolved.metadata()));
@@ -108,8 +109,7 @@ impl Server {
         self.last_error = None;
         tracing::info!(project=%self.project_id,generation,"LSP project ready");
         self.status("ready", "ready", "Ready", None)?;
-        self.refresh_editor(refresh_declarations)?;
-        self.poll_deferred()
+        self.refresh_editor(refresh_declarations)
     }
 
     fn finish_loading(
@@ -171,7 +171,7 @@ impl Server {
             if let Some(file) = project.documents.paths.get(path)
                 && project.view.analysis.text(*file) == self.documents.files.text(path)
             {
-                return self.rebind_diagnostics(path, &path_to_uri(path));
+                return Ok(());
             }
             if let Some(owner) = project.documents.external_paths.get(path)
                 && let Some((_, text)) = project.declaration_source(owner)
@@ -199,7 +199,6 @@ impl Server {
         {
             return Ok(());
         }
-        self.rebind_diagnostics(path, uri)?;
         if uri_to_path(uri).as_ref() != Some(path) {
             return self.reload_report(true);
         }
