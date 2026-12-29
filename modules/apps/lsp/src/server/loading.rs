@@ -1,9 +1,8 @@
 //! A single cancellable project worker owns disk caches and the mutable analysis host.
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use folio_build::{ProjectAnalysis, execute::BuildError};
+use folio_build::ProjectAnalysis;
 use folio_diagnostics::Diagnostic;
-use folio_lint::{LintConfig, lint_script};
 use folio_papyrus::PapyrusDialect;
 use folio_project_resolve::{
     ResolvedProject,
@@ -14,6 +13,8 @@ use super::{
     Arc, AtomicU64, BTreeMap, FolioHome, Instant, LspError, Ordering, PathBuf,
     project::EditorProject,
 };
+
+mod checks;
 
 pub(super) struct Job {
     pub generation: u64,
@@ -62,8 +63,7 @@ impl Loader {
                     events,
                     cache: LoadCache::for_editor(shared),
                     disk_epoch: 0,
-                    checks: folio_build::check::TargetCheckCache::default(),
-                    lint: LintCache::default(),
+                    checks: checks::ProjectChecks::default(),
                     disk: None,
                     project: ProjectAnalysis::new(),
                 };
@@ -102,8 +102,7 @@ struct Worker {
     cache: LoadCache,
     disk: Option<ResolvedProject>,
     disk_epoch: u64,
-    checks: folio_build::check::TargetCheckCache,
-    lint: LintCache,
+    checks: checks::ProjectChecks,
     project: ProjectAnalysis,
 }
 
@@ -217,6 +216,8 @@ impl Worker {
         {
             return Ok(None);
         }
+        self.checks
+            .bind(&snapshot.project().loaded().root.manifest.lint_rules);
         let project = EditorProject::new(&snapshot, job.previous.as_ref());
         if obsolete() {
             return Ok(None);
@@ -236,14 +237,7 @@ impl Worker {
             job.outlines.confirm(&self.home, disk);
         }
         let diagnostics_started = Instant::now();
-        let mut diagnostics = match self.checks.check(&snapshot, &obsolete) {
-            Ok(diagnostics) => diagnostics,
-            Err(BuildError::Cancelled) => return Ok(None),
-            Err(error) => return Err(error.to_string()),
-        };
-        if !self.lint.append(&snapshot, &obsolete, &mut diagnostics)? {
-            return Ok(None);
-        }
+        let diagnostics = self.checks.collect(&snapshot, &obsolete);
         tracing::debug!(
             generation = job.generation,
             files,
@@ -254,7 +248,7 @@ impl Worker {
             elapsed_us = started.elapsed().as_micros(),
             "prepared LSP project snapshot"
         );
-        Ok(Some(diagnostics))
+        Ok(diagnostics)
     }
 }
 
@@ -262,56 +256,5 @@ impl Worker {
 fn report_progress(sender: &Sender<Event>, event: Event) {
     if let Err(error) = sender.send(event) {
         tracing::debug!(%error, "discarded project progress after session closed");
-    }
-}
-
-/// Completed HIR objects are shared only for sources whose bindings are still valid.
-#[derive(Default)]
-struct LintCache {
-    rules: BTreeMap<String, String>,
-    files: BTreeMap<folio_source::FileId, (Arc<folio_hir::Script>, Vec<Diagnostic>)>,
-}
-
-impl LintCache {
-    fn append(
-        &mut self,
-        snapshot: &folio_build::ProjectSnapshot,
-        obsolete: &dyn Fn() -> bool,
-        diagnostics: &mut Vec<Diagnostic>,
-    ) -> Result<bool, String> {
-        let rules = &snapshot.project().loaded().root.manifest.lint_rules;
-        if &self.rules != rules {
-            self.rules.clone_from(rules);
-            self.files.clear();
-        }
-        let lint = LintConfig::from_rules(rules).map_err(|error| error.to_string())?;
-        let view = snapshot.view();
-        self.files.retain(|file, _| view.sources.contains_key(file));
-        for &file in view.sources.keys() {
-            if obsolete() {
-                return Ok(false);
-            }
-            if let Some(script) = view.analysis.hir(file) {
-                diagnostics.extend(self.issues(file, script, &lint).iter().cloned());
-            }
-        }
-        Ok(true)
-    }
-
-    fn issues(
-        &mut self,
-        file: folio_source::FileId,
-        script: Arc<folio_hir::Script>,
-        config: &LintConfig,
-    ) -> &[Diagnostic] {
-        if self
-            .files
-            .get(&file)
-            .is_none_or(|(prior, _)| !Arc::ptr_eq(prior, &script))
-        {
-            let issues = lint_script(&script, config);
-            self.files.insert(file, (script, issues));
-        }
-        &self.files[&file].1
     }
 }

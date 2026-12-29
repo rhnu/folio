@@ -106,7 +106,7 @@ Closing a document checks the affected disk file. Save and watch events coalesce
 
 The editor shares immutable [dependency declarations](../../modules/project/resolve/src/io/dependencies/cache.rs) across project workers. Disk-backed outlines, declaration carriers and PSC declarations can also be read from the disposable [editor cache](../../modules/project/resolve/src/io/editor_cache.rs) under `FOLIO_HOME/cache/lsp` (default `~/.folio/cache/lsp`). Keys cover the format revision, Folio version, relevant interpretation settings and input contents. Unreadable or invalid entries are recomputed. The cache has no automatic eviction. Unsaved changes, PEX projections and semantic analysis stay in memory. CLI builds use their own artifact cache.
 
-The compiler can reuse successfully analyzed source bodies across edits when their bindings remain valid. Lint and target checks reuse completed HIR inputs only under matching rules and compilation policy. Changes affecting selected APIs, inheritance or script membership can require wider analysis. Diagnostics retain source versions and unchanged publications are suppressed.
+The compiler can reuse successfully analyzed source bodies across edits when their bindings remain valid. The worker binds lint rules before publishing the semantic view. Invalid lint settings disable lint for that configuration and produce a project diagnostic. A target planning error preserves source diagnostics and editor queries. Lint and target checks reuse completed HIR inputs only under matching rules and compilation policy. Changes affecting selected APIs, inheritance or script membership can require wider analysis. Diagnostics retain source versions and unchanged publications are suppressed.
 
 ## File monitoring
 
