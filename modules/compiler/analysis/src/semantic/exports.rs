@@ -235,7 +235,7 @@ fn external_member_fact(member: &MemberInfo, symbol: Symbol, at: SourceSpan) -> 
             },
         },
         ty: member.ty.clone(),
-        parameters: parameter_facts(member, at),
+        parameters: parameter_facts(member, |_| at),
         flags: Vec::new(),
         initial_literal: None,
         span: at,

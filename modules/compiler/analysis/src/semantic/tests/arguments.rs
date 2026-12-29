@@ -1,6 +1,55 @@
 use super::*;
 
 #[test]
+fn recovered_event_parameters_keep_their_definitions_and_call_slots() {
+    let file = FileId(0);
+    let source = "ScriptName Example
+Event Receive(Int, Int amount = 4, Int scale = 8)
+ Int result = amount + scale
+EndEvent
+Function Run()
+ Receive(scale = 5)
+ Receive(2)
+EndFunction
+";
+    let mut host = crate::AnalysisHost::new();
+    host.upsert(
+        file,
+        folio_source::Revision(1),
+        source.into(),
+        PapyrusDialect::Skyrim,
+    )
+    .unwrap();
+    let view = host.view();
+    let issues = view.diagnostics(file).unwrap();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].code, "papyrus.syntax");
+    let script = view.hir(file).unwrap();
+    let mut calls = script
+        .expressions()
+        .filter_map(|(_, expr)| match &expr.kind {
+            ExpressionKind::Call {
+                arguments,
+                parameter_defaults,
+                ..
+            } => Some((arguments, parameter_defaults)),
+            _ => None,
+        });
+    let (named, defaults) = calls.next().unwrap();
+    assert_eq!(named[0].parameter, Some(1));
+    assert_eq!(defaults, &[Some((Type::Int, "4".into())), None]);
+    let (positional, defaults) = calls.next().unwrap();
+    assert_eq!(positional[0].parameter, Some(0));
+    assert_eq!(defaults, &[None, Some((Type::Int, "8".into()))]);
+    for name in ["amount", "scale"] {
+        let reference = source.match_indices(name).nth(1).unwrap().0;
+        let definition = view.definition(file, reference).unwrap();
+        assert_eq!(definition.range.start, source.find(name).unwrap(), "{name}");
+        assert_eq!(&source[definition.range.start..definition.range.end], name);
+    }
+}
+
+#[test]
 fn omitted_arguments_reuse_the_declarations_decoded_string() {
     let file = FileId(0);
     let mut host = crate::AnalysisHost::new();

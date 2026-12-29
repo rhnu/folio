@@ -360,39 +360,20 @@ fn source_member_fact(
         }
     };
     let (kind, flags) = source_member_shape(&declaration.declaration);
-    let mut parameters = parameter_facts(
-        member,
-        member
-            .definition
-            .expect("source members retain declaration spans"),
-    );
-    if let Some(list) = node
-        .children()
-        .find(|child| child.kind() == SyntaxKind::ParameterList)
-    {
-        for (param, node) in parameters.iter_mut().zip(
-            list.children()
-                .filter(|node| node.kind() == SyntaxKind::Parameter),
-        ) {
-            if let Some(token) = node
-                .children_with_tokens()
-                .filter_map(rowan::NodeOrToken::into_token)
-                .find(|t| t.kind() == SyntaxKind::Ident)
-            {
-                param.span = token_span(param.span.file, &token);
-            }
-        }
-    }
+    let span = member
+        .definition
+        .expect("source members retain declaration spans");
     MemberFact {
         symbol: source_symbol,
         kind,
         ty: member.ty.clone(),
-        parameters,
+        parameters: parameter_facts(member, |index| SourceSpan {
+            file: span.file,
+            range: declaration.parameter_name_ranges[index],
+        }),
         flags,
         initial_literal: declaration.initializer.clone(),
-        span: member
-            .definition
-            .expect("source members retain declaration spans"),
+        span,
     }
 }
 
@@ -428,15 +409,19 @@ fn source_member_shape(declaration: &Declaration) -> (HirMemberKind, Vec<String>
     }
 }
 
-pub(super) fn parameter_facts(member: &MemberInfo, at: SourceSpan) -> Vec<ParameterFact> {
+pub(super) fn parameter_facts(
+    member: &MemberInfo,
+    span: impl Fn(usize) -> SourceSpan,
+) -> Vec<ParameterFact> {
     member
         .parameters
         .iter()
-        .map(|(name, ty, default)| ParameterFact {
+        .enumerate()
+        .map(|(index, (name, ty, default))| ParameterFact {
             name: name.clone(),
             ty: ty.clone(),
             default: default.clone(),
-            span: at,
+            span: span(index),
         })
         .collect()
 }

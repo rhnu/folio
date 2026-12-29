@@ -99,21 +99,26 @@ impl FunctionAst {
             .map(|node| type_text(&node))
     }
 
-    pub fn parameters(&self) -> Vec<Parameter> { node_parameters(&self.0) }
+    pub fn parameters(&self) -> Vec<Parameter> {
+        node_parameters(&self.0)
+            .map(|(parameter, _)| parameter)
+            .collect()
+    }
 
     pub fn modifiers(&self) -> Vec<String> { node_modifiers(&self.0) }
 }
 
-pub(crate) fn node_parameters(node: &SyntaxNode) -> Vec<Parameter> {
-    parameter_parts(node)
-        .map(|(node, ty, name)| Parameter {
+pub(crate) fn node_parameters(node: &SyntaxNode) -> impl Iterator<Item = (Parameter, SyntaxToken)> {
+    parameter_parts(node).map(|(node, ty, name)| {
+        let parameter = Parameter {
             name: name.text().to_owned(),
             ty,
             default: declaration_initializer(&node)
                 .as_ref()
                 .map(Constant::from_source),
-        })
-        .collect()
+        };
+        (parameter, name)
+    })
 }
 
 /// Recovery may omit an incomplete parameter. Keep diagnostic ordinals aligned

@@ -282,6 +282,8 @@ pub struct Parameter {
 pub struct LocatedDeclaration {
     pub declaration: Declaration,
     pub range: TextRange,
+    /// Name ranges in signature order, excluding parameters omitted during recovery.
+    pub parameter_name_ranges: Box<[TextRange]>,
     /// Variable and property initializers belong to the implementation, outside the signature.
     pub initializer: Option<Constant>,
 }
@@ -302,6 +304,19 @@ pub fn declarations(parse: &Parse) -> Vec<LocatedDeclaration> {
     let root = parse.syntax();
     let mut out = Vec::new();
     for node in root.descendants().skip(1).filter(is_declaration_scope) {
+        let mut parameter_name_ranges = Vec::new();
+        let mut parameters = || {
+            ast::node_parameters(&node)
+                .map(|(parameter, name)| {
+                    let range = name.text_range();
+                    parameter_name_ranges.push(TextRange {
+                        start: usize::from(range.start()),
+                        end: usize::from(range.end()),
+                    });
+                    parameter
+                })
+                .collect()
+        };
         let declaration = match node.kind() {
             SyntaxKind::ScriptDecl => ScriptAst::cast(node.clone()).and_then(|script| {
                 script.name().map(|name| Declaration::Script {
@@ -316,7 +331,7 @@ pub fn declarations(parse: &Parse) -> Vec<LocatedDeclaration> {
                     function.name().map(|name| Declaration::Function {
                         name,
                         return_type: function.return_type(),
-                        parameters: function.parameters(),
+                        parameters: parameters(),
                         modifiers: function.modifiers(),
                     })
                 }),
@@ -354,7 +369,7 @@ pub fn declarations(parse: &Parse) -> Vec<LocatedDeclaration> {
                     .cloned()
                     .map(|name| Declaration::Event {
                         name,
-                        parameters: ast::node_parameters(&node),
+                        parameters: parameters(),
                         modifiers: ast::node_modifiers(&node),
                     })
             },
@@ -364,6 +379,7 @@ pub fn declarations(parse: &Parse) -> Vec<LocatedDeclaration> {
             let range = node.text_range();
             out.push(LocatedDeclaration {
                 declaration,
+                parameter_name_ranges: parameter_name_ranges.into_boxed_slice(),
                 initializer: declaration_initializer(&node)
                     .as_ref()
                     .map(Constant::from_source),
