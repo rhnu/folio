@@ -322,7 +322,18 @@ impl Workspace {
             return self.error(id, -32801, "document ownership changed; request a new item");
         }
         if method == "textDocument/formatting" {
-            return project.format_document(id, params, path, received);
+            // Only manifest-enabled Folio roots are eligible. A selected PSC
+            // dependency can also have an editable live buffer outside the root.
+            let language = path.as_deref().and_then(|path| {
+                if path.extension()?.eq_ignore_ascii_case("psc") {
+                    project
+                        .format_dialect
+                        .map(folio_profiles::SourceLanguage::Papyrus)
+                } else {
+                    self.discovery.source(project.manifest_path.as_ref()?, path)
+                }
+            });
+            return project.format_document(id, params, path, language, received);
         }
         if method == "textDocument/documentSymbol"
             && let Some(path) = path.as_ref()

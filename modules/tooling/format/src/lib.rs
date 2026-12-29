@@ -1,6 +1,10 @@
-//! Conservative, lossless Papyrus source formatting over the parsed CST.
+//! Conservative formatting over the concrete syntax of each source language.
 
 use folio_papyrus::{PapyrusDialect, SyntaxError, SyntaxKind, SyntaxToken, parse};
+use folio_profiles::SourceLanguage;
+
+mod folio;
+pub use folio::format_folio;
 
 const INDENT: &str = "    ";
 
@@ -8,7 +12,30 @@ const INDENT: &str = "    ";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatError {
     Syntax(Vec<SyntaxError>),
+    FolioSyntax(Vec<folio_dialect::SyntaxError>),
     ChangedTokens,
+}
+
+impl FormatError {
+    /// Physical byte offset of the first error reported by the selected parser.
+    pub fn syntax_offset(&self) -> Option<usize> {
+        match self {
+            Self::Syntax(errors) => errors.first().map(|error| error.range.start),
+            Self::FolioSyntax(errors) => errors.first().map(|error| error.range.start),
+            Self::ChangedTokens => None,
+        }
+    }
+}
+
+/// Format one source using the language selected by project discovery.
+///
+/// # Errors
+/// Rejects invalid syntax and any candidate that changes non-whitespace tokens.
+pub fn format_document(source: &str, language: SourceLanguage) -> Result<String, FormatError> {
+    match language {
+        SourceLanguage::Papyrus(dialect) => format_source(source, dialect),
+        SourceLanguage::Folio => format_folio(source),
+    }
 }
 
 /// Formats supported Papyrus syntax while retaining every nontrivia token.

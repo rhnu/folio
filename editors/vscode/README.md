@@ -61,7 +61,9 @@ Folio identifiers are case-sensitive. Braces delimit blocks, and ordinary statem
 
 The outline shows each `script`, `impl` and `module` in its own file. Use **Go to Definition** on an `impl` name to open the main script, or on a call to open the member's declaration. Completion respects imports in the current declaration and the permissions of each member and accessor. Papyrus callers see only the exported interface.
 
-Enabled Folio files support diagnostics, declaration hover, references, signature help, semantic highlighting, parameter hints, CodeLens and verified rename. Renaming a member preserves its import aliases. To rename the member, start from its declaration or an unaliased use. Document formatting and Papyrus language help are available for `.psc` files.
+Enabled Folio files support diagnostics, declaration hover, references, signature help, semantic highlighting, parameter hints, CodeLens and verified rename. Renaming a member preserves its import aliases. To rename the member, start from its declaration or an unaliased use.
+
+Use **Format Document** or enable **Editor: Format On Save** to format `.folio` files. The formatter uses four spaces per level, preserves comments, strings and line endings, and leaves incomplete syntax untouched. The same rules apply to `folio fmt --check` and `folio fmt --write` in a project with Folio enabled.
 
 ## Editor information and navigation
 

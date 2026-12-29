@@ -1,3 +1,5 @@
+use folio_profiles::SourceLanguage;
+
 use super::{
     Arc, EditorQuery, PapyrusDialect, PathBuf, PositionEncoding, SessionDocuments, Value,
     context_source, json, path_to_uri, requests::Formatting,
@@ -19,7 +21,7 @@ fn capture(live: &SessionDocuments, path: PathBuf, encoding: PositionEncoding) -
         live,
         URI,
         path,
-        Some(PapyrusDialect::Skyrim),
+        Some(SourceLanguage::Papyrus(PapyrusDialect::Skyrim)),
         encoding,
         None,
     )
@@ -27,24 +29,35 @@ fn capture(live: &SessionDocuments, path: PathBuf, encoding: PositionEncoding) -
 }
 
 #[test]
-fn formatting_a_folio_buffer_never_rewrites_it_with_papyrus_syntax() {
+fn folio_formatting_uses_the_selected_language_and_current_buffer() {
     let uri = "file:///src/Example.folio";
     let mut live = SessionDocuments::default();
     let path = live
-        .open(uri, 1, Arc::from("script Example;"), |_| {
-            Some("src/Example.folio".into())
-        })
+        .open(
+            uri,
+            1,
+            Arc::from("script Example;fn Read():Int=>1+2;"),
+            |_| Some("src/Example.folio".into()),
+        )
         .unwrap();
-    assert!(
+    let capture = |language| {
         Formatting::capture(
             &live,
             uri,
-            path,
-            Some(PapyrusDialect::Skyrim),
+            path.clone(),
+            language,
             PositionEncoding::Utf16,
-            None
+            None,
         )
-        .is_none()
+    };
+    assert!(capture(None).is_none());
+    let edits = capture(Some(SourceLanguage::Folio))
+        .unwrap()
+        .answer()
+        .unwrap();
+    assert_eq!(
+        edits[0]["newText"],
+        "script Example;\n\nfn Read(): Int => 1 + 2;\n"
     );
 }
 
@@ -123,7 +136,7 @@ fn a_closed_formatting_target_cannot_be_claimed_by_an_open_alias() {
             live,
             &uri,
             path.clone(),
-            Some(PapyrusDialect::Skyrim),
+            Some(SourceLanguage::Papyrus(PapyrusDialect::Skyrim)),
             PositionEncoding::Utf16,
             Some(&project),
         )

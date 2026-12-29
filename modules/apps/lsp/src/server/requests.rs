@@ -1,11 +1,12 @@
 //! Formatting and symbol requests with the existing cancellation and scheduling.
-use folio_format::format_source;
+use folio_format::format_document;
 use folio_ide::{Position, PositionIndex};
+use folio_profiles::SourceLanguage;
 use folio_project_model::{DependencyKind, SourceId};
 use folio_source::TextRange;
 
 use super::{
-    Metadata, PapyrusDialect, PathBuf, PositionEncoding, Value,
+    Metadata, PathBuf, PositionEncoding, Value,
     documents::{EditDocument, SessionDocuments},
     editor::QueryResult,
     json,
@@ -13,10 +14,10 @@ use super::{
 };
 use crate::protocol::range_json;
 
-/// Syntax-only work may start as soon as the manifest supplies a dialect.
+/// Syntax-only work may start as soon as discovery selects the source language.
 pub(super) struct Formatting {
     pub document: EditDocument,
-    dialect: PapyrusDialect,
+    language: SourceLanguage,
     encoding: PositionEncoding,
 }
 
@@ -25,19 +26,11 @@ impl Formatting {
         live: &SessionDocuments,
         uri: &str,
         path: PathBuf,
-        dialect: Option<PapyrusDialect>,
+        language: Option<SourceLanguage>,
         encoding: PositionEncoding,
         ready: Option<&EditorProject>,
     ) -> Option<Self> {
-        let dialect = dialect?;
-        // Formatting can run before project analysis. A Folio file must never
-        // enter the Papyrus formatter, even when both languages share a root.
-        if !path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("psc"))
-        {
-            return None;
-        }
+        let language = language?;
         let document = live.edit_document(uri, path, |path| {
             let project = ready?;
             let file = *project.documents.paths.get(path)?;
@@ -45,14 +38,14 @@ impl Formatting {
         })?;
         Some(Self {
             document,
-            dialect,
+            language,
             encoding,
         })
     }
 
     pub fn answer(&self) -> QueryResult {
         let source = self.document.text.as_ref();
-        let formatted = format_source(source, self.dialect).map_err(|error| {
+        let formatted = format_document(source, self.language).map_err(|error| {
             tracing::debug!(?error, "document formatting rejected");
             (-32001, "document cannot be safely formatted".to_owned())
         })?;

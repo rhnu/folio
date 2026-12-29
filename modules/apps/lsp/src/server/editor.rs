@@ -167,6 +167,7 @@ impl Server {
         id: &Value,
         params: &Value,
         path: Option<PathBuf>,
+        language: Option<folio_profiles::SourceLanguage>,
         received: Instant,
     ) -> Result<(), LspError> {
         let context_started = Instant::now();
@@ -180,7 +181,7 @@ impl Server {
             &*self.workspace_documents.lock()?,
             uri,
             path.clone(),
-            self.format_dialect,
+            language,
             self.encoding,
             self.project.as_ref().filter(|_| !self.loading),
         );

@@ -66,7 +66,7 @@ enum ProjectCommand {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
-    /// Check or write formatting for the root project's .psc files.
+    /// Check or write formatting for root .psc and enabled .folio files.
     Fmt {
         #[arg(long, conflicts_with = "write")]
         check: bool,

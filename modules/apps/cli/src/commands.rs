@@ -15,7 +15,7 @@ use folio_build::{
     output,
 };
 use folio_diagnostics::Severity;
-use folio_format::format_source;
+use folio_format::format_document;
 use folio_lint::{LintConfig, lint_script};
 use folio_papyrus::PapyrusDialect;
 use folio_profiles::SourceLanguage;
@@ -49,10 +49,7 @@ fn run_fmt(
     let mut changes = Vec::new();
     let mut invalid = false;
     for source in roots.inputs {
-        let SourceLanguage::Papyrus(dialect) = source.language(roots.dialect) else {
-            continue;
-        };
-        match format_source(&source.text, dialect) {
+        match format_document(&source.text, source.language(roots.dialect)) {
             Ok(candidate) if candidate != source.text.as_ref() => {
                 let bom = roots.with_bom.contains(&source.canonical_path);
                 changes.push(formatting::Change::new(
@@ -63,20 +60,18 @@ fn run_fmt(
                 ));
             },
             Ok(_) => {},
-            Err(folio_format::FormatError::Syntax(errors)) => {
+            Err(error) => {
                 invalid = true;
-                let offset = errors.first().map_or(0, |error| error.range.start);
-                writeln!(
-                    output,
-                    "cannot format {} at byte {offset}: invalid syntax",
-                    source.display_path
-                )
+                if let Some(offset) = error.syntax_offset() {
+                    writeln!(
+                        output,
+                        "cannot format {} at byte {offset}: invalid syntax",
+                        source.display_path
+                    )
+                } else {
+                    writeln!(output, "cannot safely format {}", source.display_path)
+                }
                 .map_err(CliError::Output)?;
-            },
-            Err(folio_format::FormatError::ChangedTokens) => {
-                invalid = true;
-                writeln!(output, "cannot safely format {}", source.display_path)
-                    .map_err(CliError::Output)?;
             },
         }
     }
