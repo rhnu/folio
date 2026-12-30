@@ -59,8 +59,8 @@ pub fn serve_stdio(manifest_path: Option<&Path>) -> Result<(), LspError> {
     let home = FolioHome::from_env().map_err(|error| LspError::Project(error.to_string()))?;
     let mut server = Workspace::new(cwd, manifest_path.map(Path::to_path_buf), output, home);
     loop {
-        // Only project workers produce events that need polling. An idle session
-        // sleeps until the next message, independent of how many Mods were visited.
+        // Poll during loads or pending declaration reads that delay retirement.
+        // An idle session sleeps until the next message.
         let message = if server.poll_background()? {
             incoming.recv_timeout(std::time::Duration::from_millis(10))
         } else {

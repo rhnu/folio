@@ -1,7 +1,7 @@
 //! Buffer ownership is stable through edits. Reconsider it on manifest or provider changes.
 use super::{
     Arc, BTreeSet, LspError, PathBuf, Value, Workspace, canonical_or_parent, file_uri_path, io,
-    json, parse_range, send,
+    json, parse_range, presentation, send,
 };
 use crate::protocol::client_path;
 
@@ -14,6 +14,15 @@ impl Workspace {
             doc["text"].as_str(),
         ) && let Ok(version) = i32::try_from(version)
         {
+            if let Some(id) = presentation::virtual_project(uri) {
+                if self.multi
+                    && let Some(owner) = presentation::virtual_owner(uri)
+                {
+                    self.residency.open_declaration(id, owner);
+                    self.wake_declaration(id)?;
+                }
+                return Ok(());
+            }
             let path =
                 self.documents
                     .lock()?
@@ -25,7 +34,9 @@ impl Workspace {
             let count = self.projects.len();
             self.bind(uri, &path)?;
             if self.projects.len() != count && self.owners.len() > 1 {
-                self.rebind_all()?;
+                self.rebind_all(None)?;
+            } else {
+                self.prune_idle(None)?;
             }
         }
         Ok(())
@@ -95,6 +106,15 @@ impl Workspace {
         let Some(uri) = params["textDocument"]["uri"].as_str() else {
             return Ok(());
         };
+        if let Some(id) = presentation::virtual_project(uri) {
+            if self.multi
+                && let Some(owner) = presentation::virtual_owner(uri)
+            {
+                self.residency.close_declaration(id, &owner);
+                self.prune_idle(Some(id))?;
+            }
+            return Ok(());
+        }
         let Some(path) = self.documents.lock()?.opened.path(uri).cloned() else {
             return Ok(());
         };
@@ -106,7 +126,7 @@ impl Workspace {
             documents.files.remove_disk(&path);
         }
         self.diagnostics.dirty = true;
-        self.owners.remove(&path);
+        let owner = self.owners.remove(&path).flatten();
         for project in self
             .projects
             .values_mut()
@@ -114,7 +134,7 @@ impl Workspace {
         {
             project.detach(uri, &path)?;
         }
-        Ok(())
+        self.prune_idle(owner.as_deref())
     }
 
     /// Never hold the workspace document lock while waiting for project publication.
@@ -127,12 +147,12 @@ impl Workspace {
         Ok(())
     }
 
-    pub(super) fn rebind_all(&mut self) -> Result<(), LspError> {
+    pub(super) fn rebind_all(&mut self, preferred: Option<&str>) -> Result<(), LspError> {
         let opened = self.documents.lock()?.opened.clone();
         for (uri, path) in opened.entries() {
             self.bind(uri, path)?;
         }
-        Ok(())
+        self.prune_idle(preferred)
     }
 
     fn bind(&mut self, uri: &str, path: &PathBuf) -> Result<(), LspError> {
@@ -228,16 +248,7 @@ impl Workspace {
             rebind = true;
             let id = super::project_id(&manifest);
             if self.multi && !manifest.exists() {
-                if let Some(mut server) = self.projects.remove(&id) {
-                    server.stop(true)?;
-                    self.diagnostics.dirty = true;
-                    self.refresh.watches = true;
-                    self.refresh.all();
-                    self.retired.insert(
-                        id,
-                        server.generation.load(std::sync::atomic::Ordering::SeqCst),
-                    );
-                }
+                self.retire_project(&id)?;
             } else if let Some(project) = self.projects.get_mut(&id) {
                 project.reload_report(true)?;
             }
@@ -262,7 +273,7 @@ impl Workspace {
             }
         }
         if rebind {
-            self.rebind_all()?;
+            self.rebind_all(None)?;
         }
         Ok(())
     }

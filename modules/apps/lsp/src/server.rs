@@ -79,7 +79,7 @@ pub(super) struct Server {
 }
 
 impl Server {
-    fn new(workspace: &Workspace, manifest: PathBuf, project_id: &str) -> Self {
+    fn new(workspace: &Workspace, manifest: PathBuf, project_id: &str, generation: u64) -> Self {
         Self {
             project_id: project_id.to_owned(),
             shared: workspace.shared.clone(),
@@ -106,9 +106,7 @@ impl Server {
             project_message: None,
             last_error: None,
             encoding: workspace.encoding,
-            generation: Arc::new(AtomicU64::new(
-                workspace.retired.get(project_id).copied().unwrap_or(0),
-            )),
+            generation: Arc::new(AtomicU64::new(generation)),
             publication: Arc::new(Mutex::new(())),
             pending: Arc::default(),
             client: workspace.client.clone(),

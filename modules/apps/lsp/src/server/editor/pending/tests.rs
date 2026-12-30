@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn virtual_requests_keep_a_project_until_the_last_read_finishes() {
+    let mut pending = PendingQueries::default();
+    pending.register("physical".into(), Some("User.psc".into()));
+    assert!(!pending.has_virtual_request());
+    pending.register("first".into(), None);
+    pending.register("second".into(), None);
+    pending.finish("first");
+    assert!(pending.has_virtual_request());
+    pending.cancel("second");
+    assert_eq!(pending.poll("second", true, false), DeferredAction::Cancel);
+    assert!(!pending.has_virtual_request());
+}
+
+#[test]
 fn reassignment_cancels_only_the_previous_projects_queries_for_this_document() {
     let path = Path::new("src/nested/src/X.psc");
     let mut previous = PendingQueries::default();

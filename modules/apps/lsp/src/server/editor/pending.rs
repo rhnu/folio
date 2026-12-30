@@ -19,6 +19,11 @@ pub(super) enum DeferredAction {
 }
 
 impl PendingQueries {
+    /// The client reads generated declarations before it opens the resulting document.
+    pub(in crate::server) fn has_virtual_request(&self) -> bool {
+        self.documents.values().any(Option::is_none)
+    }
+
     pub(super) fn register(&mut self, id: String, path: Option<PathBuf>) {
         self.documents.insert(id, path);
     }

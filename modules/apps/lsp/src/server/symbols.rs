@@ -7,7 +7,9 @@ use folio_project_resolve::io::{RootSources, load_root_sources};
 
 use super::{
     Arc, BTreeMap, BTreeSet, FileId, FolioHome, Mutex, Ordering, Output, Path, PathBuf,
-    PositionEncoding, Server, Value, json, requests, scheduling, send,
+    PositionEncoding, Server, Value,
+    documents::{OpenUris, SessionDocuments},
+    json, requests, scheduling, send,
 };
 use crate::protocol::range_json;
 
@@ -54,6 +56,25 @@ pub(super) struct Transport {
     pub output: Output,
     pub home: FolioHome,
     pub encoding: PositionEncoding,
+}
+
+/// Search all roots against one revision, including shared files in cold catalogs.
+pub(super) struct SearchDocuments {
+    opened: OpenUris,
+    buffers: BTreeMap<PathBuf, Arc<str>>,
+}
+
+impl SearchDocuments {
+    pub fn capture(live: &SessionDocuments) -> Self {
+        Self {
+            opened: live.opened.clone(),
+            buffers: live
+                .files
+                .overlays()
+                .map(|(path, text)| (path.clone(), Arc::clone(text)))
+                .collect(),
+        }
+    }
 }
 
 struct Entry {
@@ -201,10 +222,17 @@ impl Index {
     pub fn manifest_changed(&mut self, manifest: &Path) {
         self.cancel_all();
         if manifest.is_file() {
-            self.catalogs
-                .insert(manifest.to_owned(), Catalog::default());
+            self.catalogs.entry(manifest.to_owned()).or_default();
         } else {
             self.catalogs.remove(manifest);
+        }
+        self.release(manifest);
+    }
+
+    /// Keep a discovered manifest searchable without pinning its previous source text.
+    pub fn release(&mut self, manifest: &Path) {
+        if let Some(catalog) = self.catalogs.get_mut(manifest) {
+            *catalog = Catalog::default();
         }
         if let Some(parent) = manifest.parent() {
             self.cache
@@ -358,14 +386,11 @@ impl Index {
         );
     }
 
-    pub fn search(
+    fn snapshots(
         &mut self,
-        id: &Value,
-        query: &str,
         servers: &BTreeMap<String, Server>,
         is_source: impl Fn(&Path, &Path) -> bool,
-        transport: Transport,
-    ) {
+    ) -> Vec<ProjectSources> {
         let mut catalogs = self.catalogs.clone();
         let mut snapshots = Vec::new();
         for server in servers.values() {
@@ -379,19 +404,18 @@ impl Index {
                 None
             };
             catalogs.remove(path);
-            let buffers = server
+            let open_roots = server
                 .documents
-                .files
-                .overlays()
-                .filter(|(file, _)| is_source(path, file))
-                .map(|(path, text)| (path.clone(), Arc::clone(text)))
+                .opened
+                .paths()
+                .filter(|file| ready.is_none() && is_source(path, file))
+                .cloned()
                 .collect();
             snapshots.push(ProjectSources {
                 manifest: path.clone(),
                 ready: ready.cloned(),
                 fallback,
-                buffers,
-                opened: server.documents.opened.clone(),
+                open_roots,
             });
         }
         snapshots.extend(catalogs.into_iter().map(|(manifest, slot)| ProjectSources {
@@ -399,6 +423,19 @@ impl Index {
             fallback: Some(slot),
             ..Default::default()
         }));
+        snapshots
+    }
+
+    pub fn search(
+        &mut self,
+        id: &Value,
+        query: &str,
+        servers: &BTreeMap<String, Server>,
+        is_source: impl Fn(&Path, &Path) -> bool,
+        documents: SearchDocuments,
+        transport: Transport,
+    ) {
+        let snapshots = self.snapshots(servers, is_source);
         let query = query.to_ascii_lowercase();
         let cache = self.cache.clone();
         self.submit(
@@ -412,7 +449,7 @@ impl Index {
                     if cancelled.load(Ordering::Acquire) {
                         return Value::Null;
                     }
-                    let Some((name, sources)) = project.sources() else {
+                    let Some((name, sources)) = project.sources(&documents.buffers) else {
                         continue;
                     };
                     for source in sources {
@@ -424,7 +461,7 @@ impl Index {
                             if matches.peek().is_none() {
                                 return;
                             }
-                            let Some(uri) = project.opened.uri(&source.path) else {
+                            let Some(uri) = documents.opened.uri(&source.path) else {
                                 return;
                             };
                             for item in matches {
@@ -476,12 +513,11 @@ struct ProjectSources {
     manifest: PathBuf,
     ready: Option<super::project::EditorProject>,
     fallback: Option<Catalog>,
-    buffers: BTreeMap<PathBuf, Arc<str>>,
-    opened: super::documents::OpenUris,
+    open_roots: BTreeSet<PathBuf>,
 }
 
 impl ProjectSources {
-    fn sources(&mut self) -> Option<(String, Vec<Source>)> {
+    fn sources(&mut self, buffers: &BTreeMap<PathBuf, Arc<str>>) -> Option<(String, Vec<Source>)> {
         if let Some(project) = &self.ready {
             let name = project.resolved.loaded().root.manifest.name.clone();
             let analysis = project.view.analysis();
@@ -494,7 +530,7 @@ impl ProjectSources {
                         path: path.clone(),
                         text: analysis.shared_text(file)?,
                         language: analysis.language(file)?,
-                        disk: !self.buffers.contains_key(path),
+                        disk: !buffers.contains_key(path),
                         ready: Some((project.view.clone(), file)),
                     })
                 })
@@ -503,14 +539,13 @@ impl ProjectSources {
         }
         let root = self.catalog()?;
         let name = root.package_name.clone();
-        let mut buffers = std::mem::take(&mut self.buffers);
+        let mut open_roots = std::mem::take(&mut self.open_roots);
         let mut sources = root
             .inputs
             .iter()
             .map(|src| {
-                let text = buffers
-                    .remove(&src.canonical_path)
-                    .unwrap_or_else(|| Arc::clone(&src.text));
+                open_roots.remove(&src.canonical_path);
+                let text = Arc::clone(buffers.get(&src.canonical_path).unwrap_or(&src.text));
                 Source {
                     path: src.canonical_path.clone(),
                     disk: Arc::ptr_eq(&text, &src.text) || text == src.text,
@@ -521,12 +556,14 @@ impl ProjectSources {
             })
             .collect::<Vec<_>>();
         // Include new, unsaved root sources even while the project is still analyzing.
-        sources.extend(buffers.into_iter().map(|(path, text)| Source {
-            language: SourceLanguage::for_path(&path, root.dialect),
-            path,
-            text,
-            disk: false,
-            ready: None,
+        sources.extend(open_roots.into_iter().filter_map(|path| {
+            Some(Source {
+                language: SourceLanguage::for_path(&path, root.dialect),
+                text: Arc::clone(buffers.get(&path)?),
+                path,
+                disk: false,
+                ready: None,
+            })
         }));
         Some((name, sources))
     }

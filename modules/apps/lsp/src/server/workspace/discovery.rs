@@ -27,6 +27,8 @@ pub(super) struct Discovery {
     overrides: BTreeMap<PathBuf, PathBuf>,
     ancestors: BTreeMap<PathBuf, Option<PathBuf>>,
     manifests: BTreeMap<PathBuf, Option<Layout>>,
+    // An opaque declaration URI can reopen a known manifest without a workspace scan.
+    parked: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -144,22 +146,31 @@ impl Discovery {
             .or_insert_with(|| Layout::read(path));
     }
 
+    /// Reopening a retired project must rediscover its layout after watches stop.
+    pub fn park(&mut self, id: &str, path: &Path) {
+        self.parked.insert(id.to_owned(), path.to_owned());
+        self.manifests.remove(path);
+        self.ancestors
+            .retain(|_, found| found.as_deref() != Some(path));
+    }
+
+    pub fn parked_manifest(&self, id: &str) -> Option<&Path> {
+        self.parked.get(id).map(PathBuf::as_path)
+    }
+
+    pub fn unpark(&mut self, id: &str) { self.parked.remove(id); }
+
     pub fn changed(&mut self, path: &Path) -> bool {
-        let latest = if path.exists() {
-            Some(Layout::read(path))
-        } else {
-            None
-        };
         self.ancestors
             .retain(|dir, _| !path.parent().is_some_and(|p| dir.starts_with(p)));
-        match latest {
-            Some(layout) => {
-                let changed = layout.is_none() || self.manifests.get(path) != Some(&layout);
-                self.manifests.insert(path.to_owned(), layout);
-                changed
-            },
-            None => self.manifests.remove(path).is_some(),
+        if !path.exists() {
+            self.unpark(&project_id(path));
+            return self.manifests.remove(path).is_some();
         }
+        let layout = Layout::read(path);
+        let changed = layout.is_none() || self.manifests.get(path) != Some(&layout);
+        self.manifests.insert(path.to_owned(), layout);
+        changed
     }
 
     pub fn owner(&mut self, path: &Path, explicit: Option<&Path>) -> Option<PathBuf> {

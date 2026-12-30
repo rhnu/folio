@@ -155,8 +155,7 @@ impl Worker {
                         total,
                     ),
                 };
-                report_progress(events, event);
-                true
+                report_progress(events, event)
             },
         );
         self.disk = Some(loaded.map_err(|error| error.to_string())?);
@@ -189,7 +188,7 @@ impl Worker {
             return Ok(None);
         }
         let files = resolved.loaded().source_inputs.len();
-        report_progress(
+        if !report_progress(
             &self.events,
             Event::Progress(
                 job.generation,
@@ -198,7 +197,9 @@ impl Worker {
                 0,
                 files,
             ),
-        );
+        ) {
+            return Ok(None);
+        }
         let snapshot = self
             .project
             .sync_project(&resolved)
@@ -220,7 +221,7 @@ impl Worker {
         if obsolete() {
             return Ok(None);
         }
-        report_progress(
+        if !report_progress(
             &self.events,
             Event::Ready(
                 job.generation,
@@ -229,7 +230,10 @@ impl Worker {
                     disk_changed,
                 }),
             ),
-        );
+        ) || obsolete()
+        {
+            return Ok(None);
+        }
         let analysis_us = analysis_started.elapsed().as_micros();
         if disk_changed {
             job.outlines.confirm(&self.home, disk);
@@ -250,9 +254,12 @@ impl Worker {
     }
 }
 
-/// Advisory worker events can be dropped after the session receiver closes.
-fn report_progress(sender: &Sender<Event>, event: Event) {
+/// Edits keep the receiver alive, but retirement cancels even the disk load
+/// at the next dependency boundary.
+fn report_progress(sender: &Sender<Event>, event: Event) -> bool {
     if let Err(error) = sender.send(event) {
         tracing::debug!(%error, "discarded project progress after session closed");
+        return false;
     }
+    true
 }

@@ -13,6 +13,7 @@ mod diagnostics;
 mod discovery;
 mod events;
 mod refresh;
+mod residency;
 use discovery::{Discovery, project_id};
 
 pub(crate) struct Workspace {
@@ -28,7 +29,7 @@ pub(crate) struct Workspace {
     pub(super) queries: Arc<scheduling::QueryPool>,
     pub(super) shared: SharedDeclarations,
     discovery: Discovery,
-    pub(super) retired: BTreeMap<String, u64>,
+    residency: residency::Residency,
     projects: BTreeMap<String, Server>,
     pub(super) documents: WorkspaceDocuments,
     diagnostics: diagnostics::Published,
@@ -58,7 +59,7 @@ impl Workspace {
             queries: Arc::new(scheduling::QueryPool::new()),
             shared: SharedDeclarations::default(),
             discovery: Discovery::default(),
-            retired: BTreeMap::new(),
+            residency: residency::Residency::default(),
             projects: BTreeMap::new(),
             documents: WorkspaceDocuments::default(),
             diagnostics: diagnostics::Published::default(),
@@ -108,8 +109,9 @@ impl Workspace {
     fn ensure_project(&mut self, manifest: PathBuf) -> Result<String, LspError> {
         let id = project_id(&manifest);
         if !self.projects.contains_key(&id) {
+            self.discovery.unpark(&id);
             self.discovery.register(&manifest);
-            let mut project = Server::new(self, manifest, &id);
+            let mut project = Server::new(self, manifest, &id, self.residency.generation_floor());
             project.reload_report(true)?;
             self.projects.insert(id.clone(), project);
         }
@@ -130,7 +132,7 @@ impl Workspace {
         }
         if rebind && !self.shutdown {
             self.diagnostics.dirty = true;
-            self.rebind_all()?;
+            self.rebind_all(None)?;
         }
         if !self.shutdown {
             // A newly selected source may already have an unsaved buffer in another project.
@@ -142,12 +144,16 @@ impl Workspace {
             {
                 project.poll_deferred()?;
             }
+            if self.residency.recheck {
+                self.prune_idle(None)?;
+            }
             if std::mem::take(&mut self.diagnostics.dirty) {
                 self.publish_diagnostics()?;
             }
             self.flush_updates()?;
         }
-        Ok(self.projects.values().any(|p| p.reload.busy()))
+        Ok(!self.shutdown
+            && (self.residency.recheck || self.projects.values().any(|p| p.reload.busy())))
     }
 
     pub(crate) fn handle(&mut self, message: &Value) -> Result<bool, LspError> {
@@ -165,7 +171,7 @@ impl Workspace {
             "shutdown" => {
                 self.shutdown = true;
                 self.index.cancel_all();
-                for project in self.projects.values_mut() {
+                for mut project in std::mem::take(&mut self.projects).into_values() {
                     project.stop(false)?;
                 }
                 if let Some(id) = id {
@@ -225,11 +231,13 @@ impl Workspace {
             },
             "workspace/symbol" => {
                 if let Some(id) = id {
+                    let documents = symbols::SearchDocuments::capture(&*self.documents.lock()?);
                     self.index.search(
                         id,
                         params["query"].as_str().unwrap_or(""),
                         &self.projects,
                         |manifest, path| self.discovery.source(manifest, path).is_some(),
+                        documents,
                         self.transport(),
                     );
                 }
@@ -298,6 +306,9 @@ impl Workspace {
         let project_id = if resolve {
             params["data"]["project"].as_str().map(str::to_owned)
         } else if let Some(owner) = presentation::virtual_project(uri) {
+            if method == "folio/declarationContent" && presentation::virtual_owner(uri).is_some() {
+                self.wake_declaration(owner)?;
+            }
             Some(owner.to_owned())
         } else {
             path.as_ref()

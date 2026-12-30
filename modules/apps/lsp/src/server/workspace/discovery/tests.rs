@@ -92,6 +92,38 @@ fn nested_project_owns_the_query_but_both_source_roots_consume_the_buffer() {
 }
 
 #[test]
+fn retirement_forgets_the_prior_layout_and_its_cached_discovery_only() {
+    let mut discovery = Discovery::default();
+    for root in ["One", "Two"] {
+        let manifest = Path::new(root).join("folio.toml");
+        let source = format!("{root}/src");
+        discovery
+            .manifests
+            .insert(manifest.clone(), Some(layout(&source)));
+        discovery.ancestors.insert(source.into(), Some(manifest));
+    }
+    let first = Path::new("One/folio.toml");
+    let id = project_id(first);
+    discovery.park(&id, first);
+    assert_eq!(discovery.parked_manifest(&id), Some(first));
+    assert_eq!(discovery.parked_manifest("unknown"), None);
+    assert!(
+        discovery
+            .source(Path::new("One/folio.toml"), Path::new("One/src/Script.psc"))
+            .is_none()
+    );
+    assert!(!discovery.ancestors.contains_key(Path::new("One/src")));
+    assert!(
+        discovery
+            .source(Path::new("Two/folio.toml"), Path::new("Two/src/Script.psc"))
+            .is_some()
+    );
+    assert!(discovery.ancestors.contains_key(Path::new("Two/src")));
+    discovery.unpark(&id);
+    assert_eq!(discovery.parked_manifest(&id), None);
+}
+
+#[test]
 fn resolved_psc_inputs_replace_tentative_directory_membership() {
     let mut discovery = Discovery::default();
     let manifest = Path::new("A/folio.toml");
