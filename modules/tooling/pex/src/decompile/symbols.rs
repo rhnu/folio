@@ -14,6 +14,7 @@ pub(super) struct ScriptIndex<'a> {
     pub script: &'a Script,
     callables: HashMap<String, &'a Member>,
     pub properties: HashMap<String, &'a Member>,
+    fields: HashMap<String, &'a Member>,
 }
 
 impl<'a> ScriptIndex<'a> {
@@ -22,6 +23,7 @@ impl<'a> ScriptIndex<'a> {
             script,
             callables: HashMap::new(),
             properties: HashMap::new(),
+            fields: HashMap::new(),
         };
         let groups = std::iter::once(("", &script.members)).chain(
             script
@@ -40,7 +42,12 @@ impl<'a> ScriptIndex<'a> {
                             .properties
                             .insert(member.name.to_ascii_lowercase(), member);
                     },
-                    MemberKind::UnknownCallable | MemberKind::Variable => {},
+                    MemberKind::Variable => {
+                        index
+                            .fields
+                            .insert(member.name.to_ascii_lowercase(), member);
+                    },
+                    MemberKind::UnknownCallable => {},
                 }
             }
         }
@@ -184,15 +191,43 @@ impl<'a> Context<'a> {
             .transpose()
     }
 
+    fn parent_value(&self, key: &str) -> Option<&'a Member> {
+        self.parents.iter().find_map(|parent| {
+            parent
+                .fields
+                .get(key)
+                .or_else(|| parent.properties.get(key))
+                .copied()
+        })
+    }
+
     /// Papyrus resolves both a bare name and Self.name to a field first.
     /// A local variable can be bypassed with Self, a field cannot.
-    pub fn check_self_property(&self, name: &str) -> Result<(), String> {
+    pub fn resolve_self_property(&self, name: &str) -> Result<Option<&'a Member>, String> {
+        let shadowed = || format!("a field shadows property {name:?} even through Self");
         if self.field(name)?.is_some_and(|field| !field.auto) {
-            return Err(format!(
-                "a field shadows property {name:?} even through Self"
-            ));
+            return Err(shadowed());
         }
-        Ok(())
+        let key = name.to_ascii_lowercase();
+        if self.properties.contains(&key) {
+            return Ok(None);
+        }
+        let inherited = self.parent_value(&key);
+        if inherited.is_some_and(|member| member.kind() == MemberKind::Variable) {
+            return Err(shadowed());
+        }
+        Ok(inherited)
+    }
+
+    pub fn inherited_field(&self, name: &str) -> Result<Option<&'a Member>, String> {
+        let key = name.to_ascii_lowercase();
+        let inherited = self.parent_value(&key);
+        if self.properties.contains(&key)
+            || inherited.is_some_and(|member| member.kind() == MemberKind::Property)
+        {
+            return Err(format!("a property shadows inherited field {name:?}"));
+        }
+        Ok(inherited)
     }
 
     pub fn flags(&self, bits: u32, scope: FlagScope, auto: bool) -> Result<String, String> {
@@ -474,11 +509,7 @@ impl<'a> Frame<'a> {
                     "inherited slot {slot:?} would alias a different property"
                 ));
             }
-            let declaration = self
-                .context
-                .parents
-                .iter()
-                .find_map(|script| script.properties.get(&visible).copied());
+            let declaration = self.context.resolve_self_property(name)?;
             let (name, ty) = match declaration {
                 Some(Member {
                     name,
@@ -497,7 +528,6 @@ impl<'a> Frame<'a> {
                 },
                 None => (name, None),
             };
-            self.context.check_self_property(name)?;
             let name = if self.reserved.insert(visible) {
                 name.to_owned()
             } else {

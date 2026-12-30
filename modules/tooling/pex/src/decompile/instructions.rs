@@ -36,7 +36,7 @@ impl Frame<'_> {
         }
         if let Some(field) = self.context.field(raw)? {
             if field.auto {
-                self.context.check_self_property(field.name)?;
+                self.context.resolve_self_property(field.name)?;
             }
             return Ok(Expr::Field(identifier(field.name)?.to_owned()));
         }
@@ -47,14 +47,16 @@ impl Frame<'_> {
         if self.context.parent.is_empty() || self.function.is_global {
             return Err(format!("unknown storage slot {raw:?}"));
         }
-        Ok(Expr::Field(identifier(raw)?.to_owned()))
+        // A decoded parameter or renamed local may have the same source name.
+        self.context.inherited_field(raw)?;
+        Ok(Expr::Field(format!("Self.{}", identifier(raw)?)))
     }
 
     fn property(&self, receiver: Value, name: Value) -> Result<Expr, String> {
         let name = identifier(self.name(name)?)?;
         let receiver = self.value(receiver)?;
         if matches!(&receiver, Expr::Literal(value) if value == "Self") {
-            self.context.check_self_property(name)?;
+            self.context.resolve_self_property(name)?;
         }
         Ok(Expr::Property(Box::new(receiver), name.to_owned()))
     }
@@ -69,8 +71,10 @@ impl Frame<'_> {
                     &self.slots[slot].ty
                 } else if let Some(property) = self.inherited.get(&name.to_ascii_lowercase()) {
                     property.ty?
+                } else if let Some(field) = self.context.field(name).ok()? {
+                    field.ty
                 } else {
-                    self.context.field(name).ok().flatten()?.ty
+                    self.context.inherited_field(name).ok()??.ty()?
                 }
             },
             Value::Float(_) => "Float",

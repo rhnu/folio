@@ -352,6 +352,111 @@ fn property_instructions_cannot_bind_to_a_shadowing_field_on_self() {
 }
 
 #[test]
+fn self_lookup_stops_at_the_first_field_or_property_in_the_parent_chain() {
+    let mut file = empty_script();
+    file.objects[0].parent_class_name = intern(&mut file, "Middle");
+    let mut f = function(&mut file, "Read", "Int");
+    f.instructions
+        .push(op(Op::Return, [id(&mut file, "::Count_var")]));
+    file.objects[0].states[0].functions.push(f);
+    let field = r#"{"kind":"variable","name":"count","ty":"Int"}"#;
+    let property = r#"{"kind":"property","name":"Count","ty":"Int","access":{"kind":"auto"}}"#;
+    for (near, far, complete) in [(field, property, false), (property, field, true)] {
+        let middle: Script = serde_json::from_str(&format!(
+            r#"{{"name":"Middle","parent":"Base","members":[{near}]}}"#
+        ))
+        .unwrap();
+        let base: Script =
+            serde_json::from_str(&format!(r#"{{"name":"Base","members":[{far}]}}"#)).unwrap();
+        let declarations = [&middle, &base].into_iter().collect();
+        let result = decompile(
+            &file,
+            &DecompileOptions {
+                declarations: Some(&declarations),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.complete, complete);
+        if complete {
+            assert!(result.source.contains("Return Count"));
+        } else {
+            assert!(result.source.contains("::Count_var"));
+            assert!(
+                result
+                    .warnings
+                    .iter()
+                    .any(|message| message.contains("shadows property"))
+            );
+        }
+    }
+}
+
+#[test]
+fn decoded_parameter_and_inherited_field_keep_separate_references() {
+    let mut file = empty_script();
+    file.objects[0].parent_class_name = intern(&mut file, "Base");
+    let mut f = function(&mut file, "Add", "Int");
+    let arg = parameter(&mut file, &mut f, "::folio_arg0_Count", "Int");
+    let field = id(&mut file, "Count");
+    let sum = local(&mut file, &mut f, "::temp0", "Int");
+    f.instructions = vec![op(Op::IAdd, [sum, field, arg]), op(Op::Return, [sum])];
+    let text = single(&mut file, f);
+    assert!(text.contains("Return Self.Count + Count"), "{text}");
+    let base: Script = serde_json::from_str(
+        r#"{"name":"Base","members":[
+            {"kind":"property","name":"Count","ty":"Int","access":{"kind":"auto"}}
+        ]}"#,
+    )
+    .unwrap();
+    let declarations = [&base].into_iter().collect();
+    let result = decompile(
+        &file,
+        &DecompileOptions {
+            declarations: Some(&declarations),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!result.complete);
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("shadows inherited field"))
+    );
+}
+
+#[test]
+fn object_temporaries_keep_property_dispatch_for_reads_and_writes_on_self() {
+    let mut file = empty_script();
+    file.objects[0].parent_class_name = intern(&mut file, "Base");
+    let field = PexVariable {
+        name: intern(&mut file, "count"),
+        type_name: intern(&mut file, "Int"),
+        user_flags: 0,
+        default_value: Value::None,
+    };
+    file.objects[0].variables.push(field);
+    let mut f = function(&mut file, "Update", "Int");
+    let receiver = local(&mut file, &mut f, "::temp0", "Demo");
+    let value = local(&mut file, &mut f, "::temp1", "Int");
+    let this = id(&mut file, "self");
+    let name = id(&mut file, "Count");
+    f.instructions = vec![
+        op(Op::Assign, [receiver, this]),
+        op(Op::PropSet, [name, receiver, Integer(7)]),
+        op(Op::Assign, [receiver, this]),
+        op(Op::PropGet, [name, receiver, value]),
+        op(Op::Return, [value]),
+    ];
+    let text = single(&mut file, f);
+    assert_eq!(text.matches(" = Self").count(), 2, "{text}");
+    assert_eq!(text.matches(".Count").count(), 2, "{text}");
+    assert!(!text.contains("Self.Count"));
+}
+
+#[test]
 fn an_undeclared_backing_slot_without_a_parent_is_not_a_property() {
     let mut file = empty_script();
     let mut f = function(&mut file, "Read", "Int");

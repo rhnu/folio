@@ -162,6 +162,17 @@ impl Expr {
         }
     }
 
+    /// A local holding Self has object access. Substituting Self directly
+    /// could select a field instead of the requested property.
+    fn replace_property_receiver(&mut self, slot: SlotId, producer: &mut Option<Self>) -> Inline {
+        if self.slot() == Some(slot)
+            && matches!(producer, Some(Self::Literal(value)) if value == "Self")
+        {
+            return Inline::Stop;
+        }
+        self.replace_first(slot, producer)
+    }
+
     /// The producer already ran before this instruction. Inline it only if
     /// all earlier arguments are stable frame reads or literals. An accessor,
     /// array read or call may observe or mutate state, and the right side of a
@@ -178,7 +189,10 @@ impl Expr {
             },
             Self::Slot(_) | Self::Literal(_) => Inline::Skip,
             Self::Field(_) | Self::NewArray(..) => Inline::Stop,
-            Self::Unary(_, inner) | Self::Cast(inner, _) | Self::Property(inner, _) => {
+            Self::Property(receiver, _) => {
+                receiver.replace_property_receiver(slot, producer).or_stop()
+            },
+            Self::Unary(_, inner) | Self::Cast(inner, _) => {
                 inner.replace_first(slot, producer).or_stop()
             },
             Self::Binary(op, lhs, rhs) => match lhs.replace_first(slot, producer) {
@@ -277,7 +291,9 @@ impl Action {
                 // A property/array store evaluates its address before its value.
                 let address = match lhs {
                     Expr::Index(array, _) => array.replace_first(id, &mut value).or_stop(),
-                    Expr::Property(receiver, _) => receiver.replace_first(id, &mut value),
+                    Expr::Property(receiver, _) => {
+                        receiver.replace_property_receiver(id, &mut value)
+                    },
                     _ => Inline::Skip,
                 };
                 if address == Inline::Skip {
