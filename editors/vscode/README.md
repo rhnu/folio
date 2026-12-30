@@ -106,7 +106,7 @@ If the configured location is unavailable, the output panel records the source a
 
 1. Install JavaScript dependencies in `editors/vscode`, then open the repository in VS Code.
 2. Select **Folio: Debug VS Code extension** in Run and Debug, then press F5. The prelaunch task builds the extension and Folio; the development host opens `fixtures/editor-project`.
-3. Open `Source/Scripts/FolioArenaController.psc`. The **Folio Language Server** output panel reports connections and errors.
+3. Open `Source/Scripts/FolioArenaController.psc`. Use **Go to Definition** on `RecordAward` to open its Reed implementation in `FolioLedger.reed`. The **Folio Language Server** output panel reports connections and errors.
 4. To debug the server, select **Folio: Attach to LSP process** in the repository window and choose the Folio process. This launch configuration requires CodeLLDB.
 
 Restart the F5 session after changing extension or Rust code. **Folio: Restart Language Server** in the Command Palette restarts the server using the current binary.

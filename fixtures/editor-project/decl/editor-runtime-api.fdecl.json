@@ -1,6 +1,6 @@
 {
   "format": "folio-declarations",
-  "schema": 1,
+  "schema": 2,
   "profile": "papyrus-skyrim",
   "origin": {
     "source": "self-authored-editor-example"

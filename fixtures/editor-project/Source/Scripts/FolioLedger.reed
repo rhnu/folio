@@ -1,0 +1,16 @@
+script FolioLedger;
+
+export property TotalAwards: Int;
+export property LastAward: Int;
+
+export fn RecordAward(points: Int) {
+    TotalAwards += points;
+    LastAward = points;
+}
+
+export fn GetAverageAward(sessions: Int): Int {
+    if sessions <= 0 {
+        return 0;
+    }
+    return TotalAwards / sessions;
+}

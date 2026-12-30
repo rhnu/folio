@@ -7,6 +7,9 @@ version = "0.1.0"
 dialect = "skyrim"
 extensions = ["psc"]
 
+[experimental]
+reed = true
+
 [build]
 target = "skyrim-se"
 profile = "dev"
