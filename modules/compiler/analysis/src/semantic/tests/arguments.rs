@@ -115,7 +115,7 @@ EndFunction
 fn host_with_calls(calls: &str, external: bool) -> crate::AnalysisHost {
     let mut host = crate::AnalysisHost::new();
     if external {
-        host.set_external_declarations(vec![decode(br#"{"format":"reed-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Api","members":[{"name":"Travel","kind":"function","parameters":[{"name":"destination","ty":"Int","default":{"kind":"literal","value":"-1"}},{"name":"driver","ty":"Api"}]}]}]}"#).unwrap()]);
+        host.set_external_declarations(vec![decode(br#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Api","members":[{"name":"Travel","kind":"function","parameters":[{"name":"destination","ty":"Int","default":{"kind":"literal","value":"-1"}},{"name":"driver","ty":"Api"}]}]}]}"#).unwrap()]);
     } else {
         host.upsert(
             FileId(1),

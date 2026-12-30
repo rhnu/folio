@@ -6,7 +6,7 @@ use crate::AnalysisHost;
 
 fn with_external(scripts: &str) -> AnalysisHost {
     let json = format!(
-        r#"{{"format":"reed-declarations","schema":2,"profile":"papyrus-skyrim",
+        r#"{{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim",
         "origin":{{"source":"test"}},"scripts":[{scripts}]}}"#
     );
     let mut host = AnalysisHost::new();
@@ -202,7 +202,7 @@ fn external_contracts_follow_changes_to_inherited_source_signatures() {
 #[test]
 fn body_and_member_changes_reuse_external_validation_but_source_headers_invalidate_it() {
     let mut host = AnalysisHost::new();
-    let bundle = folio_format_declarations::decode(br#"{"format":"reed-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"External","members":[{"name":"Use","kind":"function","parameters":[{"name":"value","ty":"Local"}]}]}]}"#).unwrap();
+    let bundle = folio_format_declarations::decode(br#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"External","members":[{"name":"Use","kind":"function","parameters":[{"name":"value","ty":"Local"}]}]}]}"#).unwrap();
     host.set_external_declarations(vec![bundle]);
     let file = FileId(0);
     host.upsert(

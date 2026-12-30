@@ -160,7 +160,7 @@ fn candidate_enumeration_cancels_after_warmup_and_can_retry() {
 #[test]
 fn ascii_prefix_matching_does_not_accept_unicode_case_folding() {
     let text = "ScriptName User\nFunction Run()\nEndFunction\n";
-    let api = r#"{"format":"reed-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Äpfel"},{"name":"Kept"},{"name":"\u212aept"}]}"#;
+    let api = r#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Äpfel"},{"name":"Kept"},{"name":"\u212aept"}]}"#;
     let view = external_view(text, api.as_bytes());
     for (prefix, expected) in [("kE", vec!["Kept"]), ("Ä", vec!["Äpfel"]), ("ä", vec![])] {
         let result = view
@@ -200,7 +200,7 @@ fn external_view(text: &str, declarations: &[u8]) -> AnalysisView {
 #[test]
 fn unicode_member_leaves_the_distinct_ascii_script_visible() {
     let text = "ScriptName User Extends Api\nFunction Run()\nEndFunction\n";
-    let declarations = r#"{"format":"reed-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Api","members":[{"name":"\u212aept","kind":"property","ty":"Int","access":{"kind":"auto"}}]},{"name":"Kept","members":[]}]}"#;
+    let declarations = r#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Api","members":[{"name":"\u212aept","kind":"property","ty":"Int","access":{"kind":"auto"}}]},{"name":"Kept","members":[]}]}"#;
     let view = external_view(text, declarations.as_bytes());
     let at = text.find("EndFunction").unwrap();
     let filtered = view
@@ -225,7 +225,7 @@ fn unicode_member_leaves_the_distinct_ascii_script_visible() {
 #[test]
 fn unicode_import_keeps_the_distinct_ascii_callable_unambiguous() {
     let text = "ScriptName User\nImport One\nImport Two\nFunction Run()\nEndFunction\n";
-    let declarations = r#"{"format":"reed-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"One","members":[{"name":"Kept","kind":"function","return_type":"Int","global":true}]},{"name":"Two","members":[{"name":"\u212aept","kind":"function","return_type":"Int","global":true}]}]}"#;
+    let declarations = r#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"One","members":[{"name":"Kept","kind":"function","return_type":"Int","global":true}]},{"name":"Two","members":[{"name":"\u212aept","kind":"function","return_type":"Int","global":true}]}]}"#;
     let view = external_view(text, declarations.as_bytes());
     let filtered = view
         .completion_candidates(
@@ -276,7 +276,7 @@ fn callable_end_boundary_retains_parameter_visibility() {
 fn state_completion_keeps_the_value_and_the_generated_signature() {
     let text = "ScriptName User Extends Api\nFunction Run()\n String stateName = GetState()\n Int value = GetState\nEndFunction\n";
     let api = br#"{
-        "format":"reed-declarations","schema":2,"profile":"papyrus-skyrim",
+        "format":"folio-declarations","schema":2,"profile":"papyrus-skyrim",
         "origin":{"source":"fixture"},
         "scripts":[{"name":"Api","members":[
             {"name":"GetState","kind":"property","ty":"Int","access":{"kind":"auto"}},
@@ -311,7 +311,7 @@ fn state_completion_keeps_the_value_and_the_generated_signature() {
 fn external_private_field_cannot_mask_a_property_on_an_object_receiver() {
     let text = "ScriptName User\nInt Function Read(Api other)\n Return other.Value\nEndFunction\n";
     let api = br#"{
-        "format":"reed-declarations","schema":2,"profile":"papyrus-skyrim",
+        "format":"folio-declarations","schema":2,"profile":"papyrus-skyrim",
         "origin":{"source":"fixture"},
         "scripts":[{"name":"Api","members":[
             {"name":"Value","kind":"variable","ty":"String"},
