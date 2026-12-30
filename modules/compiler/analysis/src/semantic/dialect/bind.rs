@@ -15,6 +15,7 @@ use super::{
 mod calls;
 mod control;
 mod expression;
+mod inference;
 mod places;
 mod statements;
 
@@ -67,8 +68,8 @@ impl Program<'_> {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), AnalysisCancelled> {
         let mut facts = std::mem::take(&mut world.folio.facts);
-        self.infer(view, analysis, world, &mut facts, cancelled)?;
         let mut reuse = Reuse::new(view, analysis, world, cancelled)?;
+        self.infer(view, analysis, world, &mut facts, &mut reuse, cancelled)?;
         for job in self.jobs {
             checkpoint(cancelled)?;
             let script = &mut analysis
@@ -101,79 +102,6 @@ impl Program<'_> {
             }
         }
         world.folio.facts = facts;
-        Ok(())
-    }
-
-    /// Only private expression bodies can omit a value type. They cannot
-    /// affect the Papyrus or inter-script signature tables. Recheck the
-    /// resulting bodies after inference to validate every argument and exit.
-    fn infer(
-        &self,
-        view: &AnalysisView,
-        analysis: &mut WorkingAnalysis,
-        world: &mut World,
-        facts: &mut Facts,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<(), AnalysisCancelled> {
-        let mut pending: Vec<_> = self.jobs.iter().copied().filter(|job| job.infer).collect();
-        while !pending.is_empty() {
-            let count = pending.len();
-            let mut retry = Vec::new();
-            for job in pending {
-                checkpoint(cancelled)?;
-                let script = &mut analysis
-                    .units
-                    .get_mut(&job.part.owner)
-                    .expect("registered owner")
-                    .script;
-                let member = &script.members[job.id.0];
-                let mut binder = Binder::new(view, world, member, job, cancelled);
-                let value = binder.implementation(job.syntax);
-                if binder.interrupted {
-                    return Err(AnalysisCancelled);
-                }
-                let ty = binder.ty(value);
-                if matches!(ty, Type::Error | Type::None | Type::Never) {
-                    retry.push(job);
-                    continue;
-                }
-                let at = member.span;
-                let unit = world
-                    .folio
-                    .units
-                    .get_mut(job.part.name())
-                    .expect("registered unit");
-                if let Some(entry) = unit
-                    .names
-                    .members
-                    .values_mut()
-                    .find(|e| e.info.definition == Some(at))
-                {
-                    entry.info.ty.clone_from(&ty);
-                }
-                for item in facts
-                    .occurrences
-                    .entry(at.file)
-                    .or_default()
-                    .iter_mut()
-                    .filter(|i| i.span == at)
-                {
-                    item.ty.clone_from(&ty);
-                }
-                if let Some(declaration) = script.declarations.iter_mut().find(|d| d.span == at) {
-                    declaration.ty.clone_from(&ty);
-                }
-                script.members_mut()[job.id.0].ty = ty;
-            }
-            pending = retry;
-            if count == pending.len() {
-                break;
-            }
-        }
-        for job in pending {
-            let at = analysis.units[&job.part.owner].script.members[job.id.0].span;
-            facts.error(at,"folio.cannot-infer","cannot infer the return type. Add an explicit type to break a cycle or resolve an untyped result");
-        }
         Ok(())
     }
 }

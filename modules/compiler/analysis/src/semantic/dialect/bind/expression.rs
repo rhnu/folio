@@ -104,7 +104,13 @@ impl Binder<'_> {
                         ),
                     );
                 }
-                let target = if matches!(actual, Type::Nullable(_) | Type::None)
+                // An unresolved operand cannot prove a reference cast is
+                // non-null, even when the requested type is already known.
+                let target = if actual == Type::Error
+                    && matches!(requested, Type::Script(_) | Type::Array(_))
+                {
+                    Type::Error
+                } else if matches!(actual, Type::Nullable(_) | Type::None)
                     || !super::assignable(self.world, &actual, &requested)
                 {
                     nullable(requested)

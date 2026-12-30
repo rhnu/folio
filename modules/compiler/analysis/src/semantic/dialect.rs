@@ -143,6 +143,21 @@ struct Unit {
     module: bool,
     span: SourceSpan,
     names: Names,
+    // Private return types are results of binding, never declaration inputs.
+    inferred: HashMap<SourceSpan, Type>,
+}
+
+impl Unit {
+    fn member(&self, name: &str) -> Option<Entry> {
+        let mut entry = self.names.members.get(name)?.clone();
+        if entry.info.ty == Type::Error
+            && let Some(at) = entry.info.definition
+            && let Some(ty) = self.inferred.get(&at)
+        {
+            entry.info.ty.clone_from(ty);
+        }
+        Some(entry)
+    }
 }
 
 /// Fragment-specific imports and local validity ranges are retained for IDE
@@ -473,6 +488,7 @@ fn declare_owner(
             module,
             span: at,
             names: Names::default(),
+            inferred: HashMap::new(),
         },
     );
     true
@@ -486,6 +502,13 @@ struct Label {
 }
 
 impl Catalog {
+    fn inferred(&self, symbol: &Symbol, at: Option<SourceSpan>) -> Option<&Type> {
+        let Symbol::Member { script, .. } = symbol else {
+            return None;
+        };
+        self.units.get(script)?.inferred.get(&at?)
+    }
+
     pub(super) fn module_owners(&self) -> impl Iterator<Item = (OwnerId, &str)> {
         self.units
             .iter()
@@ -585,7 +608,7 @@ impl World {
             && unit.module
         {
             if unit.names.declared.contains_key(name) {
-                return unit.names.members.get(name).cloned();
+                return unit.member(name);
             }
         } else {
             for ancestor in super::world::lineage(self, owner) {
@@ -596,7 +619,7 @@ impl World {
                         .get(name)
                         .is_some_and(|access| access.visible(&ancestor.name, owner))
                     {
-                        return unit.names.members.get(name).cloned();
+                        return unit.member(name);
                     }
                 } else if let Some(info) = ancestor
                     .members
@@ -618,14 +641,14 @@ impl World {
 
     fn entry(&self, owner: &str, name: &str, callable: bool) -> Option<Entry> {
         if let Some(unit) = self.folio.units.get(owner).filter(|unit| unit.module) {
-            return unit.names.members.get(name).cloned();
+            return unit.member(name);
         }
         for ancestor in super::world::lineage(self, owner) {
             if let Some(unit) = self.folio.units.get(&ancestor.name) {
-                if let Some(entry) = unit.names.members.get(name)
+                if let Some(entry) = unit.member(name)
                     && (ancestor.name == owner || entry.access != Access::Private)
                 {
-                    return Some(entry.clone());
+                    return Some(entry);
                 }
             } else {
                 let table = &ancestor.members;

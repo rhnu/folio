@@ -267,7 +267,12 @@ impl Collector<'_> {
             CompletionCandidate {
                 spelling: Some(name.into()),
                 symbol: entry.symbol.clone(),
-                ty: entry.info.ty.clone(),
+                ty: self
+                    .world
+                    .folio
+                    .inferred(&entry.symbol, entry.info.definition)
+                    .unwrap_or(&entry.info.ty)
+                    .clone(),
                 definition: entry.info.definition,
             },
         );

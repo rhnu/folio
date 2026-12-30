@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::{
     Analysis, AnalysisCancelled, AnalysisView, Arc, Body, DeclarationFact, Facts, Implementation,
-    Import, Job, MemberFact, SourceSpan, Symbol, TextRange, Type, WorkingAnalysis, World,
+    Import, Job, MemberFact, MemberId, SourceSpan, Symbol, TextRange, Type, WorkingAnalysis, World,
     checkpoint, key,
 };
 
@@ -19,6 +19,7 @@ pub(super) struct CachedBody {
     text: Arc<str>,
     extent: TextRange,
     scope: usize,
+    member: MemberId,
     dependencies: BTreeSet<String>,
     value: Arc<Checked>,
 }
@@ -83,16 +84,16 @@ impl<'a> Reuse<'a> {
         })
     }
 
-    pub(super) fn lookup(
-        &mut self,
+    fn prior(
+        &self,
         world: &World,
         job: Job<'_>,
-        member: &MemberFact,
+        at: SourceSpan,
         text: &str,
-    ) -> Option<Arc<Checked>> {
+    ) -> Option<&'a CachedBody> {
         let previous = self.previous?;
         let catalog = &previous.world.folio;
-        let old = catalog.bodies.get(&member.span)?;
+        let old = catalog.bodies.get(&at)?;
         let scope = catalog.scopes.get(old.scope)?;
         let now = &world.folio.scopes[job.part.scope];
         let extent = job.syntax.range();
@@ -104,9 +105,53 @@ impl<'a> Reuse<'a> {
         {
             return None;
         }
-        let owner = catalog.units.get(&scope.owner)?;
+        Some(old)
+    }
+
+    /// All inferred functions within one owner can depend on each other.
+    /// Reuse them together, before checking bodies against their results.
+    pub(super) fn inferred(
+        &self,
+        world: &World,
+        job: Job<'_>,
+        at: SourceSpan,
+        text: &str,
+    ) -> Option<&'a Type> {
+        self.prior(world, job, at, text)?;
+        let unit = self.previous?.world.folio.units.get(job.part.name())?;
+        unit.inferred.get(&at)
+    }
+
+    pub(super) fn include_inferred(
+        &mut self,
+        world: &World,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), AnalysisCancelled> {
+        if let Some(previous) = self.previous {
+            for (name, unit) in &world.folio.units {
+                checkpoint(cancelled)?;
+                if let Some(old) = previous.world.folio.units.get(name)
+                    && old.inferred != unit.inferred
+                {
+                    self.changed.insert(key(name));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn lookup(
+        &mut self,
+        world: &World,
+        job: Job<'_>,
+        member: &MemberFact,
+        text: &str,
+    ) -> Option<Arc<Checked>> {
+        let old = self.prior(world, job, member.span, text)?;
+        let previous = self.previous?;
+        let owner = previous.world.folio.units.get(job.part.name())?;
         let script = &previous.units.get(&owner.id)?.script;
-        if script.members.get(old.value.body.member.0)? != member {
+        if script.members.get(old.member.0)? != member {
             return None;
         }
         self.hits += 1;
@@ -160,6 +205,7 @@ impl<'a> Reuse<'a> {
                 text,
                 extent: job.syntax.range(),
                 scope: job.part.scope,
+                member: job.id,
                 dependencies,
                 value,
             },

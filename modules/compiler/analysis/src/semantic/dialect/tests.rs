@@ -5,6 +5,7 @@ use folio_source::{FileId, Revision};
 use crate::{AnalysisHost, AnalysisView, InputEdit, SourceLanguage};
 
 mod exports;
+mod inference;
 
 fn edit(file: u32, revision: u64, text: &str) -> InputEdit {
     let language = if text.starts_with("ScriptName ") {
