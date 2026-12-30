@@ -189,6 +189,59 @@ fn default_recovery_checks_decoded_names_before_borrowing_any_argument() {
 }
 
 #[test]
+fn unresolved_callable_kind_does_not_discard_known_parameter_defaults() {
+    let mut file = empty_script();
+    file.objects[0].parent_class_name = intern(&mut file, "Base");
+    let mut event = function(&mut file, "Change", "None");
+    for name in ["required", "known", "unknown"] {
+        parameter(&mut file, &mut event, name, "Int");
+    }
+    file.objects[0].states[0].functions.push(event);
+    let own: Script = serde_json::from_str(
+        r#"{"name":"Demo","parent":"Base","members":[
+        {"kind":"unknown-callable","name":"Change","parameters":[
+            {"name":"required","ty":"Int"},
+            {"name":"known","ty":"Int","default":{"kind":"literal","value":"7"}},
+            {"name":"unknown","ty":"Int","default":{"kind":"unknown"}}
+        ]}
+    ]}"#,
+    )
+    .unwrap();
+    let parent: Script = serde_json::from_str(
+        r#"{"name":"Base","members":[
+        {"kind":"event","name":"Change","parameters":[
+            {"name":"required","ty":"Int","default":{"kind":"literal","value":"1"}},
+            {"name":"known","ty":"Int","default":{"kind":"literal","value":"8"}},
+            {"name":"unknown","ty":"Int","default":{"kind":"literal","value":"9"}}
+        ]}
+    ]}"#,
+    )
+    .unwrap();
+    for (scripts, keyword) in [(vec![&own], "Function"), (vec![&own, &parent], "Event")] {
+        let declarations = scripts.into_iter().collect();
+        let result = source(
+            &file,
+            DecompileOptions {
+                declarations: Some(&declarations),
+                ..Default::default()
+            },
+        );
+        assert!(
+            result.source.contains(&format!(
+                "{keyword} Change(Int required, Int known = 7, Int unknown)"
+            )),
+            "{}",
+            result.source
+        );
+        assert!(result.warnings.iter().any(|w| w.contains("defaults")));
+        assert_eq!(
+            result.warnings.iter().any(|w| w.contains("distinguish")),
+            keyword == "Function"
+        );
+    }
+}
+
+#[test]
 fn conflicting_parent_providers_do_not_infer_a_default_or_event_by_input_order() {
     let mut file = empty_script();
     file.objects[0].parent_class_name = intern(&mut file, "Base");

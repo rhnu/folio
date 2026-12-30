@@ -1,7 +1,9 @@
 //! Recover source-visible names without changing storage identity or guessing defaults.
 use std::collections::{HashMap, HashSet};
 
-use folio_format_declarations::{Member, MemberData, MemberKind, PropertyAccess, Script};
+use folio_format_declarations::{
+    Member, MemberData, MemberKind, ParameterDefault, PropertyAccess, Script,
+};
 use folio_format_pex::{PexFile, PexFunction, PexObject, PexStringId, PexValue, PexVariable};
 use folio_profiles::{FlagScope, TargetAbi};
 
@@ -34,7 +36,7 @@ impl<'a> ScriptIndex<'a> {
         for (state, members) in groups {
             for member in members {
                 match member.kind() {
-                    MemberKind::Function | MemberKind::Event => {
+                    MemberKind::Function | MemberKind::Event | MemberKind::UnknownCallable => {
                         index.callables.insert(key(state, &member.name), member);
                     },
                     MemberKind::Property => {
@@ -47,7 +49,6 @@ impl<'a> ScriptIndex<'a> {
                             .fields
                             .insert(member.name.to_ascii_lowercase(), member);
                     },
-                    MemberKind::UnknownCallable => {},
                 }
             }
         }
@@ -260,6 +261,22 @@ impl<'a> Context<'a> {
         Ok(out)
     }
 
+    fn parameter_names_match(&self, member: &Member, function: &PexFunction) -> bool {
+        member
+            .parameters()
+            .iter()
+            .zip(&function.parameters)
+            .enumerate()
+            .all(|(index, (declared, slot))| {
+                self.file.resolve_string(slot.name).is_some_and(|raw| {
+                    SKYRIM.parameter_name_matches(
+                        TargetAbi::SkyrimSe.parameter_name(index, raw),
+                        &declared.name,
+                    )
+                })
+            })
+    }
+
     pub fn signature(&self, state: &str, name: &str, function: &PexFunction) -> Signature<'a> {
         let matching =
             |member: &Member| {
@@ -280,26 +297,49 @@ impl<'a> Context<'a> {
         let direct = self
             .declaration
             .and_then(|index| index.callables.get(&key(state, name)).copied());
-        // CK requires instance overrides and named-state variants to use the
-        // same defaults. No literal is ever inferred from a call instruction.
+        // An unclassified PEX callable can have reliable parameter facts.
+        // Use the nearest matching evidence for each fact independently.
+        let folded = name.to_ascii_lowercase();
+        let inherited = self
+            .declaration
+            .filter(|_| !state.is_empty())
+            .into_iter()
+            .chain(self.parents.iter().copied())
+            .filter(|_| !function.is_global)
+            .filter_map(|index| {
+                Some((
+                    Some(index.script.name.as_str()),
+                    *index.callables.get(&folded)?,
+                ))
+            });
         let mut override_owner = None;
-        let mut contract =
-            direct.filter(|member| member.is_native() == function.is_native && matching(member));
-        if direct.is_none() && !function.is_global {
-            let name = name.to_ascii_lowercase();
-            for index in self
-                .declaration
-                .filter(|_| !state.is_empty())
-                .into_iter()
-                .chain(self.parents.iter().copied())
-            {
-                if let Some(&member) = index.callables.get(&name) {
-                    if matching(member) {
-                        contract = Some(member);
-                        override_owner = Some(index.script.name.as_str());
-                    }
-                    break;
+        let mut kind = None;
+        let mut defaults = None;
+        let mut labels_match = true;
+        for (owner, member) in direct
+            .map(|member| (None, member))
+            .into_iter()
+            .chain(inherited)
+        {
+            if !matching(member) || (owner.is_none() && member.is_native() != function.is_native) {
+                break;
+            }
+            let classified = member.kind() != MemberKind::UnknownCallable;
+            if defaults.is_none() && labels_match {
+                labels_match = self.parameter_names_match(member, function);
+                if labels_match
+                    && member
+                        .parameters()
+                        .iter()
+                        .any(|parameter| parameter.default != ParameterDefault::Unknown)
+                {
+                    defaults = Some(member);
+                    override_owner = owner;
                 }
+            }
+            if classified {
+                kind = Some(member.kind());
+                break;
             }
         }
         let can_be_event = !function.is_global
@@ -309,28 +349,12 @@ impl<'a> Context<'a> {
                 .is_some_and(is_void);
         let lifecycle =
             can_be_event && function.parameters.is_empty() && SKYRIM.is_state_callback(name);
-        let event = lifecycle
-            || contract.is_some_and(|member| matches!(member.data, MemberData::Event { .. }));
-        let defaults = contract.filter(|member| {
-            member
-                .parameters()
-                .iter()
-                .zip(&function.parameters)
-                .enumerate()
-                .all(|(index, (declared, slot))| {
-                    self.file.resolve_string(slot.name).is_some_and(|raw| {
-                        SKYRIM.parameter_name_matches(
-                            TargetAbi::SkyrimSe.parameter_name(index, raw),
-                            &declared.name,
-                        )
-                    })
-                })
-        });
+        let event = lifecycle || kind == Some(MemberKind::Event);
         Signature {
             defaults,
             override_owner,
             event,
-            uncertain_kind: can_be_event && contract.is_none() && !lifecycle,
+            uncertain_kind: can_be_event && kind.is_none() && !lifecycle,
         }
     }
 }
