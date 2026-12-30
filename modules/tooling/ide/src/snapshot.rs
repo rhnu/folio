@@ -339,6 +339,16 @@ impl IdeSnapshot {
         )
     }
 
+    /// File occurrences already contain each bound span once. Counts for
+    /// declarations can skip collecting and sorting location lists.
+    pub fn reference_count(&self, symbol: &Symbol) -> usize {
+        let definition = match symbol {
+            Symbol::Local { .. } | Symbol::Parameter { .. } => crate::definition_of(self, symbol),
+            _ => None,
+        };
+        crate::navigation::reference_locations(self, symbol, definition, false).count()
+    }
+
     pub(crate) fn hierarchy(&self) -> Option<&HierarchyIndex> {
         cached(self, &self.cache.hierarchy, || HierarchyIndex::build(self))
     }

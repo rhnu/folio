@@ -211,26 +211,51 @@ pub(crate) fn references_to(
     reference_spans(view, &target.symbol, target.definition, include_declaration)
 }
 
+/// External parameter labels have a callable identity but no local source span.
+/// Ambiguous locals, in contrast, must never be merged by spelling.
+fn identifiable(view: &IdeSnapshot, symbol: &Symbol, definition: Option<SourceSpan>) -> bool {
+    if definition.is_some() {
+        return true;
+    }
+    match symbol {
+        Symbol::Local { .. } => false,
+        Symbol::Parameter { owner, .. } => {
+            crate::presentation::external_member(view, owner).is_some()
+        },
+        _ => true,
+    }
+}
+
+pub(crate) fn reference_locations<'v>(
+    view: &'v IdeSnapshot,
+    symbol: &Symbol,
+    definition: Option<SourceSpan>,
+    include_declaration: bool,
+) -> impl Iterator<Item = SourceSpan> + 'v {
+    let local = matches!(symbol, Symbol::Local { .. } | Symbol::Parameter { .. });
+    let occurrences = if identifiable(view, symbol, definition) {
+        view.references(symbol)
+    } else {
+        None
+    };
+    occurrences
+        .unwrap_or(&[])
+        .iter()
+        .filter(move |item| {
+            (!local || item.definition == definition)
+                && (include_declaration || Some(item.span) != item.definition)
+        })
+        .map(|item| item.span)
+}
+
 fn reference_spans(
     view: &IdeSnapshot,
     symbol: &Symbol,
     definition: Option<SourceSpan>,
     include_declaration: bool,
 ) -> Vec<SourceSpan> {
-    let local = matches!(symbol, Symbol::Local { .. } | Symbol::Parameter { .. });
-    if local && definition.is_none() {
-        return Vec::new();
-    }
-    let mut result = view
-        .references(symbol)
-        .unwrap_or(&[])
-        .iter()
-        .filter(|item| {
-            (!local || item.definition == definition)
-                && (include_declaration || Some(item.span) != item.definition)
-        })
-        .map(|item| item.span)
-        .collect::<Vec<_>>();
+    let mut result =
+        reference_locations(view, symbol, definition, include_declaration).collect::<Vec<_>>();
     result.sort_by_key(|span| (span.file, span.range.start, span.range.end));
     result.dedup();
     result
@@ -244,7 +269,7 @@ pub fn document_highlights(view: &IdeSnapshot, file: FileId, byte: usize) -> Vec
         target.symbol,
         Symbol::Local { .. } | Symbol::Parameter { .. }
     );
-    if local && target.definition.is_none() {
+    if !identifiable(view, &target.symbol, target.definition) {
         return Vec::new();
     }
     let mut result = occurrences(view, file)

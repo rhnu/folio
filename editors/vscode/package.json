@@ -67,7 +67,8 @@
           "property": ["variable.other.property.papyrus"],
           "variable": ["variable.other.readwrite.papyrus"],
           "variable.readonly": ["variable.other.constant.papyrus"],
-          "parameter": ["variable.parameter.papyrus"]
+          "parameter": ["variable.parameter.papyrus"],
+          "keyword": ["keyword.control.papyrus"]
         }
       },
       {

@@ -71,17 +71,17 @@ Use **Format Document** or enable **Editor: Format On Save** to format `.reed` f
 
 ## Editor information and navigation
 
-Hover begins with the owning script and selected package/source, followed by a complete declaration colored by the current theme. Declaration documentation, extra facts, and navigation links have separate sections. Papyrus `{ ... }` documentation is available from local sources, direct PSC dependencies, and newly generated declaration files. Existing PEX documentation strings are also preserved. Old declaration files remain readable; regenerate them to recover documentation from the original sources.
+Hover starts with the owner and declaration. Documentation follows the signature, with provider information and navigation at the bottom. Inside a successful guard, a parameter declared as `Actor?` can be used as `Actor`. A call to a Papyrus API keeps its original declaration and shows the nullable result that Reed sees. These type notes stay visible when optional details are hidden. Papyrus `{ ... }` documentation is available from local sources, direct PSC dependencies, and newly generated declaration files. Existing PEX documentation strings are also preserved. Old declaration files remain readable; regenerate them to recover documentation from the original sources.
 
 Language help works offline. Reed examples use Reed syntax and link to the language guide. Papyrus keywords, standard declaration flags, built-in types, literals and operators link to Creation Kit references. Papyrus help also works in selected PSC dependencies and read-only API documents.
 
 Both languages show source literal values, including signed numbers, hexadecimal integers and decoded string escapes. Dynamic expressions and runtime string casing are outside the scope of these previews. The current instance and parent keep their analyzed types, and array `Length` keeps its intrinsic signature. Comments and whitespace do not trigger help. The documentation setting controls descriptions, examples and reference links. The details setting controls literal values and other extra facts.
 
-CodeLens above script headers shows source context, parent navigation, derived scripts, and project references. Above members it shows references and callable overrides. Clicking a CodeLens count or a hover link requests the corresponding locations for that project revision. Reference counts cover root project code and open root buffers. They exclude runtime calls and dependency bodies.
+CodeLens above script headers shows the source label, parent navigation, derived scripts and project references. A Reed `impl` header links to its primary script. Members show references and eligible overrides. Reed enums, flags, variants and Form declarations also have reference counts. Empty counts are hidden. Clicking a CodeLens count or a hover link requests the corresponding locations for that project revision. Reference counts cover root project code and open root buffers. They exclude runtime calls and dependency bodies.
 
 Once the server has started, the first workspace symbol search discovers manifests across the workspace so it can include unopened Mods. Subsequent searches reuse the source index. File changes invalidate the affected entries. Opening an individual file does not require a recursive workspace search.
 
-Completion follows visible local, inherited, imported, and selected dependency declarations. Signature help includes defaults and documentation. Parameter-name hints omit named arguments and obvious labels. Use the normal VS Code definition, references, implementation, symbol search, and rename actions.
+Completion follows visible local, inherited, imported and selected dependency declarations. The selected item shows its signature once, with supporting documentation. Both languages include keyword descriptions. Signature help follows the innermost argument list and the bound parameter, including named arguments. Unknown PEX defaults appear as `= ?`. Parameter-name hints omit named arguments and obvious labels. Inferred-type hints appear after unannotated Reed bindings and function parameter lists when a result type is known.
 
 Rename handles locals, parameters and verifiable root members after checking conflicts and reanalyzing the proposed changes. In Reed you can also rename a declared state or an explicitly exported custom event. Start a member rename at its default declaration to update its state implementations and checked references such as `nameof(OnStart)`. Scripts, individual state implementations, native APIs, engine events, inherited or overridden APIs, dependency declarations and unresolved projects are rejected. Review ordinary strings and consumers outside the project separately.
 
@@ -101,8 +101,9 @@ Repeated notifications refresh open declaration documents only for the affected 
 | `folio.editor.codeLens.enabled` | Enable Folio CodeLens; defaults to `true` |
 | `folio.editor.codeLens.references` | Show project reference counts; defaults to `true` |
 | `folio.editor.codeLens.implementations` | Show parent, derived-script, and override navigation; defaults to `true` |
-| `folio.editor.codeLens.source` | Show script source context; defaults to `true` |
-| `folio.editor.inlayHints.parameterNames` | Show parameter-name hints; defaults to `true` |
+| `folio.editor.codeLens.source` | Show script origins and links from Reed implementations to primary scripts. Enabled by default |
+| `folio.editor.inlayHints.parameterNames` | Show parameter-name hints. Enabled by default |
+| `folio.editor.inlayHints.inferredTypes` | Show inferred Reed binding and result types. Enabled by default |
 
 Changing `folio.server.*` settings or workspace folders restarts the server when a project is open. Each folder can have a separate manifest override. The first project that starts the shared server supplies executable, logging, and editor settings. Editor settings apply live. VS Code's own `editor.codeLens` and `editor.inlayHints.enabled` settings also control visibility. Lookup checks `folio.server.path` and then `PATH`. Only an extension development session falls back to the repository's `target/debug/folio` or `folio.exe`.
 

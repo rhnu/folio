@@ -289,20 +289,34 @@ pub fn source_declaration(view: &IdeSnapshot, file: FileId, byte: usize) -> Opti
     crate::symbol_at(view, file, byte)?.definition
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SemanticTokenKind {
-    Class,
-    Type,
-    Namespace,
-    Function,
-    Method,
-    Event,
-    Property,
-    Variable,
-    Parameter,
-    Keyword,
-    Enum,
-    EnumMember,
+/// Keep the wire indices and the advertised legend in the same order.
+macro_rules! semantic_kinds {
+    ($($kind:ident => $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[repr(u32)]
+        pub enum SemanticTokenKind { $($kind),+ }
+
+        impl SemanticTokenKind {
+            pub const LEGEND: &'static [&'static str] = &[$($name),+];
+
+            pub const fn index(self) -> u32 { self as u32 }
+        }
+    };
+}
+
+semantic_kinds! {
+    Class => "class",
+    Type => "type",
+    Namespace => "namespace",
+    Function => "function",
+    Method => "method",
+    Event => "event",
+    Property => "property",
+    Variable => "variable",
+    Parameter => "parameter",
+    Keyword => "keyword",
+    Enum => "enum",
+    EnumMember => "enumMember",
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -311,6 +325,14 @@ pub struct SemanticToken {
     pub kind: SemanticTokenKind,
     pub declaration: bool,
     pub readonly: bool,
+}
+
+impl SemanticToken {
+    pub const MODIFIERS: &'static [&'static str] = &["declaration", "readonly"];
+
+    pub fn modifier_bits(self) -> u32 {
+        u32::from(self.declaration) | (u32::from(self.readonly) << 1)
+    }
 }
 
 fn classify(index: &MemberIndex<'_>, symbol: &Symbol) -> (SemanticTokenKind, bool) {
@@ -367,32 +389,45 @@ pub fn semantic_tokens(view: &IdeSnapshot, file: FileId) -> Vec<SemanticToken> {
             );
         }
     };
-    if let Some(parse) = view.analysis.parse(file) {
+    if let Some(parse) = view.analysis.parse(file)
+        && let folio_hir::SourceLanguage::Papyrus(dialect) = script.language
+    {
         for node in parse.syntax().descendants() {
-            if node.kind() == SyntaxKind::TypeRef || node.kind() == SyntaxKind::ImportDecl {
-                for token in node
-                    .children_with_tokens()
-                    .filter_map(folio_papyrus::SyntaxElement::into_token)
-                {
-                    if token.kind() != SyntaxKind::Ident
-                        || token.text().eq_ignore_ascii_case("import")
-                    {
-                        continue;
-                    }
-                    let kind = if ["int", "float", "bool", "string"]
-                        .iter()
-                        .any(|name| token.text().eq_ignore_ascii_case(name))
-                    {
-                        SemanticTokenKind::Type
-                    } else {
-                        SemanticTokenKind::Class
-                    };
-                    add(token_range(&token), kind, false, false);
-                }
-            } else if node.kind() == SyntaxKind::StateDecl
+            if view.is_cancelled() {
+                return Vec::new();
+            }
+            if node.kind() == SyntaxKind::StateDecl
                 && let Some((_, range)) = declaration_name(&node, "state")
             {
                 add(range, SemanticTokenKind::Namespace, true, false);
+            }
+            for token in node
+                .children_with_tokens()
+                .filter_map(folio_papyrus::SyntaxElement::into_token)
+                .filter(|token| token.kind() == SyntaxKind::Ident)
+            {
+                let word = token.text();
+                let kind = if ["Int", "Float", "Bool", "String"]
+                    .iter()
+                    .any(|name| word.eq_ignore_ascii_case(name))
+                {
+                    SemanticTokenKind::Type
+                } else if node.kind() == SyntaxKind::TypeRef
+                    || (node.kind() == SyntaxKind::ImportDecl
+                        && !word.eq_ignore_ascii_case("import"))
+                {
+                    SemanticTokenKind::Class
+                } else if node.kind() != SyntaxKind::LiteralExpr
+                    && (dialect.is_keyword(word)
+                        || dialect
+                            .standard_flag(word)
+                            .is_some_and(|flag| crate::language_help::standard_flag(&token, flag)))
+                {
+                    SemanticTokenKind::Keyword
+                } else {
+                    continue;
+                };
+                add(token_range(&token), kind, false, false);
             }
         }
     }
@@ -436,6 +471,21 @@ pub struct DocumentSymbol {
     pub children: Vec<Self>,
 }
 
+/// LSP `SymbolKind` values shared by both syntax-only outlines.
+pub(crate) mod outline_kind {
+    pub const MODULE: u32 = 2;
+    pub const NAMESPACE: u32 = 3;
+    pub const CLASS: u32 = 5;
+    pub const METHOD: u32 = 6;
+    pub const PROPERTY: u32 = 7;
+    pub const FIELD: u32 = 8;
+    pub const ENUM: u32 = 10;
+    pub const FUNCTION: u32 = 12;
+    pub const CONSTANT: u32 = 14;
+    pub const ENUM_MEMBER: u32 = 22;
+    pub const EVENT: u32 = 24;
+}
+
 pub(crate) fn declaration_name(node: &SyntaxNode, keyword: &str) -> Option<(String, TextRange)> {
     let mut after = keyword.is_empty();
     for token in node
@@ -453,26 +503,55 @@ pub(crate) fn declaration_name(node: &SyntaxNode, keyword: &str) -> Option<(Stri
     None
 }
 
+fn outline_detail(node: &SyntaxNode, selection: TextRange) -> String {
+    let words = || {
+        node.children_with_tokens()
+            .take_while(|part| !matches!(part.kind(), SyntaxKind::Block | SyntaxKind::Newline))
+            .filter_map(folio_papyrus::SyntaxElement::into_token)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+    };
+    match node.kind() {
+        SyntaxKind::ScriptDecl | SyntaxKind::VariableDecl | SyntaxKind::PropertyDecl => {
+            let ty = node
+                .children()
+                .find(|child| child.kind() == SyntaxKind::TypeRef);
+            ty.iter()
+                .map(folio_papyrus::type_text)
+                .chain(
+                    words()
+                        .filter(|token| token_range(token).start >= selection.end)
+                        .map(|token| token.text().to_owned()),
+                )
+                .collect::<Vec<_>>()
+                .join(" ")
+        },
+        SyntaxKind::StateDecl => words()
+            .take_while(|token| token_range(token).end <= selection.start)
+            .map(|token| token.text().to_owned())
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => declaration_header(node),
+    }
+}
+
 fn node_symbol(node: &SyntaxNode) -> Option<DocumentSymbol> {
+    use outline_kind as kind;
     let (mut kind, keyword) = match node.kind() {
-        SyntaxKind::ScriptDecl => (5, "scriptname"),
-        SyntaxKind::StateDecl => (3, "state"),
-        SyntaxKind::FunctionDecl => (6, "function"),
-        SyntaxKind::EventDecl => (24, "event"),
-        SyntaxKind::PropertyDecl => (7, "property"),
-        SyntaxKind::VariableDecl => (13, ""),
+        SyntaxKind::ScriptDecl => (kind::CLASS, "scriptname"),
+        SyntaxKind::StateDecl => (kind::NAMESPACE, "state"),
+        SyntaxKind::FunctionDecl => (kind::METHOD, "function"),
+        SyntaxKind::EventDecl => (kind::EVENT, "event"),
+        SyntaxKind::PropertyDecl => (kind::PROPERTY, "property"),
+        SyntaxKind::VariableDecl => (kind::FIELD, ""),
         _ => return None,
     };
     let (name, selection_range) = declaration_name(node, keyword)?;
     if let Some(function) = FunctionAst::cast(node.clone())
         && function.modifiers().iter().any(|flag| flag == "global")
     {
-        kind = 12;
+        kind = kind::FUNCTION;
     }
-    let detail = match node.kind() {
-        SyntaxKind::StateDecl | SyntaxKind::ScriptDecl => String::new(),
-        _ => declaration_header(node),
-    };
+    let detail = outline_detail(node, selection_range);
     // Only direct block children are declarations. Traversing descendant blocks
     // would also add local variables from methods and accessors to the outline.
     let children =
@@ -516,7 +595,10 @@ pub(crate) fn outline(syntax: &SyntaxNode) -> Vec<DocumentSymbol> {
         .children()
         .filter_map(|node| node_symbol(&node))
         .collect::<Vec<_>>();
-    if let Some(index) = symbols.iter().position(|item| item.kind == 5) {
+    if let Some(index) = symbols
+        .iter()
+        .position(|item| item.kind == outline_kind::CLASS)
+    {
         let mut root = symbols.remove(index);
         root.range = node_range(syntax);
         root.children = symbols;
@@ -549,3 +631,6 @@ pub(crate) fn source_call(body: &Body, fact: &ExpressionFact) -> bool {
 mod signatures;
 
 pub use signatures::signature_help;
+
+#[cfg(test)]
+mod tests;

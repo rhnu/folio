@@ -1,106 +1,18 @@
 //! Reed editor views use physical syntax and the checker's source occurrences.
 //! Generated helper methods and expanded calls have no editor identity.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use folio_analysis::AnalysisView;
 use folio_hir::{ExpressionKind, MemberKind as HirKind, MemberNamespace, Symbol, Type};
-use folio_reed::{BindingKind, FragmentKind, Member, MemberKind, Name, Parse, SyntaxKind as K};
+use folio_reed::{BindingKind, FragmentKind, MemberKind, Parse, SyntaxKind as K};
 use folio_source::{FileId, SourceSpan, TextRange};
 
-use crate::{
-    DocumentSymbol, Hover, IdeSnapshot, SemanticToken, SemanticTokenKind as Token, display_type,
-};
+use crate::{Hover, IdeSnapshot, SemanticToken, SemanticTokenKind as Token, display_type};
 
 pub(crate) mod help;
 
-fn item(
-    name: &Name,
-    range: TextRange,
-    kind: u32,
-    detail: &str,
-    children: Vec<DocumentSymbol>,
-) -> DocumentSymbol {
-    DocumentSymbol {
-        name: name.text.clone(),
-        selection_range: name.range,
-        range,
-        detail: detail.into(),
-        kind,
-        children,
-    }
-}
-
-fn members(items: &[Member], module: bool) -> Vec<DocumentSymbol> {
-    items
-        .iter()
-        .filter(|m| !m.name.text.is_empty())
-        .map(|m| {
-            let (kind, detail, children) = match &m.kind {
-                MemberKind::Function(_) if module || m.modifiers.has("global") => {
-                    (12, "fn", vec![])
-                },
-                MemberKind::Function(_) => (6, "fn", vec![]),
-                MemberKind::Event(_) => (24, "event", vec![]),
-                MemberKind::State(items) => (3, "state", members(items, false)),
-                MemberKind::Enum {
-                    flags, variants, ..
-                } => (
-                    10,
-                    if *flags { "flags" } else { "enum" },
-                    variants
-                        .iter()
-                        .filter(|variant| !variant.name.text.is_empty())
-                        .map(|variant| {
-                            let range = TextRange {
-                                start: variant.name.range.start,
-                                end: variant.value.range.end,
-                            };
-                            item(&variant.name, range, 22, "variant", vec![])
-                        })
-                        .collect(),
-                ),
-                MemberKind::Form { .. } => (13, "form", vec![]),
-                MemberKind::Property(property) => (
-                    7,
-                    "property",
-                    property
-                        .accessors
-                        .iter()
-                        .map(|accessor| item(&accessor.name, accessor.range, 6, "accessor", vec![]))
-                        .collect(),
-                ),
-                MemberKind::Binding(binding) => match binding.kind {
-                    BindingKind::Const => (14, "const", vec![]),
-                    BindingKind::Let => (8, "let", vec![]),
-                    BindingKind::Var => (8, "var", vec![]),
-                },
-            };
-            item(&m.name, m.range, kind, detail, children)
-        })
-        .collect()
-}
-
-pub(crate) fn outline(parse: &Parse) -> Vec<DocumentSymbol> {
-    parse
-        .fragments
-        .iter()
-        .filter(|f| !f.name.text.is_empty())
-        .map(|fragment| {
-            let (kind, detail) = match fragment.kind {
-                FragmentKind::Script => (5, "script"),
-                FragmentKind::Impl => (3, "impl"),
-                FragmentKind::Module => (2, "module"),
-            };
-            item(
-                &fragment.name,
-                fragment.range,
-                kind,
-                detail,
-                members(&fragment.members, fragment.kind == FragmentKind::Module),
-            )
-        })
-        .collect()
-}
+mod outline;
+pub(crate) use outline::outline;
 
 pub(crate) fn spelling(view: &AnalysisView, span: SourceSpan) -> Option<&str> {
     view.text(span.file)?.get(span.range.start..span.range.end)
@@ -402,7 +314,33 @@ pub(crate) fn loop_source(access: &folio_reed::SyntaxNode) -> bool {
         .is_some_and(|node| node.kind() == K::ForStmt)
 }
 
-fn classify(view: &IdeSnapshot, item: &folio_analysis::ReedOccurrence) -> (Token, bool) {
+/// Declaration identity survives shadowing, imports and split implementations.
+fn readonly_binding(view: &AnalysisView, at: SourceSpan) -> Option<bool> {
+    let node = view
+        .reed_parse(at.file)?
+        .syntax()
+        .token_at_offset(at.range.start.try_into().ok()?)
+        .right_biased()?
+        .parent()?;
+    match node.kind() {
+        K::ForStmt | K::LetCondition | K::ArrayPattern => Some(true),
+        K::LocalStmt | K::BindingDecl => node
+            .children_with_tokens()
+            .filter_map(folio_reed::SyntaxElement::into_token)
+            .find_map(|word| match word.text() {
+                "let" | "const" => Some(true),
+                "var" => Some(false),
+                _ => None,
+            }),
+        _ => None,
+    }
+}
+
+fn classify(
+    view: &IdeSnapshot,
+    item: &folio_analysis::ReedOccurrence,
+    bindings: &mut HashMap<SourceSpan, bool>,
+) -> (Token, bool) {
     let member = item
         .definition
         .and_then(|at| view.analysis.definition_id(at))
@@ -428,30 +366,44 @@ fn classify(view: &IdeSnapshot, item: &folio_analysis::ReedOccurrence) -> (Token
         Symbol::Enum { .. } => Token::Enum,
         Symbol::Variant { .. } => return (Token::EnumMember, true),
         Symbol::Form { .. } => return (Token::Variable, true),
-        Symbol::Parameter { .. } => Token::Parameter,
+        Symbol::Parameter { .. } => return (Token::Parameter, true),
         Symbol::Local { .. }
         | Symbol::Member {
             namespace: MemberNamespace::Variable,
             ..
-        } => Token::Variable,
+        } => {
+            let readonly = item.definition.is_some_and(|at| {
+                *bindings
+                    .entry(at)
+                    .or_insert_with(|| readonly_binding(&view.analysis, at).unwrap_or(false))
+            });
+            return (Token::Variable, readonly);
+        },
         Symbol::Member {
             namespace: MemberNamespace::Property,
             ..
         } => {
-            let readonly = member.is_some_and(|m| {
-                matches!(
-                    m.kind,
-                    HirKind::Property {
-                        read_only: true,
-                        ..
-                    }
-                )
-            });
+            let readonly = match member.map(|m| &m.kind) {
+                Some(HirKind::Property { read_only, .. }) => *read_only,
+                _ => crate::presentation::external_member(view, &item.symbol)
+                    .is_some_and(folio_format_declarations::Member::is_read_only),
+            };
             return (Token::Property, readonly);
         },
         _ => match member.map(|m| &m.kind) {
             Some(HirKind::Function { event: true, .. }) => Token::Event,
-            Some(HirKind::Function { global: true, .. }) => Token::Function,
+            Some(
+                HirKind::Function { global: true, .. } | HirKind::UnknownCallable { global: true },
+            ) => Token::Function,
+            None => match crate::presentation::external_member(view, &item.symbol) {
+                Some(external) if external.is_global() => Token::Function,
+                Some(external)
+                    if external.kind() == folio_format_declarations::MemberKind::Event =>
+                {
+                    Token::Event
+                },
+                _ => Token::Method,
+            },
             _ => Token::Method,
         },
     };
@@ -489,11 +441,12 @@ pub(crate) fn semantic_tokens(
             );
         }
     };
+    let mut bindings = HashMap::new();
     for occurrence in view.analysis.reed_occurrences(file) {
         if view.is_cancelled() {
             return Vec::new();
         }
-        let (kind, readonly) = classify(view, occurrence);
+        let (kind, readonly) = classify(view, occurrence, &mut bindings);
         add(
             occurrence.span.range,
             kind,

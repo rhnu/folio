@@ -33,13 +33,18 @@
     "declarations": {
       "patterns": [
         {
-          "match": "(?i)\\b(ScriptName)\\s+([A-Za-z_][A-Za-z_0-9]*)(?:\\s+(Extends)\\s+([A-Za-z_][A-Za-z_0-9]*))?",
-          "captures": {
+          "begin": "(?i)\\b(ScriptName)\\s+([A-Za-z_][A-Za-z_0-9]*)(?:\\s+(Extends)\\s+([A-Za-z_][A-Za-z_0-9]*))?",
+          "end": "(?=$)",
+          "beginCaptures": {
             "1": { "name": "keyword.declaration.class.papyrus" },
             "2": { "name": "entity.name.type.class.papyrus" },
             "3": { "name": "keyword.other.inheritance.papyrus" },
             "4": { "name": "entity.other.inherited-class.papyrus" }
-          }
+          },
+          "patterns": [
+            { "include": "#comments" },
+            { "name": "storage.modifier.papyrus", "match": "(?i)\\b(?:Hidden|Conditional)\\b" }
+          ]
         },
         {
           "match": "(?i)\\b(Import)\\s+([A-Za-z_][A-Za-z_0-9]*)",
@@ -80,12 +85,20 @@
           "patterns": [{ "include": "#parameters" }]
         },
         {
-          "match": "(?i)\\b([A-Za-z_][A-Za-z_0-9]*(?:[ \\t]*\\[[ \\t]*\\])?)[ \\t]+(Property)[ \\t]+([A-Za-z_][A-Za-z_0-9]*)\\b",
-          "captures": {
+          "begin": "(?i)\\b([A-Za-z_][A-Za-z_0-9]*(?:[ \\t]*\\[[ \\t]*\\])?)[ \\t]+(Property)[ \\t]+([A-Za-z_][A-Za-z_0-9]*)\\b",
+          "end": "(?=$)",
+          "beginCaptures": {
             "1": { "name": "storage.type.papyrus" },
             "2": { "name": "keyword.declaration.papyrus" },
             "3": { "name": "variable.other.property.papyrus" }
-          }
+          },
+          "patterns": [
+            {
+              "match": "(?i)(?<=[A-Za-z_0-9\"])\\s+(Hidden)\\b",
+              "captures": { "1": { "name": "storage.modifier.papyrus" } }
+            },
+            { "include": "#initializer" }
+          ]
         },
         {
           "match": "(?i)\\b(Function|Event)[ \\t]+([A-Za-z_][A-Za-z_0-9]*)",
@@ -95,12 +108,30 @@
           }
         },
         {
-          "match": "(?i)^\\s*([A-Za-z_][A-Za-z_0-9]*(?:\\[\\])?)\\s+([A-Za-z_][A-Za-z_0-9]*)(?=\\s*(?:=|;|$))",
-          "captures": {
+          "begin": "(?i)^\\s*(?!(?:If|ElseIf|While|Return|Import|ScriptName|Event|Function)\\b)([A-Za-z_][A-Za-z_0-9]*(?:[ \\t]*\\[[ \\t]*\\])?)\\s+([A-Za-z_][A-Za-z_0-9]*)(?=\\s*(?:=(?!=)|;|Conditional\\b|$))",
+          "end": "(?=$)",
+          "beginCaptures": {
             "1": { "name": "storage.type.papyrus" },
             "2": { "name": "variable.other.readwrite.papyrus" }
-          }
+          },
+          "patterns": [
+            {
+              "match": "(?i)(?<=[A-Za-z_0-9\"])\\s+(Conditional)\\b",
+              "captures": { "1": { "name": "storage.modifier.papyrus" } }
+            },
+            { "include": "#initializer" }
+          ]
         }
+      ]
+    },
+    "initializer": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#keywords" },
+        { "include": "#references" },
+        { "include": "#numbers" },
+        { "include": "#operators" }
       ]
     },
     "parameters": {
@@ -115,7 +146,6 @@
           }
         },
         { "name": "punctuation.separator.parameters.papyrus", "match": "," },
-        { "name": "punctuation.separator.continuation.papyrus", "match": "\\\\$" },
         { "include": "#keywords" },
         { "include": "#numbers" },
         { "include": "#operators" }
@@ -124,8 +154,8 @@
     "keywords": {
       "patterns": [
         { "name": "keyword.control.papyrus", "match": "(?i)\\b(?:If|ElseIf|Else|EndIf|While|EndWhile|Return|As|New)\\b" },
-        { "name": "keyword.declaration.papyrus", "match": "(?i)\\b(?:EndFunction|EndEvent|EndState|EndProperty|Group|EndGroup)\\b" },
-        { "name": "storage.modifier.papyrus", "match": "(?i)\\b(?:Auto|AutoReadOnly|Conditional|Global|Hidden|Native)\\b" },
+        { "name": "keyword.declaration.papyrus", "match": "(?i)\\b(?:EndFunction|EndEvent|EndState|EndProperty)\\b" },
+        { "name": "storage.modifier.papyrus", "match": "(?i)\\b(?:Auto|AutoReadOnly|Global|Native)\\b" },
         { "name": "storage.type.primitive.papyrus", "match": "(?i)\\b(?:Bool|Float|Int|String)\\b" },
         { "name": "constant.language.papyrus", "match": "(?i)\\b(?:True|False|None|Self|Parent)\\b" }
       ]
@@ -137,6 +167,11 @@
       ]
     },
     "numbers": { "name": "constant.numeric.papyrus", "match": "\\b(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\\.[0-9]+)?)\\b" },
-    "operators": { "name": "keyword.operator.papyrus", "match": "==|!=|<=|>=|&&|\\|\\||\\+=|-=|\\*=|/=|%=|[=+*/%<>!-]" }
+    "operators": {
+      "patterns": [
+        { "name": "punctuation.separator.continuation.papyrus", "match": "\\\\(?=[ \\t]*(?:;|$))" },
+        { "name": "keyword.operator.papyrus", "match": "==|!=|<=|>=|&&|\\|\\||\\+=|-=|\\*=|/=|%=|[=+*/%<>!-]" }
+      ]
+    }
   }
 }

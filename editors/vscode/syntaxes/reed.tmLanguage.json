@@ -85,18 +85,23 @@
           ]
         },
         {
-          "match": "\\b(form)\\s+([A-Za-z_][A-Za-z_0-9]*)(?=\\s*:|\\s*$)",
-          "captures": {
+          "begin": "\\b(form)\\s+([A-Za-z_][A-Za-z_0-9]*)(?=\\s*:|\\s*$)",
+          "end": "(?=[;}])",
+          "beginCaptures": {
             "1": { "name": "keyword.declaration.reed" },
             "2": { "name": "variable.other.constant.reed" }
-          }
+          },
+          "patterns": [
+            { "name": "keyword.operator.reed", "match": "@" },
+            { "include": "$self" }
+          ]
         },
         {
           "match": "\\b(import)\\s+([A-Za-z_][A-Za-z_0-9]*)(?:\\s*\\.\\s*([A-Za-z_][A-Za-z_0-9]*))?(?:\\s+(as)\\s+([A-Za-z_][A-Za-z_0-9]*))?",
           "captures": {
             "1": { "name": "keyword.control.import.reed" },
             "2": { "name": "entity.name.namespace.reed" },
-            "3": { "name": "entity.name.function.reed" },
+            "3": { "name": "variable.other.import.reed" },
             "4": { "name": "keyword.control.import.reed" },
             "5": { "name": "entity.name.alias.reed" }
           }
@@ -179,8 +184,14 @@
         { "name": "keyword.control.reed", "match": "\\b_(?=\\s*=>)" },
         { "name": "keyword.operator.word.reed", "match": "\\b(?:nameof|stateof)\\b" },
         { "name": "keyword.declaration.reed", "match": "\\b(?:script|impl|module|state|event|fn|property|const|let|var)\\b" },
+        {
+          "match": "(?:^|(?<=[{;}]))\\s*(?:(private|pub|export)\\s+)?(get|set)\\b(?=\\s*(?:;|=>|\\{|\\([^)]*\\)\\s*(?:=>|\\{)|$))",
+          "captures": {
+            "1": { "name": "storage.modifier.reed" },
+            "2": { "name": "keyword.declaration.accessor.reed" }
+          }
+        },
         { "name": "storage.modifier.reed", "match": "\\b(?:private|pub|export|override|inline|auto|native|global)\\b" },
-        { "name": "keyword.declaration.accessor.reed", "match": "(?<!\\.)\\b(?:get|set)\\b(?=\\s*(?:;|=>|\\{|\\([^)]*\\)\\s*(?:=>|\\{)))" },
         { "name": "storage.type.primitive.reed", "match": "\\b(?:Int|Float|Bool|String)\\b" },
         { "name": "constant.language.reed", "match": "\\b(?:true|false|none)\\b" },
         { "name": "variable.language.reed", "match": "\\b(?:self|parent)\\b" }
@@ -189,7 +200,7 @@
     "references": {
       "patterns": [
         { "name": "entity.name.function.reed", "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*\\()" },
-        { "name": "variable.other.property.reed", "match": "(?<=\\.)[A-Za-z_][A-Za-z_0-9]*\\b" },
+        { "name": "variable.other.property.reed", "match": "(?<!\\.\\.)(?<=\\.)[A-Za-z_][A-Za-z_0-9]*\\b" },
         { "name": "constant.numeric.reed", "match": "\\b(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\\.[0-9]+)?)\\b" }
       ]
     },

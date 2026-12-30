@@ -2,9 +2,11 @@
 use folio_ide::PositionIndex;
 
 use super::{
-    Arc, BTreeMap, FileId, Instant, QueryContext, QueryResult, Symbol, TextRange, Value,
-    empty_answer, json, presentation, range_json, requests,
+    Arc, BTreeMap, FileId, Instant, QueryContext, QueryResult, TextRange, Value, empty_answer,
+    json, presentation, range_json, requests,
 };
+
+mod lenses;
 
 impl QueryContext {
     pub(super) fn features(&self, method: &str, params: &Value) -> QueryResult {
@@ -270,136 +272,5 @@ impl QueryContext {
             result["documentation"] = json!({"kind":"plaintext","value":documentation});
         }
         Ok(result)
-    }
-
-    fn lenses(&self, file: FileId, uri: &str, positions: &PositionIndex<'_>) -> Value {
-        if !self.settings.lenses.enabled || !self.commands {
-            return json!([]);
-        }
-        let view = &self.project.view;
-        let mut lenses = Vec::new();
-        for script in view.analysis().owners_in_file(file) {
-            // Member facts already carry their name spans and dispatch kind.
-            // Resolving each span back into a symbol would index every expression.
-            let runtime = script.name.as_ref().is_some_and(|name| {
-                view.analysis()
-                    .script(&name.text)
-                    .is_some_and(|root| Arc::ptr_eq(&root, &script))
-            });
-            let root = script.name.iter().map(|name| (name.span, runtime, runtime));
-            let members = script
-                .members
-                .iter()
-                .enumerate()
-                .filter(|(index, member)| {
-                    !script.module_helpers.contains(&folio_hir::MemberId(*index))
-                        && matches!(
-                            member.symbol,
-                            Symbol::Member { .. } | Symbol::StateMember { .. }
-                        )
-                })
-                .map(|(_, member)| {
-                    (
-                        member.span,
-                        false,
-                        runtime
-                            && matches!(
-                                member.kind,
-                                folio_hir::MemberKind::Function { global: false, .. }
-                            ),
-                    )
-                });
-            for (span, is_script, hierarchy_target) in
-                root.chain(members).filter(|(span, ..)| span.file == file)
-            {
-                if view.is_cancelled() {
-                    return json!([]);
-                }
-                let Some(range) = positions.range(span.range, self.encoding) else {
-                    continue;
-                };
-                for (enabled, kind) in [
-                    (self.settings.lenses.kinds.references, "references"),
-                    (
-                        self.settings.lenses.kinds.implementations && hierarchy_target,
-                        "implementations",
-                    ),
-                    (self.settings.lenses.kinds.source && is_script, "source"),
-                    (
-                        self.settings.lenses.kinds.implementations
-                            && is_script
-                            && script.parent.is_some(),
-                        "parent",
-                    ),
-                ] {
-                    if enabled {
-                        lenses.push(json!({"range":range_json(range),"data":{"uri":uri,
-                        "position":{"line":range.start.line,"character":range.start.character},
-                        "project":self.project_id,"generation":self.generation,"kind":kind}}));
-                    }
-                }
-            }
-        }
-        Value::Array(lenses)
-    }
-
-    fn resolve_lens(&self, params: &Value) -> QueryResult {
-        let data = &params["data"];
-        if data["project"].as_str() != Some(&self.project_id)
-            || data["generation"].as_u64() != Some(self.generation)
-        {
-            return Err((-32801, "CodeLens snapshot changed".into()));
-        }
-        let query = json!({"textDocument":{"uri":data["uri"]},"position":data["position"]});
-        let (symbol, _) = self
-            .occurrence(&query)
-            .ok_or((-32801, "CodeLens symbol changed".into()))?;
-        let view = &self.project.view;
-        let mut lens = params.clone();
-        let command = match data["kind"].as_str() {
-            Some("parent") => {
-                let (file, byte) = self
-                    .at(&query)
-                    .ok_or((-32602, "invalid parent lens".into()))?;
-                let parent = view
-                    .analysis()
-                    .script_at(file, byte)
-                    .and_then(|script| script.parent.clone())
-                    .ok_or((-32801, "parent declaration changed".into()))?;
-                let location = self
-                    .declaration_location(&Symbol::Script(parent.text.clone()))
-                    .ok_or((-32602, "parent declaration unavailable".into()))?;
-                json!({"title":format!("extends {}",parent.text),"command":"folio.openLocation","arguments":[location["uri"],location["range"]]})
-            },
-            Some("source") => {
-                let owner = folio_ide::symbol_script(&symbol)
-                    .ok_or((-32602, "invalid source lens".into()))?;
-                let title = requests::symbol_origin(self.project.resolved.metadata(), owner)
-                    .unwrap_or_else(|| owner.to_owned());
-                let location = self
-                    .declaration_location(&symbol)
-                    .ok_or((-32602, "source unavailable".into()))?;
-                json!({"title":title,"command":"folio.openLocation","arguments":[location["uri"],location["range"]]})
-            },
-            Some(kind @ ("references" | "implementations")) => {
-                let count = if kind == "references" {
-                    folio_ide::references_of(view, &symbol, false).len()
-                } else {
-                    folio_ide::implementation_symbols(view, &symbol).len()
-                };
-                let title = if kind == "references" {
-                    format!("{count} project references")
-                } else if matches!(symbol, Symbol::Script(_) | Symbol::SelfReceiver { .. }) {
-                    format!("{count} derived scripts")
-                } else {
-                    format!("{count} overrides")
-                };
-                json!({"title":title,"command":if kind=="references"{"folio.showReferences"}else{"folio.showImplementations"},
-                    "arguments":[data["uri"],data["position"],self.project_id,self.generation]})
-            },
-            _ => return Err((-32602, "invalid CodeLens kind".into())),
-        };
-        lens["command"] = command;
-        Ok(lens)
     }
 }

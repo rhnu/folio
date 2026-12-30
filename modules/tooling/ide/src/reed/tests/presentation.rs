@@ -54,6 +54,12 @@ fn foreign_return_and_named_argument_are_available_at_the_call_site() {
     assert_eq!(param.declaration, "Int count");
     let help = signature_help(&view, file, source.find("count").unwrap()).unwrap();
     assert_eq!(help.type_info.unwrap().value(), "Api?");
+    let refs = references(&view, file, source.find("count").unwrap(), false);
+    assert_eq!(refs, vec![param.span.unwrap()]);
+    assert_eq!(
+        view.reference_count(param.symbol.as_ref().unwrap()),
+        refs.len()
+    );
     let doc = crate::declaration_document(&view, "Api").unwrap();
     let range = doc.span(param.symbol.as_ref().unwrap()).unwrap();
     assert_eq!(&doc.text[range.start..range.end], "count");

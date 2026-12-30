@@ -4,7 +4,7 @@ use folio_build::ProjectAnalysis;
 use folio_format_declarations::DeclarationBundle;
 use folio_papyrus::PapyrusDialect;
 use folio_project_model::{
-    DeclarationLocation, DeclaredScript, LoadedDependency, LoadedRoot, SourceFile, SourceId,
+    DeclarationLocation, DeclaredScript, LoadedDependency, LoadedRoot, SourceId,
 };
 use folio_project_resolve::{
     LoadedProject,
@@ -16,6 +16,7 @@ use crate::{protocol::path_to_uri, server::documents::SessionDocuments};
 
 mod formatting;
 mod language_hover;
+mod lenses;
 
 #[test]
 fn response_publication_may_reuse_the_completed_request_identity() {
@@ -87,6 +88,15 @@ fn context_project(
     api: Option<DeclarationBundle>,
     psc: Option<&str>,
 ) -> QueryContext {
+    context_file("Demo.psc", source, api, psc)
+}
+
+fn context_file(
+    filename: &str,
+    source: &str,
+    api: Option<DeclarationBundle>,
+    psc: Option<&str>,
+) -> QueryContext {
     let mut manifest = String::from(
         "[package]\nname='demo'\nversion='0.1.0'\n[languages.papyrus]\ndialect='skyrim'\nextensions=['psc']\n[build]\ntarget='skyrim-se'\nprofile='dev'\nemit=['pex']\n",
     );
@@ -98,22 +108,29 @@ fn context_project(
             "kind='decl'\npath='../api.json'\n"
         });
     }
+    if std::path::Path::new(filename)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("reed"))
+    {
+        manifest.push_str("\n[experimental]\nreed=true\n");
+    }
     let manifest = folio_project_resolve::manifest::parse("folio.toml", &manifest).unwrap();
+    let input = LoadedSourceInput {
+        package_key: "D:/synthetic/src/folio.toml".into(),
+        canonical_path: PathBuf::from("D:/synthetic/src").join(filename),
+        display_path: filename.into(),
+        script_candidate: "Demo".into(),
+        text: Arc::from(source),
+    };
     let mut loaded = LoadedProject {
         root_key: "D:/synthetic/src/folio.toml".into(),
         root: LoadedRoot {
             source_key: "D:/synthetic/src/folio.toml".into(),
             source_id: SourceId::Project,
+            source_files: vec![input.source_file(manifest.compilation.dialect)],
             manifest,
-            source_files: vec![SourceFile::papyrus("Demo.psc", "Demo")],
         },
-        source_inputs: vec![LoadedSourceInput {
-            package_key: "D:/synthetic/src/folio.toml".into(),
-            canonical_path: PathBuf::from("D:/synthetic/src/Demo.psc"),
-            display_path: "Demo.psc".into(),
-            script_candidate: "Demo".into(),
-            text: Arc::from(source),
-        }],
+        source_inputs: vec![input],
         dependencies: Vec::new(),
         declaration_bundles: BTreeMap::new(),
         input_snapshots: Vec::new(),
@@ -447,7 +464,7 @@ fn reference_lens_resolves_to_the_real_call() {
         .find(|lens| lens["data"]["kind"] == "references" && lens["range"]["start"]["line"] == 2)
         .unwrap();
     let result = context.answer("codeLens/resolve", target).unwrap();
-    assert_eq!(result["command"]["title"], "1 project references");
+    assert_eq!(result["command"]["title"], "1 project reference");
     let args = &result["command"]["arguments"];
     assert_eq!(
         *args,
@@ -484,8 +501,14 @@ fn reference_lens_resolves_to_the_real_call() {
 
 #[test]
 fn implementation_lenses_apply_to_scripts_and_instance_callables() {
-    let source = "ScriptName Demo\nInt Property Amount Auto\nFunction Utility() Global\nEndFunction\nFunction Run()\nEndFunction\n";
-    let context = context_source(source);
+    let source = "script Demo {
+        property Amount: Int;
+        global fn Utility() {}
+        fn Test() { Utility(); Amount = 1; }
+        pub fn Run() {}
+    }
+    script Child: Demo { override fn Run() {} }";
+    let context = context_file("Demo.reed", source, None, None);
     let uri = context.project.documents.uris.keys().next().unwrap();
     let lenses = context
         .answer(
@@ -530,4 +553,37 @@ fn rename_returns_versioned_edits_for_declaration_and_use() {
             .iter()
             .any(|edit| edit["range"]["start"] == json!({"line":4,"character":8}))
     );
+}
+
+#[test]
+fn inferred_and_parameter_hints_switch_independently() {
+    let source =
+        "script Demo; fn Next(value: Int) => value + 1; fn Run() { let result = Next(2); }";
+    let mut context = context_file("Demo.reed", source, None, None);
+    let uri = context
+        .project
+        .documents
+        .uris
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let params = json!({"textDocument":{"uri":uri},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":source.len()}}});
+    for (types, names, expected) in [
+        (true, true, vec![1, 1, 2]),
+        (false, true, vec![2]),
+        (true, false, vec![1, 1]),
+        (false, false, vec![]),
+    ] {
+        context.settings.inferred_types = types;
+        context.settings.parameter_names = names;
+        let result = context.answer("textDocument/inlayHint", &params).unwrap();
+        let kinds = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["kind"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, expected);
+    }
 }

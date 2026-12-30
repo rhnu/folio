@@ -85,20 +85,6 @@ pub(super) fn encode_semantic_tokens(
         if range.start.line != range.end.line {
             continue;
         }
-        let kind = match item.kind {
-            folio_ide::SemanticTokenKind::Class => 0,
-            folio_ide::SemanticTokenKind::Type => 1,
-            folio_ide::SemanticTokenKind::Namespace => 2,
-            folio_ide::SemanticTokenKind::Function => 3,
-            folio_ide::SemanticTokenKind::Method => 4,
-            folio_ide::SemanticTokenKind::Event => 5,
-            folio_ide::SemanticTokenKind::Property => 6,
-            folio_ide::SemanticTokenKind::Variable => 7,
-            folio_ide::SemanticTokenKind::Parameter => 8,
-            folio_ide::SemanticTokenKind::Keyword => 9,
-            folio_ide::SemanticTokenKind::Enum => 10,
-            folio_ide::SemanticTokenKind::EnumMember => 11,
-        };
         let Some(delta_line) = range.start.line.checked_sub(previous.line) else {
             continue;
         };
@@ -110,8 +96,13 @@ pub(super) fn encode_semantic_tokens(
             continue;
         };
         let length = range.end.character - range.start.character;
-        let modifiers = u32::from(item.declaration) | (u32::from(item.readonly) << 1);
-        data.extend([delta_line, delta_start, length, kind, modifiers]);
+        data.extend([
+            delta_line,
+            delta_start,
+            length,
+            item.kind.index(),
+            item.modifier_bits(),
+        ]);
         previous = range.start;
     }
     data

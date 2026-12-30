@@ -9,6 +9,7 @@ use crate::{
 };
 
 mod language;
+mod outline;
 mod presentation;
 
 #[test]
@@ -566,6 +567,13 @@ fn module_calls_into_the_sdk_show_the_original_external_parameters() {
     }])
     .unwrap();
     let view = IdeSnapshot::new(host.view(), false);
+    let call = source.find("Echo").unwrap();
+    assert!(
+        semantic_tokens(&view, file)
+            .iter()
+            .any(|token| token.range.start == call
+                && token.kind == crate::SemanticTokenKind::Function)
+    );
     let signature = signature_help(&view, file, source.find('7').unwrap()).unwrap();
     assert!(signature.label.contains("Echo"));
     assert_eq!(signature.parameters, ["Int value"]);

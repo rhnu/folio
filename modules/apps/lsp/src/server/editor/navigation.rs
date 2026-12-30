@@ -1,5 +1,5 @@
 //! Rich hover, definition locations, and project-wide navigation.
-use folio_hir::{MemberNamespace, SourceLanguage};
+use folio_hir::SourceLanguage;
 
 use super::{QueryContext, QueryResult, Symbol, Value, json, presentation, range_json, requests};
 
@@ -172,9 +172,46 @@ impl QueryContext {
             .and_then(|owner| requests::symbol_origin(resolved.metadata(), owner))
     }
 
+    fn owner_location(&self, symbol: &Symbol) -> Option<(&'static str, Value)> {
+        if !matches!(
+            symbol,
+            Symbol::Member { .. }
+                | Symbol::StateMember { .. }
+                | Symbol::State { .. }
+                | Symbol::PropertyAccessor { .. }
+                | Symbol::Enum { .. }
+                | Symbol::Variant { .. }
+                | Symbol::Form { .. }
+        ) {
+            return None;
+        }
+        let view = &self.project.view;
+        if let Some(at) = folio_ide::definition_of(view, symbol) {
+            let owner = view.analysis().script_at(at.file, at.range.start)?;
+            let name = owner.name.as_ref()?;
+            let runtime = view
+                .analysis()
+                .script(&name.text)
+                .is_some_and(|root| std::sync::Arc::ptr_eq(&owner, &root));
+            let title = if runtime {
+                "Owning script"
+            } else {
+                "Owning module"
+            };
+            return Some((title, self.source_location(name.span)?));
+        }
+        let owner = folio_ide::symbol_script(symbol)?;
+        Some((
+            "Owning script",
+            self.declaration_location(&Symbol::Script(owner.into()))?,
+        ))
+    }
+
     fn hover_links(&self, params: &Value, symbol: &Symbol) -> Vec<String> {
         let mut links = Vec::new();
-        if let Some(location) = self.declaration_location(symbol) {
+        if let Some(location) = self.declaration_location(symbol)
+            && !at_location(params, &location)
+        {
             if self.commands {
                 links.push(presentation::command_link(
                     "Go to declaration",
@@ -193,39 +230,17 @@ impl QueryContext {
                 ));
             }
         }
-        let view = &self.project.view;
-        let module = self
-            .commands
-            .then(|| folio_ide::definition_of(view, symbol))
-            .flatten()
-            .filter(|at| view.analysis().language(at.file) == Some(SourceLanguage::Reed))
-            .and_then(|at| view.analysis().script_at(at.file, at.range.start))
-            .and_then(|owner| {
-                let name = owner.name.as_ref()?;
-                let runtime = view
-                    .analysis()
-                    .script(&name.text)
-                    .is_some_and(|root| std::sync::Arc::ptr_eq(&owner, &root));
-                (!runtime).then_some(name.span)
-            });
         if self.commands
-            && !matches!(symbol, Symbol::Script(_) | Symbol::SelfReceiver { .. })
-            && let Some(location) = module.and_then(|at| self.source_location(at)).or_else(|| {
-                let owner = folio_ide::symbol_script(symbol)?;
-                self.declaration_location(&Symbol::Script(owner.into()))
-            })
+            && let Some((title, location)) = self.owner_location(symbol)
+            && !at_location(params, &location)
         {
             links.push(presentation::command_link(
-                if module.is_some() {
-                    "Owning module"
-                } else {
-                    "Owning script"
-                },
+                title,
                 "folio.openLocation",
                 &json!([location["uri"], location["range"]]),
             ));
         }
-        if self.commands {
+        if self.commands && !matches!(symbol, Symbol::Intrinsic { .. }) {
             // The command resolves the locations only after a click, against the
             // project and generation that produced this hover.
             let args = json!([
@@ -239,18 +254,7 @@ impl QueryContext {
                 "folio.showReferences",
                 &args,
             ));
-            if module.is_none()
-                && matches!(
-                    symbol,
-                    Symbol::Script(_)
-                        | Symbol::SelfReceiver { .. }
-                        | Symbol::Member {
-                            namespace: MemberNamespace::Callable,
-                            ..
-                        }
-                        | Symbol::StateMember { .. }
-                )
-            {
+            if self.project.view.can_have_implementations(symbol) {
                 links.push(presentation::command_link(
                     "Find implementations",
                     "folio.showImplementations",
@@ -260,4 +264,17 @@ impl QueryContext {
         }
         links
     }
+}
+
+/// A declaration hover anywhere inside its name must not link back to itself.
+fn at_location(params: &Value, location: &Value) -> bool {
+    let Some(position) = crate::protocol::parse_position(&params["position"]) else {
+        return false;
+    };
+    let Some(range) = crate::protocol::parse_range(&location["range"]) else {
+        return false;
+    };
+    let key = |pos: folio_ide::Position| (pos.line, pos.character);
+    location["uri"] == params["textDocument"]["uri"]
+        && (key(range.start)..key(range.end)).contains(&key(position))
 }

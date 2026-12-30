@@ -298,16 +298,30 @@ impl HierarchyIndex {
     }
 }
 
+impl IdeSnapshot {
+    /// Decide whether to offer navigation without enumerating descendants.
+    pub fn can_have_implementations(&self, symbol: &Symbol) -> bool {
+        match symbol {
+            Symbol::Script(name) | Symbol::SelfReceiver { script: name } => {
+                self.analysis.script(name).is_some()
+                    || self.analysis.external_script(name).is_some()
+            },
+            Symbol::Member {
+                namespace: MemberNamespace::Callable,
+                ..
+            }
+            | Symbol::StateMember { .. } => {
+                matches!(callable_kind(self, symbol), Some((_, false)))
+            },
+            _ => false,
+        }
+    }
+}
+
 fn callable_kind(view: &IdeSnapshot, symbol: &Symbol) -> Option<(bool, bool)> {
-    // Definition lookup narrows a source member query to its owning file.
     for definition in view.definitions(symbol)? {
-        let script = view
-            .analysis
-            .script_at(definition.file, definition.range.start)?;
-        if let Some(member) = script
-            .members
-            .iter()
-            .find(|item| crate::navigation::same(&item.symbol, symbol))
+        if let Some(id) = view.analysis.definition_id(*definition)
+            && let Some(member) = view.analysis.member(id)
         {
             return match member.kind {
                 MemberKind::Function { event, global, .. } => Some((event, global)),
