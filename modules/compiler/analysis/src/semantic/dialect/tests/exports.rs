@@ -87,6 +87,36 @@ fn editor_only_names_are_reserved_for_papyrus_descendants_without_being_exported
 }
 
 #[test]
+fn intermediate_private_members_cannot_mask_an_ancestor_contract() {
+    let property = "ScriptName Base\nInt Property Slot Auto\n";
+    let function = "ScriptName Base\nFunction Slot()\nEndFunction\n";
+    for (base, middle, child, expected) in [
+        (
+            property,
+            "fn Slot() {}",
+            "export property Slot:Bool;",
+            "folio.property-override",
+        ),
+        (
+            function,
+            "property Slot:Int;",
+            "export fn Slot() {}",
+            "folio.override-required",
+        ),
+    ] {
+        let middle = format!("script Middle:Base; {middle}");
+        let child = format!("script Child:Middle; {child}");
+        let view = host(&[base, &middle, &child]).view();
+        assert!(
+            codes(&view, 1).is_empty(),
+            "{:?}",
+            view.diagnostics(FileId(1))
+        );
+        assert_eq!(codes(&view, 2), [expected]);
+    }
+}
+
+#[test]
 fn export_collisions_include_parents_editor_names_and_parameter_labels() {
     for source in [
         "script B: A { export fn go(): Int => 2; } script A { export fn Go(): Int => 1; }",

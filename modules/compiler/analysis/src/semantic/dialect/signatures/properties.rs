@@ -167,13 +167,9 @@ impl<'a> Collector<'a, '_> {
                 "a manual property cannot have a storage initializer",
             );
         }
-        if let Some(parent) = self
-            .world
-            .exact_script(part.name())
-            .and_then(|script| script.parent.as_deref())
-            && let Some(base) = self.world.entry(parent, &member.name.text, false)
-            && base.info.kind == MemberKind::Property
-            && base.access != Access::Private
+        if let Some(base) =
+            self.world
+                .inherited_contract(part.name(), &member.name.text, MemberNamespace::Property)
         {
             self.facts.conflict(
                 at,

@@ -1,5 +1,34 @@
 //! Inheritance, engine event contracts and state dispatch have separate rules.
-use super::{Access, Entry, Facts, MemberInfo, MemberKind, Part, World, ast};
+use super::{Access, Entry, Facts, MemberInfo, MemberKind, MemberNamespace, Part, World, ast, key};
+
+impl World {
+    /// Private names and declarations in other runtime namespaces cannot
+    /// hide an ancestor contract, even if ordinary source lookup stops there.
+    pub(super) fn inherited_contract(
+        &self,
+        owner: &str,
+        name: &str,
+        namespace: MemberNamespace,
+    ) -> Option<Entry> {
+        let parent = self.exact_script(owner)?.parent.as_deref()?;
+        let folded = key(name);
+        for script in super::super::world::lineage(self, parent) {
+            if let Some(unit) = self.folio.units.get(&script.name) {
+                if let Some(entry) = unit.names.members.get(name)
+                    && entry.access != Access::Private
+                    && entry.info.kind.namespace() == namespace
+                {
+                    return Some(entry.clone());
+                }
+            } else if let Some(info) = script.members.in_namespace(namespace).get(&folded)
+                && info.name == name
+            {
+                return Some(Entry::papyrus(script, info));
+            }
+        }
+        None
+    }
+}
 
 fn same_signature(left: &MemberInfo, right: &MemberInfo) -> bool {
     left.kind == right.kind
@@ -53,11 +82,7 @@ pub(super) fn callable(
     let name = info.name.as_str();
     let event = info.kind == MemberKind::Event;
     let access = explicit.unwrap_or(Access::Private);
-    let script = world.exact_script(owner);
-    let parent = script.and_then(|s| s.parent.as_deref());
-    let inherited = parent
-        .and_then(|s| world.entry(s, name, true))
-        .filter(|base| base.callable() && base.access != Access::Private);
+    let inherited = world.inherited_contract(owner, name, MemberNamespace::Callable);
     let local = world.folio.units[owner]
         .names
         .members
