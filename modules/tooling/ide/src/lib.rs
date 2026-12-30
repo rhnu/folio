@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use folio_hir::Type;
+use folio_hir::{SourceLanguage, Type};
 use folio_source::{FileId, LineIndex, SourceSpan, TextRange};
 
 mod assist;
@@ -19,7 +19,9 @@ pub use snapshot::IdeSnapshot;
 mod presentation;
 mod rename;
 mod symbols;
-pub use assist::{CompletionItem, InlayHint, completion, completion_hover, inlay_hints};
+pub use assist::{
+    CompletionItem, CompletionTarget, InlayHint, completion, completion_hover, inlay_hints,
+};
 pub use external::{ExternalSource, symbol_script};
 pub use language_help::LanguageHelp;
 pub use navigation::{
@@ -328,8 +330,37 @@ impl Documents {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TypeInfo {
+    /// A binding without a type annotation, including destructured names.
+    Inferred(Type),
+    /// A Form declaration specifies the target, but each read can fail.
+    Read(Type),
+    /// A use with a different type from its declaration, e.g. after a guard.
+    Here(Type),
+}
+
+impl TypeInfo {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Inferred(_) => "Inferred type",
+            Self::Read(_) => "Read type",
+            Self::Here(_) => "Type here",
+        }
+    }
+
+    pub fn value(&self) -> String {
+        match self {
+            Self::Inferred(ty) | Self::Read(ty) | Self::Here(ty) => display_type(ty),
+        }
+    }
+}
+
+/// Declaration, documentation and use-site information shared by editor views.
+/// The source language follows the declaration, even across language boundaries.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Hover {
-    pub content: String,
+    pub source: SourceLanguage,
+    pub type_info: Option<TypeInfo>,
     pub symbol: Option<folio_hir::Symbol>,
     pub declaration: String,
     pub documentation: Option<String>,
@@ -375,7 +406,6 @@ pub fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover> {
             && fact.ty != Type::Error
         {
             result.declaration = format!("{} {}", display_type(&fact.ty), result.declaration);
-            result.content = result.declaration.clone();
         }
         return Some(result);
     }
@@ -412,6 +442,21 @@ pub fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover> {
     semantic_hover(view, file, byte)
 }
 
+fn script_hover(span: SourceSpan, name: &str, parent: Option<&str>) -> Hover {
+    let parent = parent.map_or(String::new(), |parent| format!(" extends {parent}"));
+    Hover {
+        symbol: None,
+        declaration: format!("script {name}{parent}"),
+        documentation: None,
+        language: None,
+        details: Vec::new(),
+        source: SourceLanguage::default(),
+        type_info: None,
+        span: Some(span),
+        owner_script: Some(name.into()),
+    }
+}
+
 /// Recover typed hover when no declaration or language catalog entry handled the token.
 fn semantic_hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover> {
     let script = view.analysis.hir(file)?;
@@ -419,35 +464,17 @@ fn semantic_hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover
         && name.span.range.start <= byte
         && byte < name.span.range.end
     {
-        let parent = script
-            .parent
-            .as_ref()
-            .map_or(String::new(), |parent| format!(" extends {}", parent.text));
-        return Some(Hover {
-            symbol: None,
-            declaration: format!("script {}{parent}", name.text),
-            documentation: None,
-            language: None,
-            details: Vec::new(),
-            content: format!("script {}{parent}", name.text),
-            span: Some(name.span),
-            owner_script: Some(name.text.clone()),
-        });
+        return Some(script_hover(
+            name.span,
+            &name.text,
+            script.parent.as_ref().map(|p| p.text.as_str()),
+        ));
     }
     if let Some(parent) = &script.parent
         && parent.span.range.start <= byte
         && byte < parent.span.range.end
     {
-        return Some(Hover {
-            symbol: None,
-            declaration: format!("script {}", parent.text),
-            documentation: None,
-            language: None,
-            details: Vec::new(),
-            content: format!("script {}", parent.text),
-            span: Some(parent.span),
-            owner_script: Some(parent.text.clone()),
-        });
+        return Some(script_hover(parent.span, &parent.text, None));
     }
     if let Some(declaration) = script.declarations.iter().find(|declaration| {
         declaration.span.range.start <= byte && byte < declaration.span.range.end
@@ -455,26 +482,18 @@ fn semantic_hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover
         let content = symbols::describe_symbol(&script, &declaration.symbol, &declaration.ty);
         return Some(Hover {
             symbol: Some(declaration.symbol.clone()),
-            declaration: content.clone(),
+            declaration: content,
             documentation: None,
             language: None,
             details: Vec::new(),
-            content,
+            source: SourceLanguage::default(),
+            type_info: None,
             span: Some(declaration.span),
             owner_script: symbols::owner_script(&declaration.symbol),
         });
     }
     if let Some((name, span)) = symbols::script_reference(view, file, byte) {
-        return Some(Hover {
-            symbol: None,
-            declaration: format!("script {name}"),
-            documentation: None,
-            language: None,
-            details: Vec::new(),
-            content: format!("script {name}"),
-            span: Some(span),
-            owner_script: Some(name),
-        });
+        return Some(script_hover(span, &name, None));
     }
     if let Some(hover) = state_hover(view, file, byte, &script) {
         return Some(hover);
@@ -501,11 +520,12 @@ fn semantic_hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover
         .map_or(fact.span, |binding| binding.name.span);
     Some(Hover {
         symbol: fact.binding.as_ref().map(|binding| binding.symbol.clone()),
-        declaration: content.clone(),
+        declaration: content,
         documentation: None,
         language: None,
         details: Vec::new(),
-        content,
+        source: SourceLanguage::default(),
+        type_info: None,
         span: Some(span),
         owner_script: fact
             .binding
@@ -542,7 +562,8 @@ fn state_hover(
             if range.start <= byte && byte < range.end {
                 let declaration = folio_papyrus::declaration_header(&node);
                 return Some(Hover {
-                    content: declaration.clone(),
+                    source: SourceLanguage::default(),
+                    type_info: None,
                     declaration,
                     documentation: folio_papyrus::declaration_documentation(&node),
                     language: None,

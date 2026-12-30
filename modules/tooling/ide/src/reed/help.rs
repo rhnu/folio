@@ -127,12 +127,12 @@ pub(super) fn at(token: &SyntaxToken, file: FileId) -> Option<Hover> {
         }
     }
     Some(Hover {
-        content: declaration.clone(),
+        source: SourceLanguage::Reed,
+        type_info: None,
         declaration,
         symbol: None,
         documentation: Some(entry.description.into()),
         language: Some(LanguageHelp {
-            source: SourceLanguage::Reed,
             example: (!literal).then_some(entry.example),
             reference_url: "https://github.com/RhNu/Folio/blob/main/docs/reed.md",
         }),

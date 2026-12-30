@@ -121,9 +121,8 @@ pub(super) fn hover_text(
     settings: &settings::EditorSettings,
     markdown: bool,
     links: &[String],
-    language: SourceLanguage,
 ) -> String {
-    let language = item.language.as_ref().map_or(language, |help| help.source);
+    let language = item.source;
     let mut context =
         item.owner_script
             .clone()
@@ -159,6 +158,13 @@ pub(super) fn hover_text(
     } else {
         item.declaration.clone()
     });
+    if let Some(ty) = &item.type_info {
+        header.push(if markdown {
+            format!("**{}**  {}", ty.label(), prose(&ty.value()))
+        } else {
+            format!("{}  {}", ty.label(), ty.value())
+        });
+    }
     // VS Code's rule has a negative bottom margin; keep it away from the code block.
     let mut sections = vec![header.join("\n\n")];
     if settings.hover.documentation
@@ -183,7 +189,7 @@ pub(super) fn hover_text(
                 });
             }
             text.push_str("\n\n");
-            append_reference(&mut text, help, markdown);
+            append_reference(&mut text, help, language, markdown);
         }
         sections.push(text);
     }
@@ -209,8 +215,13 @@ pub(super) fn hover_text(
 }
 
 /// Append a trusted reference using the client's supported prose format.
-fn append_reference(text: &mut String, help: &folio_ide::LanguageHelp, markdown: bool) {
-    let label = match help.source {
+fn append_reference(
+    text: &mut String,
+    help: &folio_ide::LanguageHelp,
+    language: SourceLanguage,
+    markdown: bool,
+) {
+    let label = match language {
         SourceLanguage::Papyrus(PapyrusDialect::Skyrim) => "Creation Kit reference (Skyrim)",
         SourceLanguage::Reed => "Reed language guide",
     };

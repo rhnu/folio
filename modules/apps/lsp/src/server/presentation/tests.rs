@@ -12,12 +12,12 @@ fn trusted_markdown_treats_documentation_as_prose() {
 #[test]
 fn reed_help_uses_its_own_fences_and_guide_in_a_papyrus_project() {
     let hover = folio_ide::Hover {
-        content: "defer".into(),
+        source: SourceLanguage::Reed,
+        type_info: None,
         symbol: None,
         declaration: "defer".into(),
         documentation: Some("Runs cleanup.".into()),
         language: Some(folio_ide::LanguageHelp {
-            source: SourceLanguage::Reed,
             example: Some("defer { Close(); }"),
             reference_url: "https://example.org/reed",
         }),
@@ -27,14 +27,7 @@ fn reed_help_uses_its_own_fences_and_guide_in_a_papyrus_project() {
     };
     let mut settings = settings::EditorSettings::default();
     let render = |markdown, settings: &settings::EditorSettings| {
-        hover_text(
-            &hover,
-            None,
-            settings,
-            markdown,
-            &[],
-            SourceLanguage::Papyrus(PapyrusDialect::Skyrim),
-        )
+        hover_text(&hover, None, settings, markdown, &[])
     };
     let text = render(true, &settings);
     assert!(text.starts_with("Reed\n\n~~~reed\ndefer\n~~~"));

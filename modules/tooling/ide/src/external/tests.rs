@@ -173,3 +173,25 @@ fn flag_spellings_remain_navigable_only_in_type_and_script_positions() {
         );
     }
 }
+
+#[test]
+fn direct_dependency_parameter_uses_the_correct_callable_and_span() {
+    let text =
+        "ScriptName Api\nFunction Other(Int count) Native\nFunction Fetch(Int count = 1) Native\n";
+    let symbol = Symbol::Parameter {
+        owner: Box::new(Symbol::Member {
+            namespace: MemberNamespace::Callable,
+            script: "Api".into(),
+            name: "Fetch".into(),
+        }),
+        name: "count".into(),
+    };
+    let range = external_declaration_range(text, &symbol, PapyrusDialect::Skyrim).unwrap();
+    assert_eq!(range.start, text.rfind("count").unwrap());
+    let view = crate::tests::project(&[("Main", "ScriptName Main\n")]);
+    let src = ExternalSource::psc("Api", text.into());
+    assert_eq!(
+        src.symbol_at(&view, range.start, PapyrusDialect::Skyrim),
+        Some(symbol)
+    );
+}

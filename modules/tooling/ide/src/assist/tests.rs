@@ -272,7 +272,10 @@ fn completion_merges_keywords_in_order_and_retains_semantic_collisions() {
         .iter()
         .find(|item| item.label.eq_ignore_ascii_case("While"))
         .unwrap();
-    assert!(matches!(item.symbol, Some(Symbol::Local { .. })));
+    assert!(matches!(
+        item.target.as_ref().map(|t| &t.symbol),
+        Some(Symbol::Local { .. })
+    ));
     assert!(items.iter().any(|item| item.label == "Auto State"));
     assert!(items.iter().any(|item| item.label == "Alpha"));
     assert!(items.iter().any(|item| item.label == "Zulu"));

@@ -121,7 +121,7 @@ impl QueryContext {
             let (item, range) = source.hover(view, byte, dialect)?;
             (item, folio_ide::range(source.text(), range, self.encoding)?)
         };
-        let (origin, language) = self.hover_context(&item);
+        let origin = self.hover_origin(&item);
         let links = if self.settings.hover.details {
             item.symbol
                 .as_ref()
@@ -131,17 +131,14 @@ impl QueryContext {
         };
         Some(json!({
             "contents":{"kind":if self.markdown { "markdown" } else { "plaintext" },
-                "value":presentation::hover_text(&item,origin.as_deref(),&self.settings,self.markdown,&links,language)},
+                "value":presentation::hover_text(&item,origin.as_deref(),&self.settings,self.markdown,&links)},
             "range":range_json(range)
         }))
     }
 
     /// The provider belongs to the main script, but a displayed declaration can
     /// come from another physical impl or from a module with no runtime provider.
-    pub(super) fn hover_context(
-        &self,
-        item: &folio_ide::Hover,
-    ) -> (Option<String>, SourceLanguage) {
+    pub(super) fn hover_origin(&self, item: &folio_ide::Hover) -> Option<String> {
         let view = &self.project.view;
         let resolved = &self.project.resolved;
         if let Some(at) = item
@@ -164,13 +161,11 @@ impl QueryContext {
                     name.display()
                 )
             });
-            return (origin, SourceLanguage::Reed);
+            return origin;
         }
-        let origin = item
-            .owner_script
+        item.owner_script
             .as_ref()
-            .and_then(|owner| requests::symbol_origin(resolved.metadata(), owner));
-        (origin, SourceLanguage::Papyrus(resolved.context().dialect))
+            .and_then(|owner| requests::symbol_origin(resolved.metadata(), owner))
     }
 
     fn hover_links(&self, params: &Value, symbol: &Symbol) -> Vec<String> {

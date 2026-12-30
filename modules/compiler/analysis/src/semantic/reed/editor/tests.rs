@@ -1,3 +1,4 @@
+use folio_hir::{MemberNamespace, Symbol, Type};
 use folio_source::{FileId, Revision};
 
 use crate::{AnalysisHost, AnalysisView, InputEdit, SourceContent, SourceLanguage};
@@ -90,6 +91,81 @@ fn globals_hide_instance_members_and_include_accessible_constants() {
         names(&view, file, source.rfind("Field").unwrap(), "F"),
         ["Fetch", "Field", "Fixed", "Foo"]
     );
+}
+
+#[test]
+fn papyrus_callables_coexist_with_properties_and_locals_shadow_both() {
+    let source = "script User: Api; fn Use(target: Api) {
+        target.Ready(1); target.Ready = true;
+        let Ready = 3; let value = Ready;
+    }";
+    let bundle = folio_format_declarations::decode(br#"{
+        "format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"test"},
+        "scripts":[{"name":"Api","members":[
+            {"name":"Ready","kind":"property","ty":"Bool","access":{"kind":"auto"}},
+            {"name":"Ready","kind":"function","return_type":"Int","parameters":[{"name":"count","ty":"Int"}]}
+        ]}]
+    }"#).unwrap();
+    let mut host = AnalysisHost::new();
+    host.set_external_declarations(vec![bundle]);
+    let file = FileId(0);
+    host.apply_batch([InputEdit::Upsert {
+        file,
+        revision: Revision(1),
+        source: SourceContent::Text(source.into(), SourceLanguage::Reed),
+    }])
+    .unwrap();
+    let view = host.view();
+    let options = |at| {
+        view.completion_candidates(file, at, None, "Re", &|| false)
+            .unwrap()
+    };
+    let reads = options(source.find("Ready(").unwrap() + 2);
+    assert_eq!(reads.len(), 2);
+    for namespace in [MemberNamespace::Callable, MemberNamespace::Property] {
+        assert!(
+            reads
+                .iter()
+                .any(|c| matches!(c.symbol, Symbol::Member { namespace: n, .. } if n == namespace))
+        );
+    }
+    let writes = options(source.find("Ready = true").unwrap() + 2);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].ty, Type::Bool);
+    let local = options(source.rfind("Ready;").unwrap() + 2);
+    assert_eq!(local.len(), 1);
+    assert!(matches!(local[0].symbol, Symbol::Local { .. }));
+}
+
+#[test]
+fn called_result_accounts_for_native_virtual_and_direct_parent_dispatch() {
+    let api = "script Base; export fn Values(): Int[] => new Int[1];
+        export native global fn Vendor(): Int[];
+        export global fn Visible(): Int[] => new Int[1];";
+    let source = "script Child: Base; fn Use() {
+        Values(); parent.Values(); Base.Vendor(); Base.Visible();
+    }";
+    let view = view(&[api, source]);
+    let expect = |location: &str, name: &str, nullable: bool| {
+        let options = view
+            .completion_candidates(
+                FileId(1),
+                source.find(location).unwrap() + location.len(),
+                None,
+                "V",
+                &|| false,
+            )
+            .unwrap();
+        let item = options
+            .iter()
+            .find(|c| c.spelling.as_deref() == Some(name))
+            .unwrap();
+        assert_eq!(matches!(item.ty, Type::Nullable(_)), nullable);
+    };
+    expect("V", "Values", true);
+    expect("parent.V", "Values", false);
+    expect("Base.V", "Vendor", true);
+    expect("Base.V", "Visible", false);
 }
 
 #[test]

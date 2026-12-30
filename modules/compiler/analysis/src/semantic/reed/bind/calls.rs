@@ -3,9 +3,8 @@
 use folio_hir::{Argument, CallTarget, Dispatch};
 
 use super::{
-    super::{Access, Import},
-    Binder, Binding, E, Entry, ExprId, ParameterDefault, ReceiverKind, SourceSpan, Symbol, Type,
-    ast, display, reference,
+    super::Import, Binder, Binding, E, Entry, ExprId, ParameterDefault, ReceiverKind, SourceSpan,
+    Symbol, Type, ast, display, reference,
 };
 
 struct Callable {
@@ -453,10 +452,7 @@ impl Binder<'_> {
                 _ => Dispatch::Method { receiver },
             }
         };
-        // A Papyrus override may return None even if this implementation
-        // proves its result is present. A direct parent call bypasses overrides.
-        let foreign_result = entry.info.native
-            || (entry.access == Access::Export && matches!(dispatch, Dispatch::Method { .. }));
+        let foreign_result = entry.foreign_result(kind);
         Some(Callable {
             name: entry.runtime().to_owned(),
             symbol: entry.symbol,

@@ -9,6 +9,7 @@ use crate::{
 };
 
 mod language;
+mod presentation;
 
 #[test]
 fn enum_variants_keep_their_definition_and_type_through_aliases() {
@@ -80,7 +81,9 @@ fn typed_form_hover_and_navigation_show_the_record_and_nullable_read() {
         info.declaration,
         r#"form Shield: Spell = "Magic.esp" @ 0x801"#
     );
-    assert!(info.details.iter().any(|text| text.contains("Spell?")));
+    assert!(
+        matches!(info.type_info, Some(crate::TypeInfo::Read(ref ty)) if crate::display_type(ty) == "Spell?")
+    );
     assert!(
         semantic_tokens(&view, file)
             .iter()
@@ -511,7 +514,7 @@ fn array_operations_keep_their_receiver_type_for_hover() {
     let view = sources(&[source]);
     let find = hover(&view, FileId(0), source.find("Find").unwrap()).unwrap();
     let length = hover(&view, FileId(0), source.find("Length").unwrap()).unwrap();
-    assert!(find.declaration.contains("Int akElement"));
+    assert!(find.declaration.contains("akElement: Int"));
     assert!(length.declaration.contains("Length"));
 }
 
@@ -527,8 +530,8 @@ fn object_array_search_shows_nullable_elements_only_in_reed() {
         (papyrus, SourceLanguage::default()),
     ]);
     for (file, source, method, element) in [
-        (FileId(0), reed, "RFind", "Actor? akElement"),
-        (FileId(0), reed, "Find", "Actor? akElement"),
+        (FileId(0), reed, "RFind", "akElement: Actor?"),
+        (FileId(0), reed, "Find", "akElement: Actor?"),
         (FileId(1), papyrus, "Find", "Actor akElement"),
     ] {
         let at = source.find(&format!(".{method}(")).unwrap() + 1;

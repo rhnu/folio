@@ -37,7 +37,7 @@ fn hover_and_signature_include_names_and_parameters() {
     let hover = crate::hover(&view, file, declaration).expect("validated semantic index");
     assert!(
         hover
-            .content
+            .declaration
             .contains("Int Function Sum(Int left, Int right)")
     );
     let reference = text.rfind("Sum(").expect("validated semantic index");
@@ -46,7 +46,7 @@ fn hover_and_signature_include_names_and_parameters() {
     assert!(
         crate::hover(&view, file, reference)
             .expect("validated semantic index")
-            .content
+            .declaration
             .contains("Sum(Int left, Int right)")
     );
     let cursor = text.find("2)").expect("validated semantic index");

@@ -10,8 +10,8 @@ use folio_format_declarations::MemberKind;
 use folio_hir::{
     Binding, Body, BodyNodes, Constant, ConstantValue, DeclarationFact, ExprId, ExpressionFact,
     ExpressionKind, InlinePolicy, MemberFact, MemberId, MemberKind as HirMemberKind,
-    MemberNamespace, NameRef, OwnerId, ParameterDefault, ParameterFact, Script, StateFact,
-    Statement, Symbol, Type,
+    MemberNamespace, NameRef, OwnerId, ParameterDefault, ParameterFact, ReceiverKind, Script,
+    StateFact, Statement, Symbol, Type,
 };
 use folio_reed as ast;
 use folio_source::{FileId, SourceSpan, TextRange};
@@ -96,6 +96,12 @@ impl Entry {
 
     fn external_callback(&self) -> bool {
         self.access == Access::Export && self.callable() && !self.info.global
+    }
+
+    /// A Papyrus override may return None even when the declaration promises
+    /// a value. Direct parent calls bypass overrides, but may still be native.
+    fn foreign_result(&self, receiver: Option<ReceiverKind>) -> bool {
+        self.info.native || (self.external_callback() && receiver != Some(ReceiverKind::Parent))
     }
 
     fn visible(&self, caller: &str) -> bool { self.access.visible(self.owner(), caller) }

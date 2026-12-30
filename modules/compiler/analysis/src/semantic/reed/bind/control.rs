@@ -4,11 +4,12 @@ use folio_hir::StmtId;
 
 use super::{
     Binder, Binding, DeclarationFact, E, ExprId, NameRef, Op, Place, SourceSpan, Statement, Symbol,
-    Type, ast, base, display, nullable, places::Access, types,
+    TextRange, Type, ast, base, display, nullable, places::Access, types,
 };
 
 #[derive(Clone, Copy)]
 pub(super) struct Safe<'a> {
+    range: TextRange,
     receiver: &'a ast::Expr,
     name: &'a ast::Name,
     arguments: Option<&'a [ast::Argument]>,
@@ -28,6 +29,7 @@ pub(super) fn safe_operation(expr: &ast::Expr) -> Option<Safe<'_>> {
         return None;
     };
     Some(Safe {
+        range: expr.range,
         receiver,
         name,
         arguments,
@@ -379,10 +381,12 @@ impl Binder<'_> {
             return self.missing(at);
         };
         let before = self.flow.clone();
+        // The guarded operation ends before a following ?? fallback.
+        let site = self.at(operation.range);
         let success = if let Some(args) = operation.arguments {
-            self.call(Some(present), operation.name, args, at)
+            self.call(Some(present), operation.name, args, site)
         } else {
-            self.member(present, operation.name, at, Access::Read)
+            self.member(present, operation.name, site, Access::Read)
         };
         let yes_ty = self.ty(success);
         let yes_flow = std::mem::replace(&mut self.flow, before);

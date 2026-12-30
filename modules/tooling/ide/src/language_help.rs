@@ -11,7 +11,6 @@ mod catalog;
 /// Trusted language examples and reference URLs, separate from user-authored prose.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LanguageHelp {
-    pub source: SourceLanguage,
     pub example: Option<&'static str>,
     pub reference_url: &'static str,
 }
@@ -103,12 +102,12 @@ pub(crate) fn at(token: &SyntaxToken, dialect: PapyrusDialect) -> Option<(Hover,
     );
     Some((
         Hover {
-            content: declaration.clone(),
+            source: SourceLanguage::Papyrus(dialect),
+            type_info: None,
             symbol: None,
             declaration,
             documentation: Some(entry.description.into()),
             language: Some(LanguageHelp {
-                source: SourceLanguage::Papyrus(dialect),
                 example: if literal.is_some() {
                     None
                 } else {
@@ -159,7 +158,7 @@ fn negative_literal(literal: &SyntaxNode) -> Option<TextRange> {
 }
 
 /// The parser keeps flag words as Ident tokens, just like declaration names.
-fn standard_flag(token: &SyntaxToken, flag: &StandardFlag) -> bool {
+pub(crate) fn standard_flag(token: &SyntaxToken, flag: &StandardFlag) -> bool {
     let Some(parent) = token.parent() else {
         return false;
     };

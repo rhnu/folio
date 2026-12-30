@@ -484,6 +484,7 @@ dependencies = [
  "folio-profiles",
  "folio-reed",
  "folio-source",
+ "rowan",
  "serde",
  "tracing",
 ]

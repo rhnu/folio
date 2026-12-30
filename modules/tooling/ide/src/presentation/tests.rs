@@ -119,7 +119,7 @@ fn external_manual_property_hover_includes_known_accessor_shapes() {
 fn virtual_declarations_retain_exact_name_ranges_for_unknown_callable() {
     let view = external();
     let document = declaration_document(&view, "Api").unwrap();
-    assert_eq!(document.declarations.len(), 2);
+    assert_eq!(document.declarations.len(), 3);
     for (symbol, range) in &document.declarations {
         assert_eq!(
             &document.text[range.start..range.end],

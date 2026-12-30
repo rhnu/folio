@@ -149,12 +149,12 @@ pub(crate) fn import_alias(view: &IdeSnapshot, at: SourceSpan, definition: Sourc
 
 /// Extract a declaration without rewriting source identifiers into backend names.
 /// Nested parameter defaults and types are part of the header.
-fn header(parse: &Parse, source: &str, range: TextRange) -> Option<String> {
+fn declaration_node(parse: &Parse, range: TextRange) -> Option<folio_reed::SyntaxNode> {
     let token = parse
         .syntax()
         .token_at_offset(range.start.try_into().ok()?)
         .right_biased()?;
-    let node = token.parent()?.ancestors().find(|node| {
+    token.parent()?.ancestors().find(|node| {
         matches!(
             node.kind(),
             K::ScriptDecl
@@ -174,17 +174,60 @@ fn header(parse: &Parse, source: &str, range: TextRange) -> Option<String> {
                 | K::Parameter
                 | K::ImportDecl
         )
-    })?;
+    })
+}
+
+/// Only the declaration itself contributes to the preview, never an accessor body.
+fn header(node: &folio_reed::SyntaxNode, source: &str) -> Option<String> {
     let start = usize::from(node.text_range().start());
+    let constant = matches!(node.kind(), K::BindingDecl | K::LocalStmt)
+        && node
+            .children_with_tokens()
+            .any(|it| it.kind() == K::Ident && it.as_token().is_some_and(|t| t.text() == "const"));
     let end = node
         .children_with_tokens()
         .find(|child| {
             matches!(child.kind(), K::Block | K::Arrow | K::LBrace | K::Semicolon)
                 || (child.kind() == K::Equals
+                    && !constant
                     && !matches!(node.kind(), K::Parameter | K::Variant | K::FormDecl))
         })
         .map_or(node.text_range().end(), |item| item.text_range().start());
-    Some(source.get(start..usize::from(end))?.trim().to_owned())
+    let mut result = source.get(start..usize::from(end))?.trim().to_owned();
+    if node.kind() == K::PropertyDecl {
+        let mut accessors = node
+            .children()
+            .filter(|child| child.kind() == K::Accessor)
+            .filter_map(|child| header(&child, source))
+            .collect::<Vec<_>>();
+        if node.children_with_tokens().any(|it| it.kind() == K::Arrow) {
+            accessors.push("get".to_owned());
+        }
+        if !accessors.is_empty() {
+            result.push_str(" { ");
+            result.push_str(&accessors.join("; "));
+            result.push_str("; }");
+        }
+    }
+    Some(result)
+}
+
+/// Unannotated declarations that have a source-level type to show. Parameter
+/// types and types nested inside initializers belong to separate syntax nodes.
+fn inferred_position(node: &folio_reed::SyntaxNode, at: SourceSpan) -> Option<usize> {
+    if node.children().any(|c| c.kind() == K::TypeRef) {
+        return None;
+    }
+    match node.kind() {
+        K::FunctionDecl => node
+            .children()
+            .find(|c| c.kind() == K::ParameterList)
+            .and_then(|params| params.last_token())
+            .filter(|token| token.kind() == K::RParen)
+            .map(|token| token_range(&token).end),
+        K::LetCondition | K::LocalStmt | K::BindingDecl | K::ForStmt => Some(at.range.end),
+        _ => None,
+    }
 }
 
 pub(crate) fn parameter_label(
@@ -195,9 +238,8 @@ pub(crate) fn parameter_label(
     let parse = view.reed_parse(parameter.span.file)?;
     view.definition_id(member.span)?;
     header(
-        &parse,
+        &declaration_node(&parse, parameter.span.range)?,
         view.text(parameter.span.file)?,
-        parameter.span.range,
     )
 }
 
@@ -212,32 +254,62 @@ pub(crate) fn source_hover(
         .reed_occurrences(at.file)
         .iter()
         .find(|item| item.span == at && item.declaration);
-    let declaration = header(parse, view.analysis.text(at.file)?, at.range)?;
+    let node = declaration_node(parse, at.range)?;
+    let mut declaration = header(&node, view.analysis.text(at.file)?)?;
     let owner_script = parse
         .fragments
         .iter()
         .find(|f| f.range.start <= at.range.start && at.range.end <= f.range.end)
         .map(|f| f.name.text.clone());
-    let mut details = Vec::new();
+    let mut type_info = None;
     if let Some(fact) = definition
         && !matches!(fact.ty, Type::Error | Type::Void | Type::None)
-        && !matches!(
-            symbol,
-            Symbol::Script(_) | Symbol::SelfReceiver { .. } | Symbol::Enum { .. }
-        )
     {
-        details.push(format!("Type: {}", display_type(&fact.ty)));
+        if matches!(symbol, Symbol::Form { .. }) {
+            type_info = Some(crate::TypeInfo::Read(fact.ty.clone()));
+        } else if inferred_position(&node, at).is_some() {
+            if node.kind() == K::FunctionDecl {
+                declaration.push_str(": ");
+                declaration.push_str(&display_type(&fact.ty));
+            } else {
+                type_info = Some(crate::TypeInfo::Inferred(fact.ty.clone()));
+            }
+        }
     }
     Some(Hover {
-        content: declaration.clone(),
+        source: folio_hir::SourceLanguage::Reed,
+        type_info,
         declaration,
         documentation: None,
         language: None,
         symbol: Some(symbol.clone()),
-        details,
+        details: Vec::new(),
         owner_script,
         span: Some(at),
     })
+}
+
+/// Keep the source contract intact when the compiler narrows a binding or
+/// treats a foreign reference as nullable at this call site.
+pub(crate) fn at_use(item: &mut Hover, view: &AnalysisView, ty: &Type) {
+    if matches!(ty, Type::Void | Type::Error | Type::None)
+        || matches!(
+            item.symbol,
+            Some(Symbol::Intrinsic { .. } | Symbol::Enum { .. } | Symbol::Script(_))
+        )
+    {
+        return;
+    }
+    let differs = match item.source {
+        folio_hir::SourceLanguage::Reed => item
+            .span
+            .and_then(|at| view.type_at(at.file, at.range.start))
+            .is_some_and(|declared| declared != *ty),
+        folio_hir::SourceLanguage::Papyrus(_) => matches!(ty, Type::Nullable(_)),
+    };
+    if differs {
+        item.type_info = Some(crate::TypeInfo::Here(ty.clone()));
+    }
 }
 
 pub(crate) fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover> {
@@ -255,7 +327,6 @@ pub(crate) fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hov
     if let Symbol::SelfReceiver { script } | Symbol::ParentReceiver { script } = &item.symbol {
         let mut result = help::at(&token, file)?;
         result.declaration = format!("{}: {script}", token.text());
-        result.content = result.declaration.clone();
         result.symbol = Some(item.symbol);
         return Some(result);
     }
@@ -264,15 +335,16 @@ pub(crate) fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hov
         let (body, expression) = script.expression_at(file, byte)?;
         let receiver = match expression.kind {
             ExpressionKind::Member { owner, .. }
-            | ExpressionKind::ArrayLength { array: owner, .. } => {
-                Some((&body[owner].ty, script.language))
-            },
+            | ExpressionKind::ArrayLength { array: owner, .. } => Some(&body[owner].ty),
             _ => None,
         };
-        crate::presentation::intrinsic_hover(name, receiver)?
+        crate::presentation::intrinsic_in(name, receiver, script.language)?
     } else {
         crate::presentation::hover_at_definition(view, &item.symbol, item.definition)?
     };
+    if let Some(ty) = view.analysis.type_at(file, byte) {
+        at_use(&mut result, &view.analysis, &ty);
+    }
     result.span = Some(item.span);
     Some(result)
 }

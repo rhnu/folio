@@ -75,7 +75,7 @@ fn signed_literal_previews_preserve_spelling_ranges_and_skip_trivia() {
         let item = inspect(needle).unwrap();
         assert_eq!(item.declaration, title);
         assert_eq!(item.details, [format!("Value of literal: {value}")]);
-        assert_eq!(item.language.unwrap().source, SourceLanguage::Reed);
+        assert_eq!(item.source, SourceLanguage::Reed);
     }
     let span = inspect("2147483648").unwrap().span.unwrap().range;
     assert_eq!(&source[span.start..span.end], "-2147483648");

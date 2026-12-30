@@ -1,12 +1,12 @@
 //! Source and portable declarations share one presentation and virtual source format.
 use std::{collections::HashMap, fmt::Write, sync::Arc};
 
-use folio_format_declarations::{Member, MemberData, PropertyAccess};
-use folio_hir::{SourceLanguage, Symbol, SymbolKey, Type};
+use folio_format_declarations::{Member, MemberData, Parameter, PropertyAccess};
+use folio_hir::{ParameterDefault, SourceLanguage, Symbol, SymbolKey, Type};
 use folio_papyrus::SyntaxKind;
 use folio_source::{LineIndex, TextRange};
 
-use crate::{Hover, IdeSnapshot, navigation::same, symbols};
+use crate::{Hover, IdeSnapshot, symbols};
 
 pub fn hover_symbol(view: &IdeSnapshot, symbol: &Symbol) -> Option<Hover> {
     if let Symbol::Intrinsic { name } = symbol {
@@ -19,41 +19,54 @@ pub(crate) fn intrinsic_hover(
     name: &str,
     receiver: Option<(&Type, SourceLanguage)>,
 ) -> Option<Hover> {
-    let signature = folio_analysis::intrinsic_signature(name, receiver)?;
+    let language = receiver.map_or_else(SourceLanguage::default, |(_, language)| language);
+    intrinsic_in(name, receiver.map(|(ty, _)| ty), language)
+}
+
+pub(crate) fn intrinsic_parameter(
+    name: &str,
+    ty: &Type,
+    default: &ParameterDefault,
+    language: SourceLanguage,
+) -> String {
+    let value = default
+        .literal()
+        .map_or(String::new(), |value| format!(" = {value}"));
+    let ty = crate::display_type(ty);
+    match language {
+        SourceLanguage::Reed => format!("{name}: {ty}{value}"),
+        SourceLanguage::Papyrus(_) => format!("{ty} {name}{value}"),
+    }
+}
+
+pub(crate) fn intrinsic_in(
+    name: &str,
+    receiver: Option<&Type>,
+    language: SourceLanguage,
+) -> Option<Hover> {
+    let signature = folio_analysis::intrinsic_signature(name, receiver.map(|ty| (ty, language)))?;
     let parameters = signature
         .parameters
         .iter()
-        .map(|(name, ty, default)| {
-            format!(
-                "{} {}{}",
-                crate::display_type(ty),
-                name,
-                default
-                    .literal()
-                    .map_or(String::new(), |value| format!(" = {value}"))
-            )
-        })
+        .map(|(name, ty, default)| intrinsic_parameter(name, ty, default, language))
         .collect::<Vec<_>>()
         .join(", ");
-    let declaration = if signature.callable {
-        format!(
-            "{}Function {}({parameters})",
-            if signature.result == folio_hir::Type::Void {
-                String::new()
-            } else {
-                format!("{} ", crate::display_type(&signature.result))
-            },
-            signature.name
-        )
-    } else {
-        format!(
-            "{} Property {}",
-            crate::display_type(&signature.result),
-            signature.name
-        )
+    let ty = crate::display_type(&signature.result);
+    let returns = signature.result != Type::Void;
+    let name = &signature.name;
+    let declaration = match (language, signature.callable) {
+        (SourceLanguage::Reed, true) if returns => format!("fn {name}({parameters}): {ty}"),
+        (SourceLanguage::Reed, true) => format!("fn {name}({parameters})"),
+        (SourceLanguage::Reed, false) => format!("property {name}: {ty}"),
+        (SourceLanguage::Papyrus(_), true) if returns => {
+            format!("{ty} Function {name}({parameters})")
+        },
+        (SourceLanguage::Papyrus(_), true) => format!("Function {name}({parameters})"),
+        (SourceLanguage::Papyrus(_), false) => format!("{ty} Property {name}"),
     };
     Some(Hover {
-        content: declaration.clone(),
+        source: language,
+        type_info: None,
         declaration,
         documentation: None,
         language: None,
@@ -123,6 +136,14 @@ pub(crate) fn hover_at_definition(
         if let Symbol::Script(name) | Symbol::SelfReceiver { script: name } = symbol {
             let external = view.analysis.external_script(name)?;
             (script_header(external), external.documentation.clone())
+        } else if let Symbol::Parameter { owner, name } = symbol {
+            let member = external_member(view, owner)?;
+            let parameter = member
+                .parameters()
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(name))?;
+            details.push(format!("Parameter of {}", member.name));
+            (external_parameter(parameter), None)
         } else {
             let member = external_member(view, symbol)?;
             if matches!(member.data, MemberData::UnknownCallable { .. }) {
@@ -148,7 +169,8 @@ pub(crate) fn hover_at_definition(
             (member_declaration(member), member.documentation.clone())
         };
     Some(Hover {
-        content: declaration.clone(),
+        source: SourceLanguage::default(),
+        type_info: None,
         symbol: Some(symbol.clone()),
         declaration,
         documentation,
@@ -173,11 +195,6 @@ fn source_hover(
     if let Some(parse) = view.analysis.reed_parse(file) {
         return crate::reed::source_hover(view, &parse, at, symbol);
     }
-    let script = view.analysis.script_at(file, at.range.start)?;
-    let found = script
-        .declarations
-        .iter()
-        .find(|item| at == item.span && same(&item.symbol, symbol));
     let parse = view.analysis.parse(file)?;
     let token = crate::language_help::token_at(&parse.syntax(), at.range.start)?;
     let node = token
@@ -202,13 +219,9 @@ fn source_hover(
         Symbol::Parameter { .. } => vec!["Parameter".into()],
         _ => Vec::new(),
     };
-    let content = if let Some(item) = found {
-        symbols::describe_symbol(&script, symbol, &item.ty)
-    } else {
-        declaration.clone()
-    };
     Some(Hover {
-        content,
+        source: SourceLanguage::Papyrus(parse.dialect),
+        type_info: None,
         symbol: Some(symbol.clone()),
         declaration,
         documentation,
@@ -267,35 +280,47 @@ fn script_header(script: &folio_format_declarations::Script) -> String {
     header
 }
 
-fn member_header(member: &Member) -> String {
-    let parameters = member
-        .parameters()
-        .iter()
-        .map(|parameter| {
-            let default = parameter
-                .default
-                .literal()
-                .map_or(String::new(), |value| format!(" = {value}"));
-            format!("{} {}{default}", parameter.ty, parameter.name)
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+/// Unknown defaults belong in editor signatures. Read-only PSC documents
+/// use an adjacent comment so the header still parses as source.
+#[derive(Clone, Copy)]
+enum HeaderFormat {
+    Signature,
+    Document,
+}
+
+pub(crate) fn external_parameter(parameter: &Parameter) -> String {
+    parameter_text(parameter, HeaderFormat::Signature)
+}
+
+fn parameter_text(parameter: &Parameter, format: HeaderFormat) -> String {
+    use folio_format_declarations::ParameterDefault as DefaultValue;
+    let mut text = format!("{} {}", parameter.ty, parameter.name);
+    match &parameter.default {
+        DefaultValue::Literal(value) => append_format(&mut text, format_args!(" = {value}")),
+        DefaultValue::Unknown if matches!(format, HeaderFormat::Signature) => text.push_str(" = ?"),
+        _ => {},
+    }
+    text
+}
+
+fn member_header(member: &Member, format: HeaderFormat) -> (String, Vec<TextRange>) {
+    let mut parameter_ranges = Vec::new();
     let mut header = match &member.data {
         MemberData::Function { return_type, .. } => format!(
-            "{}Function {}({parameters})",
+            "{}Function {}(",
             return_type
                 .as_ref()
                 .map_or(String::new(), |ty| format!("{ty} ")),
             member.name
         ),
         MemberData::UnknownCallable { return_type, .. } => format!(
-            "{}Callable {}({parameters})",
+            "{}Callable {}(",
             return_type
                 .as_ref()
                 .map_or(String::new(), |ty| format!("{ty} ")),
             member.name
         ),
-        MemberData::Event { .. } => format!("Event {}({parameters})", member.name),
+        MemberData::Event { .. } => format!("Event {}(", member.name),
         MemberData::Variable {
             ty,
             initial_literal,
@@ -325,6 +350,23 @@ fn member_header(member: &Member) -> String {
             )
         },
     };
+    if matches!(
+        member.data,
+        MemberData::Function { .. } | MemberData::Event { .. } | MemberData::UnknownCallable { .. }
+    ) {
+        for (index, parameter) in member.parameters().iter().enumerate() {
+            if index > 0 {
+                header.push_str(", ");
+            }
+            let start = header.len() + parameter.ty.len() + 1;
+            parameter_ranges.push(TextRange {
+                start,
+                end: start + parameter.name.len(),
+            });
+            header.push_str(&parameter_text(parameter, format));
+        }
+        header.push(')');
+    }
     if member.is_global() {
         header.push_str(" Global");
     }
@@ -341,11 +383,11 @@ fn member_header(member: &Member) -> String {
         header.push(' ');
         header.push_str(flag);
     }
-    header
+    (header, parameter_ranges)
 }
 
 fn member_declaration(member: &Member) -> String {
-    let mut declaration = member_header(member);
+    let (mut declaration, _) = member_header(member, HeaderFormat::Signature);
     if let MemberData::Property {
         ty,
         access: PropertyAccess::Manual { readable, writable },
@@ -446,7 +488,7 @@ pub(crate) fn render_document(script: &folio_format_declarations::Script) -> Dec
         append_member(
             &mut text,
             item,
-            Symbol::Member {
+            &Symbol::Member {
                 namespace: item.kind().namespace(),
                 script: script.name.clone(),
                 name: item.name.clone(),
@@ -468,7 +510,7 @@ pub(crate) fn render_document(script: &folio_format_declarations::Script) -> Dec
             append_member(
                 &mut text,
                 item,
-                Symbol::StateMember {
+                &Symbol::StateMember {
                     script: script.name.clone(),
                     state: state.name.clone(),
                     name: item.name.clone(),
@@ -492,10 +534,10 @@ fn append_documentation(text: &mut String, documentation: Option<&str>) {
 fn append_member(
     text: &mut String,
     item: &Member,
-    symbol: Symbol,
+    symbol: &Symbol,
     declarations: &mut Vec<(Symbol, TextRange)>,
 ) {
-    let header = member_header(item);
+    let (header, parameters) = member_header(item, HeaderFormat::Document);
     let prefix = match &item.data {
         MemberData::Variable { ty, .. } => ty.len() + 1,
         MemberData::Property { ty, .. } => ty.len() + 10,
@@ -509,14 +551,27 @@ fn append_member(
     if matches!(item.data, MemberData::UnknownCallable { .. }) {
         text.push_str("; ");
     }
-    let start = text.len() + prefix;
+    let offset = text.len();
+    let start = offset + prefix;
     declarations.push((
-        symbol,
+        symbol.clone(),
         TextRange {
             start,
             end: start + item.name.len(),
         },
     ));
+    for (parameter, range) in item.parameters().iter().zip(parameters) {
+        declarations.push((
+            Symbol::Parameter {
+                owner: Box::new(symbol.clone()),
+                name: parameter.name.clone(),
+            },
+            TextRange {
+                start: offset + range.start,
+                end: offset + range.end,
+            },
+        ));
+    }
     text.push_str(&header);
     text.push('\n');
     if matches!(item.data, MemberData::UnknownCallable { .. }) {

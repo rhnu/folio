@@ -7,11 +7,10 @@ fn candidates() -> Arc<Vec<folio_ide::CompletionItem>> {
         label: "Example".into(),
         detail: "Int".into(),
         kind: 6,
-        symbol: None,
+        target: None,
         replacement: TextRange { start: 0, end: 0 },
         insert_text: "Example".into(),
         documentation: None,
-        receiver: None,
     }])
 }
 

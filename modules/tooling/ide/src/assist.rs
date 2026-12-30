@@ -13,26 +13,34 @@ pub struct CompletionItem {
     pub label: String,
     pub detail: String,
     pub kind: u32,
-    pub symbol: Option<Symbol>,
+    pub target: Option<CompletionTarget>,
     pub replacement: TextRange,
     pub insert_text: String,
     pub documentation: Option<String>,
-    /// Retain the call site's slot type rules for lazy presentation of array intrinsics.
-    pub receiver: Option<(Type, SourceLanguage)>,
 }
 
-/// Expands only the selected completion into its full declaration and documentation.
+/// Facts retained with the candidate list for lazy documentation resolution.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CompletionTarget {
+    pub symbol: Symbol,
+    definition: Option<folio_source::SourceSpan>,
+    language: SourceLanguage,
+    ty: Type,
+    receiver: Option<Type>,
+}
+
 pub fn completion_hover(view: &crate::IdeSnapshot, item: &CompletionItem) -> Option<crate::Hover> {
-    let symbol = item.symbol.as_ref()?;
+    let target = item.target.as_ref()?;
+    let symbol = &target.symbol;
     tracing::debug!(?symbol, "resolving completion presentation");
     if let Symbol::Intrinsic { name } = symbol {
-        crate::presentation::intrinsic_hover(
-            name,
-            item.receiver.as_ref().map(|(ty, lang)| (ty, *lang)),
-        )
-    } else {
-        crate::hover_symbol(view, symbol)
+        return crate::presentation::intrinsic_in(name, target.receiver.as_ref(), target.language);
     }
+    let mut result = crate::presentation::hover_at_definition(view, symbol, target.definition)?;
+    if target.language == SourceLanguage::Reed {
+        crate::reed::at_use(&mut result, view.analysis(), &target.ty);
+    }
+    Some(result)
 }
 
 /// Offers selected semantic names; the checker owns scope and member precedence.
@@ -105,7 +113,13 @@ pub fn completion(
     }
     let candidates = view.completion_candidates(file, byte, receiver, prefix, cancelled)?;
     let receiver = receiver.map(|fact| (&fact.ty, script.language));
-    let mut result = present_candidates(candidates, receiver, replacement, &mut cancellation)?;
+    let mut result = present_candidates(
+        candidates,
+        script.language,
+        receiver,
+        replacement,
+        &mut cancellation,
+    )?;
     if receiver.is_none() {
         result = merge_keywords(
             result,
@@ -169,7 +183,19 @@ fn reed_completion(
             .min_by_key(|(_, fact)| fact.span.range.start)
             .map(|(_, fact)| fact)
     });
-    let candidates = view.completion_candidates(file, byte, receiver, prefix, cancelled)?;
+    let mut candidates = view.completion_candidates(file, byte, receiver, prefix, cancelled)?;
+    // Narrow only the binding that occupies this edit. Other candidates may
+    // have the same spelling in a different namespace.
+    if replacement.start < replacement.end
+        && let Some(occurrence) = view.reed_occurrences(file).iter().find(|item| {
+            item.span.range == replacement && !item.declaration && item.ty != Type::Error
+        })
+        && let Some(candidate) = candidates
+            .iter_mut()
+            .find(|c| c.symbol == occurrence.symbol && c.definition == occurrence.definition)
+    {
+        candidate.ty = occurrence.ty.clone();
+    }
     // Completion sees the source before `?.`, while the call binds to the guarded value.
     let receiver = receiver.map(|fact| match &fact.ty {
         Type::Nullable(ty) => ty.as_ref(),
@@ -177,6 +203,7 @@ fn reed_completion(
     });
     let mut result = present_candidates(
         candidates,
+        SourceLanguage::Reed,
         receiver.map(|ty| (ty, SourceLanguage::Reed)),
         replacement,
         &mut cancellation,
@@ -198,9 +225,8 @@ fn reed_completion(
             .into(),
             kind: 2,
             replacement,
-            symbol: None,
+            target: None,
             documentation: crate::reed::help::completion("rev"),
-            receiver: None,
         });
     } else if receiver_end.is_none() && parse.name_argument(replacement.start).is_none() {
         for &word in folio_reed::KEYWORDS
@@ -214,9 +240,8 @@ fn reed_completion(
                     insert_text: word.into(),
                     kind: 14,
                     replacement,
-                    symbol: None,
+                    target: None,
                     documentation: crate::reed::help::completion(word),
-                    receiver: None,
                 });
             }
         }
@@ -266,6 +291,7 @@ fn identifier_range(text: &str, byte: usize) -> TextRange {
 /// The checker selects each candidate and its namespace, including inherited SDK members.
 fn present_candidates(
     candidates: Vec<folio_analysis::CompletionCandidate>,
+    language: SourceLanguage,
     receiver: Option<(&Type, SourceLanguage)>,
     replacement: TextRange,
     cancellation: &mut Cancellation<'_>,
@@ -326,10 +352,17 @@ fn present_candidates(
                 kind,
                 detail,
                 documentation: None,
-                receiver: matches!(candidate.symbol, Symbol::Intrinsic { .. })
-                    .then(|| receiver.map(|(ty, lang)| (ty.clone(), lang)))
-                    .flatten(),
-                symbol: Some(candidate.symbol),
+                target: Some(CompletionTarget {
+                    receiver: if matches!(candidate.symbol, Symbol::Intrinsic { .. }) {
+                        receiver.map(|(ty, _)| ty.clone())
+                    } else {
+                        None
+                    },
+                    symbol: candidate.symbol,
+                    definition: candidate.definition,
+                    language,
+                    ty: candidate.ty,
+                }),
                 replacement,
             })
         })
@@ -370,11 +403,10 @@ fn merge_keywords(
                 label: keyword.into(),
                 detail: detail.into(),
                 kind: 14,
-                symbol: None,
+                target: None,
                 replacement,
                 insert_text: keyword.into(),
                 documentation: None,
-                receiver: None,
             });
         }
     }

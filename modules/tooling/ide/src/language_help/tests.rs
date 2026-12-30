@@ -34,10 +34,7 @@ fn keywords_work_case_insensitively_in_incomplete_source() {
         assert_eq!(item.declaration, title);
         assert!(item.documentation.is_some());
         assert_eq!(&text[range.start..range.end], needle);
-        assert_eq!(
-            item.language.unwrap().source,
-            SourceLanguage::Papyrus(PapyrusDialect::Skyrim)
-        );
+        assert_eq!(item.source, SourceLanguage::Papyrus(PapyrusDialect::Skyrim));
     }
 }
 

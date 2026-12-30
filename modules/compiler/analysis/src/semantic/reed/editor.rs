@@ -1,7 +1,7 @@
 //! Completion uses the source namespace before member names are encoded for Skyrim.
 use std::collections::BTreeMap;
 
-use folio_hir::ReceiverKind;
+use folio_hir::{MemberNamespace, ReceiverKind};
 
 use super::{
     super::{
@@ -10,7 +10,7 @@ use super::{
         world::lineage,
     },
     AnalysisCancelled, AnalysisView, Entry, ExpressionFact, FileId, Import, MemberKind, Scope,
-    SourceSpan, Symbol, Type, World, ast, base, checkpoint, key,
+    SourceSpan, Symbol, Type, World, ast, base, checkpoint, key, nullable,
 };
 use crate::CompletionCandidate;
 
@@ -108,7 +108,7 @@ pub(in super::super) fn completion_candidates(
         collector.locals(text, file, byte)?;
     }
     checkpoint(cancelled)?;
-    Ok(collector.names.into_values().collect())
+    Ok(collector.names.into_values().flatten().collect())
 }
 
 fn contains(span: SourceSpan, file: FileId, byte: usize) -> bool {
@@ -123,7 +123,7 @@ struct Collector<'a> {
     prefix: &'a str,
     usage: Usage,
     callbacks_only: bool,
-    names: BTreeMap<String, CompletionCandidate>,
+    names: BTreeMap<String, Vec<CompletionCandidate>>,
     cancel: Cancellation<'a>,
 }
 
@@ -136,7 +136,7 @@ impl Collector<'_> {
             self.cancel.check()?;
             self.names.insert(
                 name.clone(),
-                CompletionCandidate {
+                vec![CompletionCandidate {
                     spelling: Some(name.clone()),
                     symbol: Symbol::State {
                         script: owner.clone(),
@@ -144,7 +144,7 @@ impl Collector<'_> {
                     },
                     ty: Type::Void,
                     definition: Some(*definition),
-                },
+                }],
             );
         }
         Ok(())
@@ -259,7 +259,9 @@ impl Collector<'_> {
                 && name.starts_with(self.prefix)
             {
                 candidate.spelling = Some(name.clone());
-                self.names.entry(name.clone()).or_insert(candidate);
+                self.names
+                    .entry(name.clone())
+                    .or_insert_with(|| vec![candidate]);
             }
         }
     }
@@ -284,21 +286,40 @@ impl Collector<'_> {
             }
             self.names.insert(
                 name.into(),
-                CompletionCandidate {
+                vec![CompletionCandidate {
                     spelling: Some(name.into()),
                     symbol: local.symbol.clone(),
                     ty: local.ty.clone(),
                     definition: local.definition,
-                },
+                }],
             );
         }
         Ok(())
     }
 
+    /// A Reed declaration shadows the entire name. A Papyrus declaration
+    /// shadows only its own namespace, including across inheritance.
+    fn shadows(&self, name: &str, entry: &Entry) -> bool {
+        self.names.get(name).is_some_and(|items| {
+            items.iter().any(|item| match &item.symbol {
+                Symbol::Member {
+                    script, namespace, ..
+                } if !self.world.reed.units.contains_key(script) => {
+                    *namespace == entry.info.kind.namespace()
+                        || !matches!(
+                            namespace,
+                            MemberNamespace::Property | MemberNamespace::Callable
+                        )
+                },
+                _ => true,
+            })
+        })
+    }
+
     fn member(&mut self, name: &str, entry: &Entry, receiver: Option<ReceiverKind>, global: bool) {
         let is_global = entry.info.global || entry.constant.is_some();
         if !name.starts_with(self.prefix)
-            || self.names.contains_key(name)
+            || self.shadows(name, entry)
             || (self.callbacks_only && !entry.external_callback())
             || (global && !is_global)
             || (receiver.is_some() && global != is_global)
@@ -314,20 +335,24 @@ impl Collector<'_> {
         {
             return;
         }
-        self.names.insert(
-            name.into(),
-            CompletionCandidate {
+        let mut ty = self
+            .world
+            .reed
+            .inferred(&entry.symbol, entry.info.definition)
+            .unwrap_or(&entry.info.ty)
+            .clone();
+        if entry.foreign_result(receiver) {
+            ty = nullable(ty);
+        }
+        self.names
+            .entry(name.into())
+            .or_default()
+            .push(CompletionCandidate {
                 spelling: Some(name.into()),
                 symbol: entry.symbol.clone(),
-                ty: self
-                    .world
-                    .reed
-                    .inferred(&entry.symbol, entry.info.definition)
-                    .unwrap_or(&entry.info.ty)
-                    .clone(),
+                ty,
                 definition: entry.info.definition,
-            },
-        );
+            });
     }
 
     fn members(
@@ -361,7 +386,7 @@ impl Collector<'_> {
                     self.member(name, entry, receiver, global);
                 }
             } else {
-                for table in [&script.members.properties, &script.members.callables] {
+                for table in [&script.members.callables, &script.members.properties] {
                     for (_, info) in prefix_entries(table, &folded) {
                         self.cancel.check()?;
                         if info.name.starts_with(self.prefix) {
@@ -408,14 +433,14 @@ impl Collector<'_> {
 
     fn owner(&mut self, spelling: &str, name: &str) {
         if let Some(owner) = self.world.owner(name) {
-            self.names
-                .entry(spelling.into())
-                .or_insert_with(|| CompletionCandidate {
+            self.names.entry(spelling.into()).or_insert_with(|| {
+                vec![CompletionCandidate {
                     spelling: Some(spelling.into()),
                     symbol: owner.symbol,
                     ty: Type::Script(name.into()),
                     definition: owner.definition,
-                });
+                }]
+            });
         }
     }
 }

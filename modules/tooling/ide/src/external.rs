@@ -8,7 +8,7 @@ use folio_source::TextRange;
 
 use crate::{DeclarationDocument, Hover, IdeSnapshot, language_help, symbols::declaration_name};
 
-/// External navigation is limited to script and member identities.
+/// Resolve the selected provider for a script, member or named argument.
 pub fn symbol_script(symbol: &Symbol) -> Option<&str> {
     match symbol {
         Symbol::Script(script)
@@ -16,6 +16,7 @@ pub fn symbol_script(symbol: &Symbol) -> Option<&str> {
         | Symbol::ParentReceiver { script }
         | Symbol::Member { script, .. }
         | Symbol::StateMember { script, .. } => Some(script),
+        Symbol::Parameter { owner, .. } => symbol_script(owner),
         _ => None,
     }
 }
@@ -192,29 +193,47 @@ fn index_document(text: Arc<str>, root: &SyntaxNode) -> DeclarationDocument {
         && let Some((owner, range)) = declaration_name(&script, "scriptname")
     {
         names.push((Symbol::Script(owner.clone()), range));
-        names.extend(declarations(root, &owner));
+        for node in exported_nodes(root) {
+            let Some(member) = exported_member(&node, &owner) else {
+                continue;
+            };
+            names.push(member);
+            names.extend(
+                node.children()
+                    .filter(|n| n.kind() == SyntaxKind::ParameterList)
+                    .flat_map(|list| list.children())
+                    .filter_map(|parameter| exported_member(&parameter, &owner)),
+            );
+        }
     }
     DeclarationDocument::new(text, names)
 }
 
 /// Only the root and state blocks export members. Avoid scanning statement bodies.
-fn declarations<'a>(
-    root: &'a SyntaxNode,
-    owner: &'a str,
-) -> impl Iterator<Item = (Symbol, TextRange)> + 'a {
+fn exported_nodes(root: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
     let state_members = root
         .children()
         .filter(|node| node.kind() == SyntaxKind::StateDecl)
         .flat_map(|state| state.children())
         .filter(|block| block.kind() == SyntaxKind::Block)
         .flat_map(|block| block.children());
-    root.children()
-        .chain(state_members)
-        .filter_map(|node| exported_member(&node, owner))
+    root.children().chain(state_members)
 }
 
 /// Accessor functions and locals belong to the enclosing member.
 fn exported_member(node: &SyntaxNode, owner: &str) -> Option<(Symbol, TextRange)> {
+    if node.kind() == SyntaxKind::Parameter {
+        let callable = node.parent()?.parent()?;
+        let (member, _) = exported_member(&callable, owner)?;
+        let (name, range) = declaration_name(node, "")?;
+        return Some((
+            Symbol::Parameter {
+                owner: Box::new(member),
+                name,
+            },
+            range,
+        ));
+    }
     let (keyword, namespace) = match node.kind() {
         SyntaxKind::FunctionDecl => ("function", MemberNamespace::Callable),
         SyntaxKind::EventDecl => ("event", MemberNamespace::Callable),

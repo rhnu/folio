@@ -99,13 +99,7 @@ impl<'a> MemberIndex<'a> {
         let callee = &body[*callee];
         let binding = callee.binding.as_ref()?;
         let member = if matches!(binding.symbol, Symbol::Intrinsic { .. }) {
-            let receiver = match target.dispatch {
-                Dispatch::ArrayFind { array, .. } => Some(&body[array].ty),
-                Dispatch::Method {
-                    receiver: Some(owner),
-                } => Some(&body[owner].ty),
-                _ => None,
-            };
+            let receiver = intrinsic_receiver(body, &target.dispatch);
             let language = view.language(callee.span.file)?;
             Cow::Owned(crate::presentation::intrinsic_call_member(
                 callee,
@@ -122,6 +116,16 @@ impl<'a> MemberIndex<'a> {
             Cow::Borrowed(self.get(&binding.symbol)?)
         };
         Some((member, arguments))
+    }
+}
+
+fn intrinsic_receiver<'a>(body: &'a Body, dispatch: &Dispatch) -> Option<&'a Type> {
+    match *dispatch {
+        Dispatch::ArrayFind { array, .. } => Some(&body[array].ty),
+        Dispatch::Method {
+            receiver: Some(owner),
+        } => Some(&body[owner].ty),
+        _ => None,
     }
 }
 
@@ -541,59 +545,6 @@ pub(crate) fn source_call(body: &Body, fact: &ExpressionFact) -> bool {
     range.start < range.end
 }
 
-/// Uses the innermost typed call and its declaration-order argument map.
-pub fn signature_help(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<SignatureInfo> {
-    let script = view.analysis.script_at(file, byte)?;
-    let (body, call) = script
-        .expressions()
-        .filter(|(body, fact)| {
-            fact.span.file == file
-                && fact.span.range.start <= byte
-                && byte <= fact.span.range.end
-                && source_call(body, fact)
-        })
-        .min_by_key(|(_, fact)| fact.span.range.end - fact.span.range.start)?;
-    let (member, arguments) = MemberIndex::new(&script).call(&view.analysis, body, call)?;
-    let active_parameter = if let Some(current) = arguments
-        .iter()
-        .find(|arg| body[arg.value].span.range.end >= byte)
-    {
-        current.parameter?
-    } else {
-        // An incomplete trailing comma has no argument node yet.
-        (0..member.parameters.len())
-            .find(|slot| !arguments.iter().any(|arg| arg.parameter == Some(*slot)))
-            .unwrap_or_else(|| member.parameters.len().saturating_sub(1))
-    };
-    let presentation = crate::hover_symbol(view, &member.symbol);
-    let unknown_default = member
-        .parameters
-        .iter()
-        .any(|parameter| parameter.default == ParameterDefault::Unknown);
-    let documentation = presentation.as_ref().and_then(|hover| {
-        let mut parts = hover.documentation.iter().cloned().collect::<Vec<_>>();
-        if unknown_default || matches!(member.kind, MemberKind::UnknownCallable { .. }) {
-            parts.extend(hover.details.iter().cloned());
-        }
-        (!parts.is_empty()).then(|| parts.join("\n\n"))
-    });
-    // Keep parameter labels literal substrings of the displayed signature.
-    // Unknown defaults remain visible even with documentation disabled.
-    let label = presentation
-        .filter(|_| !unknown_default)
-        .map_or_else(|| signature(&member), |hover| hover.declaration);
-    Some(SignatureInfo {
-        documentation,
-        symbol: Some(member.symbol.clone()),
-        label,
-        parameters: member
-            .parameters
-            .iter()
-            .map(|parameter| {
-                crate::reed::parameter_label(&view.analysis, &member, parameter)
-                    .unwrap_or_else(|| parameter_label(parameter))
-            })
-            .collect(),
-        active_parameter,
-    })
-}
+mod signatures;
+
+pub use signatures::signature_help;

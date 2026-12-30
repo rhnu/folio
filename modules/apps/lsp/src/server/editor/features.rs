@@ -239,13 +239,11 @@ impl QueryContext {
             .filter(|item| params["label"].as_str() == Some(item.label.as_str()))
             .ok_or((-32801, "completion candidate expired".into()))?;
         let mut result = params.clone();
-        if item.symbol.is_some()
-            && let Some(hover) = folio_ide::completion_hover(&self.project.view, &item)
-        {
+        if let Some(hover) = folio_ide::completion_hover(&self.project.view, &item) {
             result["detail"] = json!(hover.declaration);
-            let (origin, language) = self.hover_context(&hover);
+            let origin = self.hover_origin(&hover);
             result["documentation"] = json!({"kind":if self.markdown{"markdown"}else{"plaintext"},
-                "value":presentation::hover_text(&hover,origin.as_deref(),&self.settings,self.markdown,&[],language)});
+                "value":presentation::hover_text(&hover,origin.as_deref(),&self.settings,self.markdown,&[])});
         } else if self.settings.hover.documentation
             && let Some(documentation) = &item.documentation
         {

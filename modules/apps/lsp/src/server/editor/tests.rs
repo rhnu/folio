@@ -417,7 +417,7 @@ fn virtual_unknown_callable_navigation_uses_exact_generated_member_position() {
     assert_eq!(&text[start..end], "Run");
     let result = context.answer("textDocument/hover", &params).unwrap();
     let hover = result["contents"]["value"].as_str().unwrap();
-    assert!(hover.contains("Callable Run(Int value)"));
+    assert!(hover.contains("Callable Run(Int value = ?)"));
     assert!(hover.contains("Runs a value."));
     assert!(hover.contains("Defaults not recoverable from PEX"));
     assert!(!hover.contains("Function Run"));
