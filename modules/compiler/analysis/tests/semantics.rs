@@ -382,7 +382,7 @@ fn callable_local_identities_distinguish_accessors_and_states() {
     source(
         &mut host,
         13,
-        "Scriptname Collisions\nInt Property First\nFunction Set(Int firstValue)\nInt local = firstValue\nEndFunction\nEndProperty\nString Property Second\nFunction Set(String secondValue)\nString local = secondValue\nEndFunction\nEndProperty\nState One\nInt Function Echo(Int value)\nInt local = value\nReturn local\nEndFunction\nEndState\nState Two\nInt Function Echo(Int value)\nInt local = value\nReturn local\nEndFunction\nEndState\n",
+        "Scriptname Collisions\nInt Property First\nFunction Set(Int firstValue)\nInt local = firstValue\nEndFunction\nEndProperty\nString Property Second\nFunction Set(String secondValue)\nString local = secondValue\nEndFunction\nEndProperty\nInt Function Echo(Int value)\nReturn value\nEndFunction\nState One\nInt Function Echo(Int value)\nInt local = value\nReturn local\nEndFunction\nEndState\nState Two\nInt Function Echo(Int value)\nInt local = value\nReturn local\nEndFunction\nEndState\n",
     );
     let view = host.view();
     assert!(
@@ -421,7 +421,12 @@ fn callable_local_identities_distinguish_accessors_and_states() {
 #[test]
 fn analyzes_state_accessors_named_arguments_arrays_and_casts() {
     let mut host = AnalysisHost::new();
-    let text = "Scriptname Features\nInt Property Score\nInt Function Get()\nReturn 1\nEndFunction\nFunction Set(Int value)\nEndFunction\nEndProperty\nInt Function Sum(Int left, Int right = 2)\nReturn left + right\nEndFunction\nState Armed\nFunction Signal()\nInt[] values = new Int[2]\nInt amount = 1\namount += values[0]\nScore = Sum(right = 3, left = amount)\nScore = 2.5 as Int\nEndFunction\nFunction Dispatch()\nSignal()\nEndFunction\nEndState\n";
+    source(
+        &mut host,
+        7,
+        "Scriptname Base\nFunction Signal()\nEndFunction\nFunction Dispatch()\nEndFunction\n",
+    );
+    let text = "Scriptname Features extends Base\nInt Property Score\nInt Function Get()\nReturn 1\nEndFunction\nFunction Set(Int value)\nEndFunction\nEndProperty\nInt Function Sum(Int left, Int right = 2)\nReturn left + right\nEndFunction\nState Armed\nFunction Signal()\nInt[] values = new Int[2]\nInt amount = 1\namount += values[0]\nScore = Sum(right = 3, left = amount)\nScore = 2.5 as Int\nEndFunction\nFunction Dispatch()\nSignal()\nEndFunction\nEndState\n";
     source(&mut host, 8, text);
     let view = host.view();
     let diagnostics = view
