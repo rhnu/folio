@@ -7,6 +7,39 @@ use crate::{
 };
 
 #[test]
+fn emission_errors_preserve_warnings_from_the_same_target_plan() {
+    let source = format!(
+        "ScriptName Root\nFunction Take(Int n)\nEndFunction\nFunction Run()\n{} Take()\nEndFunction\n",
+        "\n".repeat(usize::from(u16::MAX)),
+    );
+    let mut loaded = crate::tests::support::fixture(&source, "Root");
+    loaded.root.manifest.compilation.fill_missing_arguments = true;
+    let project = loaded.resolve().unwrap();
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let target = target_plan(&snapshot, &|| false).unwrap();
+    let context = BuildContext {
+        snapshot: &snapshot,
+        debug_info: true,
+        target: &target,
+        command_key: "key",
+        clean_decisions: None,
+        cache_root: Path::new("unused"),
+        cancelled: &AtomicBool::new(false),
+    };
+    let Err(BuildError::Diagnostics(issues)) = context.generate_artifacts(&target.project.units[0])
+    else {
+        panic!("a source line beyond the PEX debug range must fail emission");
+    };
+    assert!(
+        issues
+            .issues
+            .iter()
+            .any(|issue| issue.code == "semantic.argument-defaulted")
+    );
+    assert!(issues.issues.iter().any(|issue| issue.code == "pex.debug"));
+}
+
+#[test]
 fn a_semantic_error_in_a_non_emitting_file_prevents_artifact_generation() {
     for body in [
         "impl First; fn Fail() { Missing(); }",

@@ -356,10 +356,12 @@ pub fn build_project(
     let pex_inputs = pex_roots(project).collect::<Vec<_>>();
     output::check_private_inputs(&build_root, &cache_root, &pex_inputs)?;
     let lock = output::BuildLock::acquire(&build_root)?;
-    let prior = output::read_index(&build_root)?;
+    // A damaged index forbids reuse and publication. Still report invalid
+    // source diagnostics first, as a full target check would.
+    let prior = output::read_index(&build_root);
     // Caller-assembled projects and editor overlays still need projection.
     let mut inputs = None;
-    if let output::IndexRead::Complete(previous) = &prior
+    if let Ok(output::IndexRead::Complete(previous)) = &prior
         && project.is_disk_capture()
         && previous
             .units
@@ -385,6 +387,7 @@ pub fn build_project(
     if cancelled.load(Ordering::Relaxed) {
         return Err(BuildError::Cancelled);
     }
+    let prior = prior?;
     let inputs = inputs.unwrap_or_else(|| fingerprint::input_key(project, compiler_identity));
     let decisions = fingerprint::decision_key(&target.decision_keys(snapshot.view())?);
     let command_key = fingerprint::command_key(&inputs, &decisions);
@@ -564,7 +567,9 @@ impl BuildContext<'_> {
             options
                 .source_file_name
                 .clone_from(&self.snapshot.view().sources[file].display_path);
-            let bytes = folio_backend_pex::emit_validated(ir, &options).map_err(|issues| {
+            let bytes = folio_backend_pex::emit_validated(ir, &options).map_err(|mut issues| {
+                issues.extend_from_slice(&self.target.diagnostics);
+                crate::sort_diagnostics(&mut issues);
                 BuildError::Diagnostics(BuildDiagnostics {
                     snapshot: self.snapshot.clone(),
                     issues,
