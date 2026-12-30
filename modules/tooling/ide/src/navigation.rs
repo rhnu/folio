@@ -35,10 +35,10 @@ pub(crate) fn collect_occurrences(
     file: FileId,
 ) -> Option<Vec<SymbolOccurrence>> {
     let mut result = Vec::new();
-    if view.analysis.language(file) == Some(folio_hir::SourceLanguage::Folio) {
+    if view.analysis.language(file) == Some(folio_hir::SourceLanguage::Reed) {
         // Physical occurrences include declaration names and aliases. Walking
         // lowered bodies here would duplicate inlined helpers in every caller.
-        for item in view.analysis.folio_occurrences(file) {
+        for item in view.analysis.reed_occurrences(file) {
             if view.is_cancelled() {
                 return None;
             }

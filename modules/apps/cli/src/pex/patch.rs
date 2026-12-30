@@ -134,10 +134,10 @@ fn diagnostics(row: &mut Record, issues: Vec<Diagnostic>, source: &Path, text: &
 fn read_patch_source(source: &Path) -> Result<String, Failure> {
     if source
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("folio"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("reed"))
     {
         return Err(Failure::invalid(
-            "pex patch requires Papyrus source. Compile .folio scripts with folio build.",
+            "pex patch requires Papyrus source. Compile .reed scripts with folio build.",
         ));
     }
     fs::read_to_string(source)

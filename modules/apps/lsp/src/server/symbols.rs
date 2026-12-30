@@ -188,7 +188,7 @@ fn key(text: &str, language: SourceLanguage) -> String {
     hash.update(env!("CARGO_PKG_VERSION").as_bytes());
     hash.update(match language {
         SourceLanguage::Papyrus(dialect) => dialect.as_str().as_bytes(),
-        SourceLanguage::Folio => b"folio",
+        SourceLanguage::Reed => b"reed",
     });
     hash.update(text.as_bytes());
     hash.finalize().to_hex().to_string()

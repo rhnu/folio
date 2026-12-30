@@ -1,0 +1,134 @@
+{
+  "name": "Reed",
+  "scopeName": "source.reed",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#references" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.reed", "match": "//[^\\r\\n]*" },
+        { "include": "#block-comment" }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.reed",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [{ "include": "#block-comment" }]
+    },
+    "strings": {
+      "name": "string.quoted.double.reed",
+      "begin": "\"",
+      "end": "\"|(?=$)",
+      "patterns": [{ "name": "constant.character.escape.reed", "match": "\\\\." }]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(script|impl)\\s+([A-Za-z_][A-Za-z_0-9]*)(?:\\s*(:)\\s*([A-Za-z_][A-Za-z_0-9]*))?",
+          "captures": {
+            "1": { "name": "keyword.declaration.class.reed" },
+            "2": { "name": "entity.name.type.class.reed" },
+            "3": { "name": "punctuation.separator.inheritance.reed" },
+            "4": { "name": "entity.other.inherited-class.reed" }
+          }
+        },
+        {
+          "match": "\\b(module|state)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.namespace.reed" },
+            "2": { "name": "entity.name.namespace.reed" }
+          }
+        },
+        {
+          "match": "\\b(import)\\s+([A-Za-z_][A-Za-z_0-9]*)(?:\\s*\\.\\s*([A-Za-z_][A-Za-z_0-9]*))?(?:\\s+(as)\\s+([A-Za-z_][A-Za-z_0-9]*))?",
+          "captures": {
+            "1": { "name": "keyword.control.import.reed" },
+            "2": { "name": "entity.name.namespace.reed" },
+            "3": { "name": "entity.name.function.reed" },
+            "4": { "name": "keyword.control.import.reed" },
+            "5": { "name": "entity.name.alias.reed" }
+          }
+        },
+        {
+          "match": "\\b(event)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.reed" },
+            "2": { "name": "entity.name.function.event.reed" }
+          }
+        },
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.reed" },
+            "2": { "name": "entity.name.function.reed" }
+          }
+        },
+        {
+          "match": "\\b(property)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.property.reed" },
+            "2": { "name": "variable.other.property.reed" }
+          }
+        },
+        {
+          "match": "\\b(const|let)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.reed" },
+            "2": { "name": "variable.other.constant.reed" }
+          }
+        },
+        {
+          "match": "\\b(var)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.reed" },
+            "2": { "name": "variable.other.readwrite.reed" }
+          }
+        },
+        {
+          "match": "(:)\\s*([A-Za-z_][A-Za-z_0-9]*)(\\s*\\[\\s*\\])?(\\?)?",
+          "captures": {
+            "1": { "name": "punctuation.separator.type.reed" },
+            "2": { "name": "storage.type.reed" },
+            "3": { "name": "storage.type.array.reed" },
+            "4": { "name": "storage.modifier.nullable.reed" }
+          }
+        },
+        { "name": "variable.parameter.reed", "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*:)" },
+        { "name": "storage.type.annotation.reed", "match": "@[A-Za-z_][A-Za-z_0-9]*" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        { "name": "keyword.control.reed", "match": "\\b(?:if|else|while|return|import|as|new)\\b" },
+        { "name": "keyword.declaration.reed", "match": "\\b(?:script|impl|module|state|event|fn|property|const|let|var)\\b" },
+        { "name": "storage.modifier.reed", "match": "\\b(?:private|pub|export|override|inline|auto|native|global)\\b" },
+        { "name": "keyword.declaration.accessor.reed", "match": "(?<!\\.)\\b(?:get|set)\\b(?=\\s*(?:;|=>|\\{|\\([^)]*\\)\\s*(?:=>|\\{)))" },
+        { "name": "storage.type.primitive.reed", "match": "\\b(?:Int|Float|Bool|String)\\b" },
+        { "name": "constant.language.reed", "match": "\\b(?:true|false|none)\\b" },
+        { "name": "variable.language.reed", "match": "\\b(?:self|parent)\\b" }
+      ]
+    },
+    "references": {
+      "patterns": [
+        { "name": "entity.name.function.reed", "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*\\()" },
+        { "name": "variable.other.property.reed", "match": "(?<=\\.)[A-Za-z_][A-Za-z_0-9]*\\b" },
+        { "name": "constant.numeric.reed", "match": "\\b(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\\.[0-9]+)?)\\b" }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.reed", "match": "=>|\\?\\?|\\?\\.|==|!=|<=|>=|&&|\\|\\||[-+*/%]=|[=+*/%<>!?-]" },
+        { "name": "punctuation.terminator.statement.reed", "match": ";" },
+        { "name": "punctuation.section.block.begin.reed", "match": "\\{" },
+        { "name": "punctuation.section.block.end.reed", "match": "\\}" }
+      ]
+    }
+  }
+}

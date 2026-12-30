@@ -25,9 +25,9 @@ fn layout(source: &str) -> Layout {
 }
 
 #[test]
-fn folio_is_a_root_language_only_when_enabled_for_this_manifest() {
+fn reed_is_a_root_language_only_when_enabled_for_this_manifest() {
     let manifest = Path::new("A/folio.toml");
-    let source = Path::new("A/src/Demo.FOLIO");
+    let source = Path::new("A/src/Demo.REED");
     let mut discovery = Discovery::default();
     let mut config = layout("A/src");
     config.dependencies.push(PathBuf::from("lib"));
@@ -37,13 +37,13 @@ fn folio_is_a_root_language_only_when_enabled_for_this_manifest() {
     assert_eq!(discovery.source(manifest, source), None);
     config.manifest = folio_project_resolve::manifest::parse(
         "folio.toml",
-        &format!("{MANIFEST}\n[experimental]\nfolio=true\n"),
+        &format!("{MANIFEST}\n[experimental]\nreed=true\n"),
     )
     .unwrap();
     discovery.manifests.insert(manifest.into(), Some(config));
     assert_eq!(
         discovery.source(manifest, source),
-        Some(SourceLanguage::Folio)
+        Some(SourceLanguage::Reed)
     );
     assert!(matches!(
         discovery.source(manifest, Path::new("A/src/Demo.psc")),
@@ -51,7 +51,7 @@ fn folio_is_a_root_language_only_when_enabled_for_this_manifest() {
     ));
     assert!(
         discovery
-            .input(manifest, Path::new("lib/X.folio"), None)
+            .input(manifest, Path::new("lib/X.reed"), None)
             .is_none()
     );
 }

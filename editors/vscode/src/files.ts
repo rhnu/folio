@@ -25,7 +25,7 @@ function watch(pattern: vscode.GlobPattern, changed: (uris: string[]) => void): 
 }
 
 /** Use the same physical source languages for project discovery and LSP synchronization. */
-export const sourceSelectors = ['papyrus', 'folio'].map((language) => ({ scheme: 'file', language }));
+export const sourceSelectors = ['papyrus', 'reed'].map((language) => ({ scheme: 'file', language }));
 
 export function isSource(document: vscode.TextDocument): boolean {
   return sourceSelectors.some(({ scheme, language }) =>
@@ -118,7 +118,7 @@ export class WorkspaceSymbols {
   }
 
   private async discover(client: LanguageClient, token: vscode.CancellationToken): Promise<void> {
-    this.watcher = watch('**/*.{[pP][sS][cC],[fF][oO][lL][iI][oO]}', (uris) => {
+    this.watcher = watch('**/*.{[pP][sS][cC],[rR][eE][eE][dD]}', (uris) => {
       void client.sendNotification('folio/symbolFilesChanged', { uris })
         .catch((error: unknown) => this.output.error('Could not update workspace symbols', error));
     });

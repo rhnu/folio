@@ -269,10 +269,10 @@ fn project_context_supplies_inherited_fields_and_calls_without_building_its_bodi
 }
 
 #[test]
-fn papyrus_patch_uses_only_the_exported_interface_of_a_folio_parent() {
+fn papyrus_patch_uses_only_the_exported_interface_of_a_reed_parent() {
     let mut file = host();
     file.objects[0].parent_class_name = file.intern("Base").unwrap();
-    let project = crate::tests::with_folio_sources(&[
+    let project = crate::tests::with_reed_sources(&[
         ("Parents", "script Base {} script Other {}"),
         (
             "Calls",
@@ -295,7 +295,7 @@ fn papyrus_patch_uses_only_the_exported_interface_of_a_folio_parent() {
 }
 
 #[test]
-fn patch_rejects_only_the_conflicting_folio_signature_and_reports_both_sites() {
+fn patch_rejects_only_the_conflicting_reed_signature_and_reports_both_sites() {
     let mut file = host();
     file.objects[0].parent_class_name = file.intern("Base").unwrap();
     let source = "Event OnUpdate()\nParent.Notify(Count)\nEndEvent";
@@ -303,23 +303,23 @@ fn patch_rejects_only_the_conflicting_folio_signature_and_reports_both_sites() {
         (
             "",
             "impl Base;\nexport fn Notify(value: String) {}",
-            "folio.duplicate-member",
+            "reed.duplicate-member",
         ),
         (
             "",
             "impl Base;\nexport fn notify(value: String) {}",
-            "folio.abi-collision",
+            "reed.abi-collision",
         ),
         (
             ": SuperBase",
             "script SuperBase;\nexport fn notify(value: Int) {}",
-            "folio.abi-collision",
+            "reed.abi-collision",
         ),
     ] {
         let base = format!(
             "script Base {parent} {{ export fn Notify(value: Int) {{}} export fn Safe(value: Int) {{}} }}"
         );
-        let project = crate::tests::with_folio_sources(&[
+        let project = crate::tests::with_reed_sources(&[
             ("Parent", &base),
             ("Extra", extra),
             ("Other", "script Other { fn Broken() { Missing(); } }"),
@@ -328,8 +328,8 @@ fn patch_rejects_only_the_conflicting_folio_signature_and_reports_both_sites() {
         let issue = issues.iter().find(|issue| issue.code == code).unwrap();
         let at = issue.primary.unwrap().range;
         assert_eq!(&source[at.start..at.end], "Notify");
-        assert!(issue.message.contains("src/Parent.folio:1:"));
-        assert!(issue.message.contains("src/Extra.folio:2:"));
+        assert!(issue.message.contains("src/Parent.reed:1:"));
+        assert!(issue.message.contains("src/Extra.reed:2:"));
         let independent = source.replace("Notify", "Safe");
         replace_member(&project, &file, method(1, 0), &independent).unwrap();
     }
@@ -457,7 +457,7 @@ fn diagnostic_locations_point_into_the_original_fragment() {
 fn patch_checks_invalid_parameters_on_the_selected_contract() {
     let mut file = host();
     file.objects[0].parent_class_name = file.intern("Base").unwrap();
-    let project = crate::tests::with_folio_sources(&[(
+    let project = crate::tests::with_reed_sources(&[(
         "Parent",
         "script Base; export fn Notify(n:Int, N:Int) {} export fn Independent(n:Int, m:Int) {}",
     )]);
@@ -466,7 +466,7 @@ fn patch_checks_invalid_parameters_on_the_selected_contract() {
     assert!(
         issues
             .iter()
-            .any(|issue| issue.code == "folio.abi-collision")
+            .any(|issue| issue.code == "reed.abi-collision")
     );
     let independent = source.replace("Notify", "Independent");
     replace_member(&project, &file, method(1, 0), &independent).unwrap();

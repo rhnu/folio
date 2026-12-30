@@ -3,8 +3,8 @@
 use folio_papyrus::{PapyrusDialect, SyntaxError, SyntaxKind, SyntaxToken, parse};
 use folio_profiles::SourceLanguage;
 
-mod folio;
-pub use folio::format_folio;
+mod reed;
+pub use reed::format_reed;
 
 const INDENT: &str = "    ";
 
@@ -12,7 +12,7 @@ const INDENT: &str = "    ";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatError {
     Syntax(Vec<SyntaxError>),
-    FolioSyntax(Vec<folio_dialect::SyntaxError>),
+    ReedSyntax(Vec<folio_reed::SyntaxError>),
     ChangedTokens,
 }
 
@@ -21,7 +21,7 @@ impl FormatError {
     pub fn syntax_offset(&self) -> Option<usize> {
         match self {
             Self::Syntax(errors) => errors.first().map(|error| error.range.start),
-            Self::FolioSyntax(errors) => errors.first().map(|error| error.range.start),
+            Self::ReedSyntax(errors) => errors.first().map(|error| error.range.start),
             Self::ChangedTokens => None,
         }
     }
@@ -34,7 +34,7 @@ impl FormatError {
 pub fn format_document(source: &str, language: SourceLanguage) -> Result<String, FormatError> {
     match language {
         SourceLanguage::Papyrus(dialect) => format_source(source, dialect),
-        SourceLanguage::Folio => format_folio(source),
+        SourceLanguage::Reed => format_reed(source),
     }
 }
 

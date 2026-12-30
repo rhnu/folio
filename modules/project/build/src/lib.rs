@@ -60,10 +60,10 @@ impl ProjectSource {
         text: &Arc<str>,
     ) -> InputEdit {
         let source = if let Some(source) =
-            project.and_then(|project| project.folio_source(&self.canonical_path))
+            project.and_then(|project| project.reed_source(&self.canonical_path))
         {
             debug_assert_eq!(source.text(), text);
-            SourceContent::ParsedFolio(source.clone())
+            SourceContent::ParsedReed(source.clone())
         } else {
             SourceContent::Text(Arc::clone(text), self.language())
         };
@@ -262,7 +262,7 @@ pub enum SourceIssue {
 
 impl ActiveSource {
     fn header_issue(&self, analysis: &AnalysisView) -> Option<SourceIssue> {
-        if self.source.language() == SourceLanguage::Folio {
+        if self.source.language() == SourceLanguage::Reed {
             return None;
         }
         let file = self.file;

@@ -3,9 +3,9 @@ use super::*;
 #[path = "../tests/common/support.rs"]
 pub(super) mod support;
 
-pub(super) fn with_folio_sources(files: &[(&str, &str)]) -> ResolvedProject {
+pub(super) fn with_reed_sources(files: &[(&str, &str)]) -> ResolvedProject {
     let mut loaded = support::fixture("ScriptName Legacy\n", "Legacy");
-    loaded.root.manifest.extensions.push("folio".into());
+    loaded.root.manifest.extensions.push("reed".into());
     loaded.root_key = "C:/workspace/folio.toml".into();
     loaded.root.source_key.clone_from(&loaded.root_key);
     loaded.source_inputs[0]
@@ -14,8 +14,8 @@ pub(super) fn with_folio_sources(files: &[(&str, &str)]) -> ResolvedProject {
     for &(name, text) in files {
         let input = folio_project_resolve::io::LoadedSourceInput {
             package_key: loaded.root_key.clone(),
-            canonical_path: PathBuf::from(format!("C:/workspace/src/{name}.folio")),
-            display_path: format!("src/{name}.folio"),
+            canonical_path: PathBuf::from(format!("C:/workspace/src/{name}.reed")),
+            display_path: format!("src/{name}.reed"),
             script_candidate: name.into(),
             text: Arc::from(text),
         };
@@ -44,8 +44,8 @@ fn source(path: &str, text: &str) -> ProjectSource {
 }
 
 #[test]
-fn physical_folio_files_survive_projection_independently_of_output_count() {
-    let project = with_folio_sources(&[
+fn physical_reed_files_survive_projection_independently_of_output_count() {
+    let project = with_reed_sources(&[
         ("Bundle", "script One {} script Two {}"),
         ("Behavior", "impl One;"),
         ("Tools", "module Tools;"),
@@ -59,20 +59,20 @@ fn physical_folio_files_survive_projection_independently_of_output_count() {
         let expected = if input.display_path == "src/Legacy.psc" {
             SourceLanguage::Papyrus(PapyrusDialect::Skyrim)
         } else {
-            SourceLanguage::Folio
+            SourceLanguage::Reed
         };
         assert_eq!(view.analysis.language(file), Some(expected));
     }
 }
 
 #[test]
-fn folio_syntax_is_shared_with_analysis_across_body_edits_and_reselection() {
-    let disk = with_folio_sources(&[
+fn reed_syntax_is_shared_with_analysis_across_body_edits_and_reselection() {
+    let disk = with_reed_sources(&[
         ("A", "script A; fn Value() => 1;"),
         ("B", "script B; fn Value() => 2;"),
     ]);
-    let a = PathBuf::from("C:/workspace/src/A.folio");
-    let b = PathBuf::from("C:/workspace/src/B.folio");
+    let a = PathBuf::from("C:/workspace/src/A.reed");
+    let b = PathBuf::from("C:/workspace/src/B.reed");
     let mut service = ProjectAnalysis::new();
     let first = service.sync_project(&disk).unwrap();
     let key = &disk.loaded().root_key;
@@ -88,15 +88,15 @@ fn folio_syntax_is_shared_with_analysis_across_body_edits_and_reselection() {
     let third = service.sync_project(&live).unwrap();
     assert!(std::ptr::eq(renamed.metadata(), live.metadata()));
     assert!(Arc::ptr_eq(
-        renamed.folio_source(&b).unwrap().tree(),
-        live.folio_source(&b).unwrap().tree()
+        renamed.reed_source(&b).unwrap().tree(),
+        live.reed_source(&b).unwrap().tree()
     ));
     let closed = live.with_overlays(BTreeMap::new()).unwrap();
     let restored = service.sync_project(&closed).unwrap();
     assert_eq!(closed.metadata(), disk.metadata());
     assert!(Arc::ptr_eq(
-        closed.folio_source(&a).unwrap().tree(),
-        disk.folio_source(&a).unwrap().tree()
+        closed.reed_source(&a).unwrap().tree(),
+        disk.reed_source(&a).unwrap().tree()
     ));
     for (snapshot, revision) in [(&first, 1), (&second, 2), (&third, 3), (&restored, 4)] {
         let view = snapshot.view();
@@ -104,10 +104,10 @@ fn folio_syntax_is_shared_with_analysis_across_body_edits_and_reselection() {
         assert_eq!(view.analysis.revision(file), Some(Revision(revision)));
         for path in [&a, &b] {
             let id = view.file_for(key, path).unwrap();
-            let parsed = snapshot.project().folio_source(path).unwrap();
+            let parsed = snapshot.project().reed_source(path).unwrap();
             assert_eq!(view.analysis.text(id), Some(parsed.text().as_ref()));
             assert!(Arc::ptr_eq(
-                &view.analysis.folio_parse(id).unwrap(),
+                &view.analysis.reed_parse(id).unwrap(),
                 parsed.tree()
             ));
         }
@@ -118,11 +118,11 @@ fn folio_syntax_is_shared_with_analysis_across_body_edits_and_reselection() {
 }
 
 #[test]
-fn folio_syntax_rebases_live_files_without_restoring_removed_roots() {
-    let disk = with_folio_sources(&[("A", "script A;"), ("B", "script B;")]);
-    let a = PathBuf::from("C:/workspace/src/A.folio");
-    let b = a.with_file_name("B.folio");
-    let c = a.with_file_name("C.folio");
+fn reed_syntax_rebases_live_files_without_restoring_removed_roots() {
+    let disk = with_reed_sources(&[("A", "script A;"), ("B", "script B;")]);
+    let a = PathBuf::from("C:/workspace/src/A.reed");
+    let b = a.with_file_name("B.reed");
+    let c = a.with_file_name("C.reed");
     let mut service = ProjectAnalysis::new();
     let buffers = BTreeMap::from([
         (a.clone(), Arc::from("script Changed;")),
@@ -130,37 +130,37 @@ fn folio_syntax_rebases_live_files_without_restoring_removed_roots() {
     ]);
     let live = disk.with_overlays(buffers.clone()).unwrap();
     service.sync_project(&live).unwrap();
-    let refreshed = with_folio_sources(&[("A", "script Disk;")]);
+    let refreshed = with_reed_sources(&[("A", "script Disk;")]);
     let rebased = refreshed
         .rebase_overlays(buffers, service.selected_project().unwrap())
         .unwrap();
     let snapshot = service.sync_project(&rebased).unwrap();
     let view = snapshot.view();
     assert!(view.analysis.script("B").is_none());
-    assert!(rebased.folio_source(&b).is_none());
+    assert!(rebased.reed_source(&b).is_none());
     assert!(view.analysis.script("Changed").is_some());
     for path in [&a, &c] {
         let file = view.file_for(&rebased.loaded().root_key, path).unwrap();
         assert!(Arc::ptr_eq(
-            rebased.folio_source(path).unwrap().tree(),
-            &view.analysis.folio_parse(file).unwrap()
+            rebased.reed_source(path).unwrap().tree(),
+            &view.analysis.reed_parse(file).unwrap()
         ));
         assert!(Arc::ptr_eq(
-            rebased.folio_source(path).unwrap().tree(),
-            live.folio_source(path).unwrap().tree()
+            rebased.reed_source(path).unwrap().tree(),
+            live.reed_source(path).unwrap().tree()
         ));
     }
     let closed = rebased.with_overlays(BTreeMap::new()).unwrap();
-    assert!(closed.folio_source(&c).is_none());
+    assert!(closed.reed_source(&c).is_none());
     assert_eq!(
-        closed.folio_source(&a).unwrap().text().as_ref(),
+        closed.reed_source(&a).unwrap().text().as_ref(),
         "script Disk;"
     );
 }
 
 #[test]
 fn removing_a_primary_restores_the_dependency_without_attaching_local_impls() {
-    let project = with_folio_sources(&[
+    let project = with_reed_sources(&[
         ("Bundle", "script Sky {} script Other {}"),
         (
             "Behavior",
@@ -176,7 +176,7 @@ fn removing_a_primary_restores_the_dependency_without_attaching_local_impls() {
 
     let edited = disk
         .with_overlays(BTreeMap::from([(
-            PathBuf::from("C:/workspace/src/Bundle.folio"),
+            PathBuf::from("C:/workspace/src/Bundle.reed"),
             Arc::from("script Other {}"),
         )]))
         .unwrap();
@@ -185,7 +185,7 @@ fn removing_a_primary_restores_the_dependency_without_attaching_local_impls() {
     assert!(
         view.diagnostics()
             .iter()
-            .any(|issue| issue.code == "folio.orphan-impl")
+            .any(|issue| issue.code == "reed.orphan-impl")
     );
     let external = view
         .analysis
@@ -198,14 +198,14 @@ fn removing_a_primary_restores_the_dependency_without_attaching_local_impls() {
         external.members,
         [] as [folio_format_declarations::Member; 0]
     );
-    let exports = view.analysis.folio_exports();
+    let exports = view.analysis.reed_exports();
     assert_eq!(exports.len(), 1);
     assert_eq!(exports[0].name, "Other");
     assert_eq!(exports[0].members[0].name, "Live");
 
     let restored = service.sync_project(&disk).unwrap();
     assert_eq!(restored.view().diagnostics(), [] as [Diagnostic; 0]);
-    assert_eq!(restored.view().analysis.folio_exports().len(), 2);
+    assert_eq!(restored.view().analysis.reed_exports().len(), 2);
 }
 
 #[test]

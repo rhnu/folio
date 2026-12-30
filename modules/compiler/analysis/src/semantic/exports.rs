@@ -126,7 +126,7 @@ pub(super) fn export_referenced_members(
     let mut source_members = HashMap::new();
     let mut exports = Vec::new();
     let runtime = roots.iter().map(|(&unit, name)| (unit, name.as_str()));
-    for (unit, script_key) in runtime.chain(world.folio.module_owners()) {
+    for (unit, script_key) in runtime.chain(world.reed.module_owners()) {
         checks.check()?;
         let script = &analysis.units[&unit].script;
         let mut seen = HashSet::new();

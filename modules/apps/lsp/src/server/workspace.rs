@@ -333,7 +333,7 @@ impl Workspace {
             return self.error(id, -32801, "document ownership changed; request a new item");
         }
         if method == "textDocument/formatting" {
-            // Only manifest-enabled Folio roots are eligible. A selected PSC
+            // Only manifest-enabled Reed roots are eligible. A selected PSC
             // dependency can also have an editable live buffer outside the root.
             let language = path.as_deref().and_then(|path| {
                 if path.extension()?.eq_ignore_ascii_case("psc") {

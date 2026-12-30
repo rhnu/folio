@@ -27,11 +27,11 @@ fn disk_source() -> (ResolvedProject, PathBuf) {
 }
 
 #[test]
-fn primary_edits_reselect_dependencies_for_both_open_and_saved_folio_files() {
+fn primary_edits_reselect_dependencies_for_both_open_and_saved_reed_files() {
     let mut loaded = project();
     loaded.root_key = "D:/workspace/folio.toml".into();
-    loaded.root.manifest.extensions.push("folio".into());
-    let relative = "Source/Scripts/Bundle.folio";
+    loaded.root.manifest.extensions.push("reed".into());
+    let relative = "Source/Scripts/Bundle.reed";
     let path = PathBuf::from("D:/workspace").join(relative);
     let text = "script External {} script Main {}";
     let source = LoadedSourceInput {
@@ -70,13 +70,13 @@ fn primary_edits_reselect_dependencies_for_both_open_and_saved_folio_files() {
         .resolve_editor(BTreeMap::from([(path.clone(), Arc::from(edited))]), syntax)
         .unwrap();
     assert!(Arc::ptr_eq(
-        reloaded.folio_source(&path).unwrap().tree(),
-        live.folio_source(&path).unwrap().tree()
+        reloaded.reed_source(&path).unwrap().tree(),
+        live.reed_source(&path).unwrap().tree()
     ));
     let restored = reloaded.with_overlays(BTreeMap::new()).unwrap();
     assert!(Arc::ptr_eq(
-        restored.folio_source(&path).unwrap().tree(),
-        disk.folio_source(&path).unwrap().tree()
+        restored.reed_source(&path).unwrap().tree(),
+        disk.reed_source(&path).unwrap().tree()
     ));
     let saved = disk
         .with_source_bytes(
@@ -87,14 +87,14 @@ fn primary_edits_reselect_dependencies_for_both_open_and_saved_folio_files() {
         .unwrap();
     assert_eq!(saved.metadata(), live.metadata());
     assert!(Arc::ptr_eq(
-        saved.folio_source(&path).unwrap().tree(),
-        live.folio_source(&path).unwrap().tree()
+        saved.reed_source(&path).unwrap().tree(),
+        live.reed_source(&path).unwrap().tree()
     ));
-    assert_eq!(saved.folio_source(&path).unwrap().text().as_ref(), edited);
-    assert_eq!(closed.folio_source(&path).unwrap().text().as_ref(), text);
+    assert_eq!(saved.reed_source(&path).unwrap().text().as_ref(), edited);
+    assert_eq!(closed.reed_source(&path).unwrap().text().as_ref(), text);
     assert!(Arc::ptr_eq(
-        disk.folio_source(&path).unwrap().tree(),
-        closed.folio_source(&path).unwrap().tree()
+        disk.reed_source(&path).unwrap().tree(),
+        closed.reed_source(&path).unwrap().tree()
     ));
     assert_eq!(saved.loaded().source_inputs[0].text.as_ref(), edited);
 }

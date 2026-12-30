@@ -14,7 +14,7 @@ pub use papyrus::PapyrusDialect;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceLanguage {
     Papyrus(PapyrusDialect),
-    Folio,
+    Reed,
 }
 
 impl Default for SourceLanguage {
@@ -26,9 +26,9 @@ impl SourceLanguage {
     pub fn for_path(path: &std::path::Path, dialect: PapyrusDialect) -> Self {
         if path
             .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("folio"))
+            .is_some_and(|s| s.eq_ignore_ascii_case("reed"))
         {
-            Self::Folio
+            Self::Reed
         } else {
             Self::Papyrus(dialect)
         }
@@ -37,7 +37,7 @@ impl SourceLanguage {
     pub const fn dialect(self) -> PapyrusDialect {
         match self {
             Self::Papyrus(dialect) => dialect,
-            Self::Folio => PapyrusDialect::Skyrim,
+            Self::Reed => PapyrusDialect::Skyrim,
         }
     }
 }

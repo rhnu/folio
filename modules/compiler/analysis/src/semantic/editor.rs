@@ -19,8 +19,8 @@ pub(crate) fn completion_candidates(
     view.try_warm_semantics(cancelled)?;
     checkpoint(cancelled)?;
     let analysis = view.semantic();
-    if view.language(file) == Some(crate::SourceLanguage::Folio) {
-        return super::dialect::editor::completion_candidates(
+    if view.language(file) == Some(crate::SourceLanguage::Reed) {
+        return super::reed::editor::completion_candidates(
             view, file, byte, receiver, prefix, cancelled,
         );
     }

@@ -319,7 +319,7 @@ mod script;
 use script::{lower_bodies, lower_members};
 
 /// Frontends check the source contracts. At this boundary an inherited
-/// Papyrus reference and a nullable Folio reference share one ABI type.
+/// Papyrus reference and a nullable Reed reference share one ABI type.
 fn same_abi_type(left: &Type, right: &Type) -> bool {
     matches!((target_type(left), target_type(right)),
         (Some(left), Some(right)) if left.same_type(&right))

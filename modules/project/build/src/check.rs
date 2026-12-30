@@ -62,7 +62,7 @@ impl TargetCheckCache {
     }
 }
 
-/// Separate declarations within a Folio file may have unrelated diagnostics.
+/// Separate declarations within a Reed file may have unrelated diagnostics.
 /// For unresolved syntax, fall back to every script using that file.
 #[derive(Default)]
 struct InvalidInputs {
@@ -79,7 +79,7 @@ impl InvalidInputs {
         {
             // A project-wide error compromises every root's bindings.
             let location = issue.primary?;
-            let Some(syntax) = view.analysis.folio_parse(location.file) else {
+            let Some(syntax) = view.analysis.reed_parse(location.file) else {
                 invalid.files.insert(location.file);
                 continue;
             };

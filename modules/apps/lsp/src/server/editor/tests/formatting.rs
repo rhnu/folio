@@ -29,15 +29,15 @@ fn capture(live: &SessionDocuments, path: PathBuf, encoding: PositionEncoding) -
 }
 
 #[test]
-fn folio_formatting_uses_the_selected_language_and_current_buffer() {
-    let uri = "file:///src/Example.folio";
+fn reed_formatting_uses_the_selected_language_and_current_buffer() {
+    let uri = "file:///src/Example.reed";
     let mut live = SessionDocuments::default();
     let path = live
         .open(
             uri,
             1,
             Arc::from("script Example;fn Read():Int=>1+2;"),
-            |_| Some("src/Example.folio".into()),
+            |_| Some("src/Example.reed".into()),
         )
         .unwrap();
     let capture = |language| {
@@ -51,7 +51,7 @@ fn folio_formatting_uses_the_selected_language_and_current_buffer() {
         )
     };
     assert!(capture(None).is_none());
-    let edits = capture(Some(SourceLanguage::Folio))
+    let edits = capture(Some(SourceLanguage::Reed))
         .unwrap()
         .answer()
         .unwrap();

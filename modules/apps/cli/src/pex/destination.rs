@@ -37,7 +37,7 @@ pub(super) fn plan(
     if !single_file
         && !root.is_dir()
         && root.extension().is_some_and(|ext| {
-            ["pex", "fpas", "pas", "psc", "folio", "bsa"]
+            ["pex", "fpas", "pas", "psc", "reed", "bsa"]
                 .iter()
                 .any(|e| ext.eq_ignore_ascii_case(e))
         })

@@ -35,13 +35,13 @@ pub(super) fn valid_artifacts(artifacts: &[ArtifactRecord]) -> bool {
     })
 }
 
-/// Only PSC output spelling is derived from the file stem. Multiple Folio
+/// Only PSC output spelling is derived from the file stem. Multiple Reed
 /// declarations can legitimately share a single portable source path.
 fn valid_source(source: &str, stem: &str) -> bool {
     let path = Path::new(source);
     safe_workspace_path(source)
         && path.extension().is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("folio")
+            extension.eq_ignore_ascii_case("reed")
                 || (extension.eq_ignore_ascii_case("psc")
                     && path.file_stem() == Some(stem.as_ref()))
         })

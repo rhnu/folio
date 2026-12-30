@@ -18,7 +18,7 @@ fn unchanged_external_inputs_preserve_generation_and_changes_invalidate_semantic
         unresolved.diagnostics(file).unwrap(),
         [] as [folio_diagnostics::Diagnostic; 0]
     );
-    let bundle = folio_format_declarations::decode(br#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Base","members":[]}]}"#).unwrap();
+    let bundle = folio_format_declarations::decode(br#"{"format":"reed-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Base","members":[]}]}"#).unwrap();
     host.set_external_declarations(vec![bundle.clone()]);
     let resolved = host.view();
     assert_eq!(
@@ -118,8 +118,8 @@ fn repeated_hir_queries_share_the_completed_model_and_old_views_retain_it() {
 #[test]
 fn indexed_external_selection_is_case_insensitive_and_retains_old_views() {
     let mut host = AnalysisHost::new();
-    let first = folio_format_declarations::decode(br#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Base","members":[]}]}"#).unwrap();
-    let duplicate = folio_format_declarations::decode(br#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"BASE","parent":"Other","members":[]}]}"#).unwrap();
+    let first = folio_format_declarations::decode(br#"{"format":"reed-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Base","members":[]}]}"#).unwrap();
+    let duplicate = folio_format_declarations::decode(br#"{"format":"reed-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"BASE","parent":"Other","members":[]}]}"#).unwrap();
     host.set_external_declarations(vec![first, duplicate]);
     let old = host.view();
     assert_eq!(old.external_script("bAsE").unwrap().name, "Base");
@@ -133,7 +133,7 @@ fn indexed_external_selection_is_case_insensitive_and_retains_old_views() {
 #[test]
 fn external_validation_tracks_source_type_visibility_and_inheritance() {
     let mut host = AnalysisHost::new();
-    let bundle = folio_format_declarations::decode(br#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"External","parent":"Local","members":[]}]}"#).unwrap();
+    let bundle = folio_format_declarations::decode(br#"{"format":"reed-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"External","parent":"Local","members":[]}]}"#).unwrap();
     host.set_external_declarations(vec![bundle]);
     let absent = host.view();
     assert!(
@@ -195,12 +195,12 @@ fn external_validation_tracks_source_type_visibility_and_inheritance() {
 fn parsed_source_edits_obey_atomic_revision_and_removal_rules() {
     let mut host = AnalysisHost::new();
     let file = FileId(2);
-    let parsed = folio_dialect::ParsedSource::new(source("script Kept;"));
+    let parsed = folio_reed::ParsedSource::new(source("script Kept;"));
     let tree = Arc::downgrade(parsed.tree());
     let edit = InputEdit::Upsert {
         file,
         revision: Revision(1),
-        source: SourceContent::ParsedFolio(parsed),
+        source: SourceContent::ParsedReed(parsed),
     };
     host.apply_batch([edit.clone()]).unwrap();
     let old = host.view();

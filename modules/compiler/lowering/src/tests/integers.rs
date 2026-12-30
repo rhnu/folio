@@ -54,7 +54,7 @@ fn signed_literal_overflow_does_not_fall_back_to_runtime_negation() {
         let mut body = TestBody::default();
         let value = negative(&mut body, text);
         let mut input = body.program(vec![Statement::Expression(value)], Type::Void);
-        for language in [input.language, folio_hir::SourceLanguage::Folio] {
+        for language in [input.language, folio_hir::SourceLanguage::Reed] {
             input.language = language;
             let errors = lower_script(&input, TargetProfile::skyrim_se(), &[]).unwrap_err();
             assert!(
@@ -118,7 +118,7 @@ fn negating_a_bound_constant_or_folded_negative_uses_its_signed_value() {
             },
         );
         let mut input = body.returns(value);
-        input.language = folio_hir::SourceLanguage::Folio;
+        input.language = folio_hir::SourceLanguage::Reed;
         let output = support::lower(&input);
         let function = source_function(&output, "Use");
         let Some(Op::Unary {

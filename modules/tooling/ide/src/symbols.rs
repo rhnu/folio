@@ -108,7 +108,7 @@ impl<'a> MemberIndex<'a> {
         } else if let Some(at) = binding.definition
             && let Some(member) = view.definition_id(at).and_then(|id| view.member(id))
             && (crate::navigation::same(&member.symbol, &binding.symbol)
-                || (view.language(at.file) == Some(folio_profiles::SourceLanguage::Folio)
+                || (view.language(at.file) == Some(folio_profiles::SourceLanguage::Reed)
                     && matches!(member.kind, MemberKind::Function { .. })))
         {
             Cow::Borrowed(member)
@@ -120,16 +120,16 @@ impl<'a> MemberIndex<'a> {
 }
 
 /// Parameter facts from API declarations may use a caller's span. Only look
-/// through to the spelling for a member with an actual Folio source definition.
+/// through to the spelling for a member with an actual Reed source definition.
 pub(crate) fn parameter_name<'a>(
     view: &'a folio_analysis::AnalysisView,
     member: &MemberFact,
     parameter: &'a ParameterFact,
 ) -> &'a str {
-    if view.language(member.span.file) == Some(folio_profiles::SourceLanguage::Folio)
+    if view.language(member.span.file) == Some(folio_profiles::SourceLanguage::Reed)
         && view.definition_id(member.span).is_some()
-        && let Some(name) = crate::folio::spelling(view, parameter.span)
-        && folio_dialect::is_identifier(name)
+        && let Some(name) = crate::reed::spelling(view, parameter.span)
+        && folio_reed::is_identifier(name)
     {
         name
     } else {
@@ -330,8 +330,8 @@ fn classify(index: &MemberIndex<'_>, symbol: &Symbol) -> (SemanticTokenKind, boo
 
 /// Classifies identifiers using typed bindings, plus parser roles for type names.
 pub fn semantic_tokens(view: &IdeSnapshot, file: FileId) -> Vec<SemanticToken> {
-    if let Some(parse) = view.analysis.folio_parse(file) {
-        return crate::folio::semantic_tokens(view, file, &parse);
+    if let Some(parse) = view.analysis.reed_parse(file) {
+        return crate::reed::semantic_tokens(view, file, &parse);
     }
     let Some(script) = view.analysis.hir(file) else {
         return Vec::new();
@@ -484,7 +484,7 @@ pub fn syntax_outline(text: &str, language: folio_profiles::SourceLanguage) -> V
         folio_profiles::SourceLanguage::Papyrus(dialect) => {
             outline(&folio_papyrus::parse(text, dialect).syntax())
         },
-        folio_profiles::SourceLanguage::Folio => crate::folio::outline(&folio_dialect::parse(text)),
+        folio_profiles::SourceLanguage::Reed => crate::reed::outline(&folio_reed::parse(text)),
     }
 }
 
@@ -567,7 +567,7 @@ pub fn signature_help(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<S
             .parameters
             .iter()
             .map(|parameter| {
-                crate::folio::parameter_label(&view.analysis, &member, parameter)
+                crate::reed::parameter_label(&view.analysis, &member, parameter)
                     .unwrap_or_else(|| parameter_label(parameter))
             })
             .collect(),

@@ -73,17 +73,16 @@ impl LoadedSourceInput {
             SourceLanguage::Papyrus(_) => {
                 SourceFile::papyrus(&self.display_path, &self.script_candidate)
             },
-            SourceLanguage::Folio => self.folio_providers(&folio_dialect::parse(&self.text)),
+            SourceLanguage::Reed => self.reed_providers(&folio_reed::parse(&self.text)),
         }
     }
 
-    fn folio_providers(&self, tree: &folio_dialect::Parse) -> SourceFile {
+    fn reed_providers(&self, tree: &folio_reed::Parse) -> SourceFile {
         let scripts = tree
             .fragments
             .iter()
             .filter(|fragment| {
-                fragment.kind == folio_dialect::FragmentKind::Script
-                    && !fragment.name.text.is_empty()
+                fragment.kind == folio_reed::FragmentKind::Script && !fragment.name.text.is_empty()
             })
             .map(|fragment| SourceScript {
                 name: fragment.name.text.clone(),
@@ -446,7 +445,7 @@ pub fn load_editor_with_home(
     // selection. New unsaved files enter later through with_overlays.
     for input in &loaded.source_inputs {
         if let Some(text) = buffers.get(&input.canonical_path)
-            && input.language(loaded.root.manifest.compilation.dialect) == SourceLanguage::Folio
+            && input.language(loaded.root.manifest.compilation.dialect) == SourceLanguage::Reed
             && text != &input.text
         {
             initial.insert(input.canonical_path.clone(), Arc::clone(text));

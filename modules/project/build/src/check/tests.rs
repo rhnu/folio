@@ -58,7 +58,7 @@ fn target_checks_reject_an_out_of_range_size_at_its_literal_even_with_an_invalid
 
 #[test]
 fn one_primary_file_can_emit_two_independent_scripts_and_include_a_separate_impl() {
-    let project = crate::tests::with_folio_sources(&[
+    let project = crate::tests::with_reed_sources(&[
         (
             "Bundle",
             "script First {} module Tools { pub fn Level(): Int => 1; } script Second {}",
@@ -83,16 +83,16 @@ fn one_primary_file_can_emit_two_independent_scripts_and_include_a_separate_impl
     assert_eq!(
         emitted,
         [
-            ("first".to_owned(), "src/Bundle.folio".to_owned()),
+            ("first".to_owned(), "src/Bundle.reed".to_owned()),
             ("legacy".to_owned(), "src/Legacy.psc".to_owned()),
-            ("second".to_owned(), "src/Bundle.folio".to_owned()),
+            ("second".to_owned(), "src/Bundle.reed".to_owned()),
         ]
     );
 }
 
 #[test]
 fn error_in_impl_does_not_suppress_an_independent_owner_in_the_same_file() {
-    let project = crate::tests::with_folio_sources(&[
+    let project = crate::tests::with_reed_sources(&[
         ("Bundle", "script First {} script Second {}"),
         (
             "Behavior",
@@ -107,21 +107,21 @@ fn error_in_impl_does_not_suppress_an_independent_owner_in_the_same_file() {
     .unwrap();
     assert!(issues.iter().any(|issue| issue.severity == Severity::Error
         && issue.primary.is_some_and(
-            |span| snapshot.view().sources[&span.file].display_path == "src/Behavior.folio"
+            |span| snapshot.view().sources[&span.file].display_path == "src/Behavior.reed"
         )));
     assert_eq!(emitted, ["legacy", "second"], "{issues:?}");
 }
 
 #[test]
 fn an_orphan_impl_does_not_hide_target_errors_in_an_adjacent_script() {
-    let project = crate::tests::with_folio_sources(&[(
+    let project = crate::tests::with_reed_sources(&[(
         "Bundle",
         "impl Missing {} script Good { fn Run() { let values = new Int[129]; } }",
     )]);
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
     let issues = check_target(&snapshot, &|| false).unwrap();
     for (code, expected) in [
-        ("folio.orphan-impl", "Missing"),
+        ("reed.orphan-impl", "Missing"),
         ("target.array-size", "129"),
     ] {
         assert!(
@@ -137,7 +137,7 @@ fn an_orphan_impl_does_not_hide_target_errors_in_an_adjacent_script() {
 
 #[test]
 fn an_invalid_inline_body_blocks_only_scripts_using_its_module() {
-    let project = crate::tests::with_folio_sources(&[
+    let project = crate::tests::with_reed_sources(&[
         (
             "Callers",
             "script First { import Broken.Value; fn GetValue(): Int => Value(); }
@@ -157,7 +157,7 @@ fn an_invalid_inline_body_blocks_only_scripts_using_its_module() {
     .unwrap();
     assert!(issues.iter().any(|issue| issue.severity == Severity::Error
         && issue.primary.is_some_and(
-            |span| snapshot.view().sources[&span.file].display_path == "src/Helpers.folio"
+            |span| snapshot.view().sources[&span.file].display_path == "src/Helpers.reed"
         )));
     assert_eq!(emitted, ["legacy", "second"], "{issues:?}");
 }

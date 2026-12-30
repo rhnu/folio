@@ -30,7 +30,7 @@ pub(super) struct Context {
     /// Add evidence from a PSC, declaration bundle, PEX, BSA or PEX directory. Repeatable.
     #[arg(long, value_name = "PATH")]
     resolve: Vec<PathBuf>,
-    /// Include the project's PSC, Folio exports and selected dependencies (implied by --manifest-path).
+    /// Include the project's PSC, Reed exports and selected dependencies (implied by --manifest-path).
     #[arg(long)]
     project: bool,
 }
@@ -88,24 +88,24 @@ impl Catalog {
                     .map(|script| (bundle.origin.source.clone(), script.clone())),
             );
         }
-        let mut folio = false;
+        let mut reed = false;
         for source in selected.sources {
             match source.language() {
                 SourceLanguage::Papyrus(dialect) => {
                     self.source(&source.canonical_path, &source.text, dialect)?;
                 },
-                SourceLanguage::Folio => folio = true,
+                SourceLanguage::Reed => reed = true,
             }
         }
-        if folio {
-            self.folio_exports(project)?;
+        if reed {
+            self.reed_exports(project)?;
         }
         Ok(())
     }
 
-    /// Project the complete Papyrus-facing API after all Folio parts are bound.
+    /// Project the complete Papyrus-facing API after all Reed parts are bound.
     /// A partial provider set could make a missing or ambiguous name appear unique.
-    fn folio_exports(&mut self, project: &ResolvedProject) -> Result<(), Failure> {
+    fn reed_exports(&mut self, project: &ResolvedProject) -> Result<(), Failure> {
         let snapshot = ProjectAnalysis::new()
             .sync_project(project)
             .map_err(|error| Failure::invalid(error.to_string()))?;
@@ -115,7 +115,7 @@ impl Catalog {
                 continue;
             }
             if let Some(span) = issue.primary {
-                if view.analysis.language(span.file) != Some(SourceLanguage::Folio) {
+                if view.analysis.language(span.file) != Some(SourceLanguage::Reed) {
                     continue;
                 }
                 let path = &view.sources[&span.file].display_path;
@@ -136,21 +136,21 @@ impl Catalog {
             .filter_map(|selection| {
                 let path = selection.selected.source_path.as_deref()?;
                 (SourceLanguage::for_path(Path::new(path), project.context().dialect)
-                    == SourceLanguage::Folio)
+                    == SourceLanguage::Reed)
                     .then_some((selection.script.as_str(), path))
             })
             .collect::<BTreeMap<_, _>>();
-        for script in view.analysis.folio_exports() {
+        for script in view.analysis.reed_exports() {
             let path = primaries
                 .remove(script.name.to_ascii_lowercase().as_str())
                 .ok_or_else(|| {
-                    Failure::invalid(format!("unexpected Folio provider {}", script.name))
+                    Failure::invalid(format!("unexpected Reed provider {}", script.name))
                 })?;
             self.scripts.push((path.to_owned(), script));
         }
         if let Some((name, path)) = primaries.first_key_value() {
             return Err(Failure::invalid(format!(
-                "missing Folio API for {name} in {path}"
+                "missing Reed API for {name} in {path}"
             )));
         }
         Ok(())
@@ -199,10 +199,10 @@ impl Context {
             if file
                 && path
                     .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("folio"))
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("reed"))
             {
                 reports.issue(path, Failure::invalid(
-                    "a .folio file can contain partial scripts. Use --project to resolve their exported declarations.",
+                    "a .reed file can contain partial scripts. Use --project to resolve their exported declarations.",
                 ))?;
                 continue;
             }

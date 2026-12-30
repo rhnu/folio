@@ -132,7 +132,7 @@ pub fn resolve(
     let mut languages = source_files.iter().map(|path| {
         match SourceLanguage::for_path(Path::new(path), manifest.compilation.dialect) {
             SourceLanguage::Papyrus(_) => "papyrus",
-            SourceLanguage::Folio => "folio",
+            SourceLanguage::Reed => "reed",
         }
     });
     let first = languages.next().unwrap_or("papyrus");

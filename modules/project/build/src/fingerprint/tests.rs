@@ -71,8 +71,8 @@ fn identity_follows_the_revision_and_target_limits() {
 }
 
 #[test]
-fn non_emitting_folio_source_edits_invalidate_the_artifact_cache() {
-    let disk = crate::tests::with_folio_sources(&[
+fn non_emitting_reed_source_edits_invalidate_the_artifact_cache() {
+    let disk = crate::tests::with_reed_sources(&[
         ("Bundle", "script Main {}"),
         ("Behavior", "impl Main; fn Cost(): Int => 1;"),
         ("Tools", "module Tools; pub inline fn Level(): Int => 1;"),
@@ -110,21 +110,21 @@ fn target_decisions_use_script_identity_and_offsets_independent_of_file_ids() {
             &[super::DecisionKey::new(name, path, &decision)],
         )
     };
-    let original = key(1, "sky", "src/First.folio", Feature::StateMethods);
+    let original = key(1, "sky", "src/First.reed", Feature::StateMethods);
     assert_eq!(
         original,
-        key(9, "sky", "src/First.folio", Feature::StateMethods)
+        key(9, "sky", "src/First.reed", Feature::StateMethods)
     );
     assert_ne!(
         original,
-        key(1, "sky", "src/Second.folio", Feature::StateMethods)
+        key(1, "sky", "src/Second.reed", Feature::StateMethods)
     );
     assert_ne!(
         original,
-        key(1, "other", "src/First.folio", Feature::StateMethods)
+        key(1, "other", "src/First.reed", Feature::StateMethods)
     );
     assert_ne!(
         original,
-        key(1, "sky", "src/First.folio", Feature::ParentDispatch)
+        key(1, "sky", "src/First.reed", Feature::ParentDispatch)
     );
 }

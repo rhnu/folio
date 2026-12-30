@@ -148,7 +148,7 @@ impl QueryContext {
             .symbol
             .as_ref()
             .and_then(|symbol| folio_ide::definition_of(view, symbol))
-            && view.analysis().language(at.file) == Some(SourceLanguage::Folio)
+            && view.analysis().language(at.file) == Some(SourceLanguage::Reed)
         {
             let origin = self.project.documents.files.get(&at.file).map(|path| {
                 let loaded = resolved.loaded();
@@ -164,7 +164,7 @@ impl QueryContext {
                     name.display()
                 )
             });
-            return (origin, SourceLanguage::Folio);
+            return (origin, SourceLanguage::Reed);
         }
         let origin = item
             .owner_script
@@ -199,7 +199,7 @@ impl QueryContext {
             .commands
             .then(|| folio_ide::definition_of(view, symbol))
             .flatten()
-            .filter(|at| view.analysis().language(at.file) == Some(SourceLanguage::Folio))
+            .filter(|at| view.analysis().language(at.file) == Some(SourceLanguage::Reed))
             .and_then(|at| view.analysis().script_at(at.file, at.range.start))
             .and_then(|owner| {
                 let name = owner.name.as_ref()?;

@@ -1,0 +1,372 @@
+//! Completion uses the source namespace before member names are encoded for Skyrim.
+use std::collections::BTreeMap;
+
+use folio_hir::ReceiverKind;
+
+use super::{
+    super::{
+        cancellation::Cancellation,
+        editor::{Usage, prefix_entries},
+        world::lineage,
+    },
+    AnalysisCancelled, AnalysisView, Entry, ExpressionFact, FileId, Import, MemberKind, Scope,
+    SourceSpan, Symbol, Type, World, ast, base, checkpoint, key,
+};
+use crate::CompletionCandidate;
+
+pub(in super::super) fn completion_candidates(
+    view: &AnalysisView,
+    file: FileId,
+    byte: usize,
+    receiver: Option<&ExpressionFact>,
+    prefix: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<CompletionCandidate>, AnalysisCancelled> {
+    let world = &view.semantic().world;
+    let Some(text) = view.text(file).filter(|text| text.is_char_boundary(byte)) else {
+        return Ok(Vec::new());
+    };
+    let Some(parse) = view.reed_parse(file) else {
+        return Ok(Vec::new());
+    };
+    let Some(fragment) = parse
+        .fragments
+        .iter()
+        .find(|f| f.range.start <= byte && byte < f.range.end)
+        .or_else(|| parse.fragments.iter().find(|f| f.range.end == byte))
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(scope) = world
+        .reed
+        .scopes
+        .iter()
+        .find(|scope| scope.span.file == file && scope.span.range == fragment.range)
+    else {
+        return Ok(Vec::new());
+    };
+    let member = fragment
+        .members
+        .iter()
+        .find(|m| m.range.start <= byte && byte <= m.range.end);
+    let global = fragment.kind == ast::FragmentKind::Module
+        || member.is_some_and(|m| m.modifiers.has("global"));
+    let root = parse.syntax();
+    let usage = Usage::at(
+        &root,
+        byte,
+        ast::SyntaxKind::Ident,
+        ast::SyntaxKind::AssignStmt,
+        ast::SyntaxKind::is_trivia,
+    );
+    let mut collector = Collector {
+        world,
+        scope,
+        prefix,
+        usage,
+        names: BTreeMap::new(),
+        cancel: Cancellation::new(cancelled),
+    };
+    let before = text[..byte]
+        .strip_suffix(prefix)
+        .unwrap_or(&text[..byte])
+        .trim_end();
+    let qualifier = before
+        .strip_suffix("?.")
+        .or_else(|| before.strip_suffix('.'));
+    if let Some(fact) = receiver {
+        collector.qualified(&fact.ty, fact.receiver_kind())?;
+    } else if let Some(source) = qualifier {
+        // A trailing dot need not have a completed access expression yet.
+        if let Some((ty, kind)) =
+            collector.incomplete_receiver(text, source.trim_end(), file, byte, global)?
+        {
+            collector.qualified(&ty, kind)?;
+        }
+    } else {
+        let state = member
+            .filter(|m| matches!(m.kind, ast::MemberKind::State(_)))
+            .map(|m| m.name.text.as_str());
+        collector.members(&scope.owner, state, None, global)?;
+        if !global {
+            collector.intrinsics(&Type::Script(scope.owner.clone()));
+        }
+        if collector.usage == Usage::Read {
+            collector.imports_and_owners()?;
+        }
+        // Locals take precedence even when an immutable binding hides a writable field.
+        collector.locals(text, file, byte)?;
+    }
+    checkpoint(cancelled)?;
+    Ok(collector.names.into_values().collect())
+}
+
+fn contains(span: SourceSpan, file: FileId, byte: usize) -> bool {
+    span.file == file && span.range.start <= byte && byte <= span.range.end
+}
+
+fn ident_char(c: char) -> bool { c.is_ascii_alphanumeric() || c == '_' }
+
+struct Collector<'a> {
+    world: &'a World,
+    scope: &'a Scope,
+    prefix: &'a str,
+    usage: Usage,
+    names: BTreeMap<String, CompletionCandidate>,
+    cancel: Cancellation<'a>,
+}
+
+impl Collector<'_> {
+    fn incomplete_receiver(
+        &mut self,
+        text: &str,
+        source: &str,
+        file: FileId,
+        byte: usize,
+        global: bool,
+    ) -> Result<Option<(Type, ReceiverKind)>, AnalysisCancelled> {
+        let name = &source[source.trim_end_matches(ident_char).len()..];
+        if name.is_empty() || (global && matches!(name, "self" | "parent")) {
+            return Ok(None);
+        }
+        let owner = &self.scope.owner;
+        if name == "self" {
+            return Ok(Some((Type::Script(owner.clone()), ReceiverKind::SelfRef)));
+        }
+        if name == "parent" {
+            return Ok(self
+                .world
+                .exact_script(owner)
+                .and_then(|s| s.parent.clone())
+                .map(|parent| (Type::Script(parent), ReceiverKind::Parent)));
+        }
+        for fact in self
+            .world
+            .reed
+            .facts
+            .occurrences
+            .get(&file)
+            .into_iter()
+            .flatten()
+        {
+            self.cancel.check()?;
+            if fact.span.range.end == source.len() {
+                let kind = match fact.symbol {
+                    Symbol::Script(_) => ReceiverKind::Script,
+                    Symbol::SelfReceiver { .. } => ReceiverKind::SelfRef,
+                    Symbol::ParentReceiver { .. } => ReceiverKind::Parent,
+                    _ => ReceiverKind::Instance,
+                };
+                return Ok(Some((fact.ty.clone(), kind)));
+            }
+        }
+        // Recovery may drop the receiver itself. Consult only bindings that are
+        // valid in this fragment, never the locals or imports of a sibling impl.
+        for binding in self.world.reed.facts.locals.iter().rev() {
+            self.cancel.check()?;
+            let local = &binding.declaration;
+            let range = local.span.range;
+            if contains(binding.scope, file, byte) && text.get(range.start..range.end) == Some(name)
+            {
+                return Ok(Some((local.ty.clone(), ReceiverKind::Instance)));
+            }
+        }
+        if let Some(entry) = self.world.entry(owner, name, false)
+            && entry.visible(owner)
+            && entry.readable(owner)
+            && (!global || entry.constant.is_some())
+        {
+            return Ok(Some((entry.info.ty, ReceiverKind::Instance)));
+        }
+        let resolved = match self.scope.imports.get(name) {
+            Some(Import::Owner(alias)) => alias,
+            _ => name,
+        };
+        Ok(self
+            .world
+            .owner(resolved)
+            .map(|_| (Type::Script(resolved.into()), ReceiverKind::Script)))
+    }
+
+    fn qualified(&mut self, ty: &Type, kind: ReceiverKind) -> Result<(), AnalysisCancelled> {
+        let ty = base(ty);
+        if let Type::Script(name) = ty {
+            self.members(name, None, Some(kind), kind == ReceiverKind::Script)?;
+        }
+        if !matches!(kind, ReceiverKind::Script | ReceiverKind::Parent) {
+            self.intrinsics(ty);
+        }
+        Ok(())
+    }
+
+    fn intrinsics(&mut self, receiver: &Type) {
+        if self.usage != Usage::Read {
+            return;
+        }
+        for mut candidate in crate::intrinsics::intrinsic_candidates(receiver, self.prefix) {
+            if let Symbol::Intrinsic { name } = &candidate.symbol
+                && name.starts_with(self.prefix)
+            {
+                candidate.spelling = Some(name.clone());
+                self.names.entry(name.clone()).or_insert(candidate);
+            }
+        }
+    }
+
+    fn locals(&mut self, text: &str, file: FileId, byte: usize) -> Result<(), AnalysisCancelled> {
+        for binding in &self.world.reed.facts.locals {
+            self.cancel.check()?;
+            if !contains(binding.scope, file, byte) {
+                continue;
+            }
+            let local = &binding.declaration;
+            let range = local.span.range;
+            let Some(name) = text
+                .get(range.start..range.end)
+                .filter(|n| n.starts_with(self.prefix))
+            else {
+                continue;
+            };
+            if !self.usage.permits(true, binding.mutable) {
+                self.names.remove(name);
+                continue;
+            }
+            self.names.insert(
+                name.into(),
+                CompletionCandidate {
+                    spelling: Some(name.into()),
+                    symbol: local.symbol.clone(),
+                    ty: local.ty.clone(),
+                    definition: local.definition,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn member(&mut self, name: &str, entry: &Entry, receiver: Option<ReceiverKind>, global: bool) {
+        let is_global = entry.info.global || entry.constant.is_some();
+        if !name.starts_with(self.prefix)
+            || self.names.contains_key(name)
+            || (global && !is_global)
+            || (receiver.is_some() && global != is_global)
+            || (receiver == Some(ReceiverKind::Parent) && !entry.callable())
+            || (entry.info.kind == MemberKind::Variable
+                && !is_global
+                && !matches!(receiver, None | Some(ReceiverKind::SelfRef)))
+            || !entry.visible(&self.scope.owner)
+            || !self.usage.permits(
+                entry.callable() || entry.readable(&self.scope.owner),
+                !entry.callable() && entry.writable(&self.scope.owner),
+            )
+        {
+            return;
+        }
+        self.names.insert(
+            name.into(),
+            CompletionCandidate {
+                spelling: Some(name.into()),
+                symbol: entry.symbol.clone(),
+                ty: self
+                    .world
+                    .reed
+                    .inferred(&entry.symbol, entry.info.definition)
+                    .unwrap_or(&entry.info.ty)
+                    .clone(),
+                definition: entry.info.definition,
+            },
+        );
+    }
+
+    fn members(
+        &mut self,
+        owner: &str,
+        state: Option<&str>,
+        receiver: Option<ReceiverKind>,
+        global: bool,
+    ) -> Result<(), AnalysisCancelled> {
+        if let Some(module) = self.world.reed.units.get(owner).filter(|unit| unit.module) {
+            for (name, entry) in prefix_entries(&module.names.members, self.prefix) {
+                self.cancel.check()?;
+                self.member(name, entry, receiver, global);
+            }
+            return Ok(());
+        }
+        let folded = key(self.prefix);
+        for script in lineage(self.world, owner) {
+            self.cancel.check()?;
+            if let Some(unit) = self.world.reed.units.get(&script.name) {
+                if let Some(state) = state {
+                    for ((s, name), entry) in &unit.names.states {
+                        self.cancel.check()?;
+                        if s == state {
+                            self.member(name, entry, receiver, global);
+                        }
+                    }
+                }
+                for (name, entry) in prefix_entries(&unit.names.members, self.prefix) {
+                    self.cancel.check()?;
+                    self.member(name, entry, receiver, global);
+                }
+            } else {
+                for table in [&script.members.properties, &script.members.callables] {
+                    for (_, info) in prefix_entries(table, &folded) {
+                        self.cancel.check()?;
+                        if info.name.starts_with(self.prefix) {
+                            self.member(
+                                &info.name,
+                                &Entry::papyrus(script, info),
+                                receiver,
+                                global,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn imports_and_owners(&mut self) -> Result<(), AnalysisCancelled> {
+        for (alias, import) in prefix_entries(&self.scope.imports, self.prefix) {
+            self.cancel.check()?;
+            match import {
+                Import::Owner(name) => self.owner(alias, name),
+                Import::Member(owner, name) => {
+                    if let Some(entry) = self.world.entry(owner, name, true) {
+                        self.member(alias, &entry, None, true);
+                    }
+                },
+            }
+        }
+        for (_, script) in prefix_entries(&self.world.scripts, &key(self.prefix)) {
+            self.cancel.check()?;
+            if script.name.starts_with(self.prefix) {
+                self.owner(&script.name, &script.name);
+            }
+        }
+        for (name, unit) in prefix_entries(&self.world.reed.units, self.prefix) {
+            self.cancel.check()?;
+            if unit.module {
+                self.owner(name, name);
+            }
+        }
+        Ok(())
+    }
+
+    fn owner(&mut self, spelling: &str, name: &str) {
+        if let Some(owner) = self.world.owner(name) {
+            self.names
+                .entry(spelling.into())
+                .or_insert_with(|| CompletionCandidate {
+                    spelling: Some(spelling.into()),
+                    symbol: owner.symbol,
+                    ty: Type::Script(name.into()),
+                    definition: owner.definition,
+                });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

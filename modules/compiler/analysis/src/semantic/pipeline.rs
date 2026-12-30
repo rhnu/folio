@@ -21,7 +21,7 @@ pub(super) fn collect_source_scripts(
         if cancelled() {
             return Err(AnalysisCancelled);
         }
-        if view.language(file) == Some(crate::SourceLanguage::Folio) {
+        if view.language(file) == Some(crate::SourceLanguage::Reed) {
             continue;
         }
         let owner = super::OwnerId::papyrus(file);

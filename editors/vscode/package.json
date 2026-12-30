@@ -1,7 +1,7 @@
 {
   "name": "folio-vscode",
   "displayName": "Folio",
-  "description": "Language support for Papyrus and the experimental Folio language",
+  "description": "Language support for Papyrus and the experimental Reed language",
   "version": "0.5.0",
   "publisher": "folio-local",
   "private": true,
@@ -32,13 +32,13 @@
         }
       },
       {
-        "id": "folio",
-        "aliases": ["Folio"],
-        "extensions": [".folio"],
-        "configuration": "./folio-language-configuration.json",
+        "id": "reed",
+        "aliases": ["Reed"],
+        "extensions": [".reed"],
+        "configuration": "./reed-language-configuration.json",
         "icon": {
-          "light": "./icons/folio.svg",
-          "dark": "./icons/folio.svg"
+          "light": "./icons/reed.svg",
+          "dark": "./icons/reed.svg"
         }
       }
     ],
@@ -49,9 +49,9 @@
         "path": "./syntaxes/papyrus.tmLanguage.json"
       },
       {
-        "language": "folio",
-        "scopeName": "source.folio",
-        "path": "./syntaxes/folio.tmLanguage.json"
+        "language": "reed",
+        "scopeName": "source.reed",
+        "path": "./syntaxes/reed.tmLanguage.json"
       }
     ],
     "semanticTokenScopes": [
@@ -71,18 +71,18 @@
         }
       },
       {
-        "language": "folio",
+        "language": "reed",
         "scopes": {
-          "class": ["entity.name.type.class.folio"],
-          "type": ["storage.type.folio"],
-          "namespace": ["entity.name.namespace.folio"],
-          "function": ["entity.name.function.folio"],
-          "method": ["entity.name.function.folio"],
-          "event": ["entity.name.function.event.folio"],
-          "property": ["variable.other.property.folio"],
-          "variable": ["variable.other.readwrite.folio"],
-          "variable.readonly": ["variable.other.constant.folio"],
-          "parameter": ["variable.parameter.folio"]
+          "class": ["entity.name.type.class.reed"],
+          "type": ["storage.type.reed"],
+          "namespace": ["entity.name.namespace.reed"],
+          "function": ["entity.name.function.reed"],
+          "method": ["entity.name.function.reed"],
+          "event": ["entity.name.function.event.reed"],
+          "property": ["variable.other.property.reed"],
+          "variable": ["variable.other.readwrite.reed"],
+          "variable.readonly": ["variable.other.constant.reed"],
+          "parameter": ["variable.parameter.reed"]
         }
       }
     ],

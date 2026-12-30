@@ -185,10 +185,10 @@ fn dependency_signature_edits_change_provider_identity_and_reject_wrong_filename
 }
 
 #[test]
-fn unsaved_folio_sources_project_only_primary_scripts_when_enabled() {
+fn unsaved_reed_sources_project_only_primary_scripts_when_enabled() {
     let mut loaded = project();
     loaded.root_key = "D:/workspace/folio.toml".into();
-    let path = PathBuf::from("D:/workspace/Source/Scripts/Bundle.FOLIO");
+    let path = PathBuf::from("D:/workspace/Source/Scripts/Bundle.REED");
     let text = "module Tools {} script External {} impl External {} script Extra {}";
     let buffers = BTreeMap::from([(path, Arc::<str>::from(text))]);
     let disabled = loaded
@@ -198,12 +198,12 @@ fn unsaved_folio_sources_project_only_primary_scripts_when_enabled() {
         .with_overlays(buffers.clone())
         .unwrap();
     assert!(disabled.loaded().source_inputs.is_empty());
-    loaded.root.manifest.extensions.push("folio".into());
+    loaded.root.manifest.extensions.push("reed".into());
     let initial = loaded.resolve().unwrap();
     let view = initial.with_overlays(buffers).unwrap();
     assert_eq!(
         view.metadata().packages.last().unwrap().language.as_deref(),
-        Some("folio")
+        Some("reed")
     );
     let providers = &view.metadata().scripts;
     assert_eq!(providers.len(), 2);
@@ -213,7 +213,7 @@ fn unsaved_folio_sources_project_only_primary_scripts_when_enabled() {
     for selected in providers.iter().map(|entry| &entry.selected) {
         assert_eq!(selected.package.source, SourceId::Project);
         let location = selected.definition.as_ref().unwrap();
-        assert_eq!(location.source, "Source/Scripts/Bundle.FOLIO");
+        assert_eq!(location.source, "Source/Scripts/Bundle.REED");
         assert_eq!(&text[location.start..location.end], selected.script);
     }
     let closed = view.with_overlays(BTreeMap::new()).unwrap();
@@ -221,12 +221,12 @@ fn unsaved_folio_sources_project_only_primary_scripts_when_enabled() {
 }
 
 #[test]
-fn folio_revision_tracks_position_changes_and_closes_unsaved_sources() {
+fn reed_revision_tracks_position_changes_and_closes_unsaved_sources() {
     let mut loaded = project();
     loaded.root_key = "D:/workspace/folio.toml".into();
-    loaded.root.manifest.extensions.push("folio".into());
+    loaded.root.manifest.extensions.push("reed".into());
     let disk = loaded.resolve().unwrap();
-    let path = PathBuf::from("D:/workspace/Source/Scripts/New.folio");
+    let path = PathBuf::from("D:/workspace/Source/Scripts/New.reed");
     let open = |project: &ResolvedProject, text: &str| {
         project
             .with_overlays(BTreeMap::from([(path.clone(), Arc::from(text))]))
@@ -247,24 +247,24 @@ fn folio_revision_tracks_position_changes_and_closes_unsaved_sources() {
     assert_eq!(&moved_text[range.start..range.end], "B");
     let same = open(&moved, moved_text);
     assert!(Arc::ptr_eq(
-        moved.folio_source(&path).unwrap().tree(),
-        same.folio_source(&path).unwrap().tree()
+        moved.reed_source(&path).unwrap().tree(),
+        same.reed_source(&path).unwrap().tree()
     ));
     let closed = same.with_overlays(BTreeMap::new()).unwrap();
-    assert!(closed.folio_source(&path).is_none());
+    assert!(closed.reed_source(&path).is_none());
     assert_eq!(closed.metadata(), disk.metadata());
 }
 
 #[test]
-fn opening_a_folio_buffer_can_correct_a_duplicate_primary_before_first_selection() {
+fn opening_a_reed_buffer_can_correct_a_duplicate_primary_before_first_selection() {
     let mut loaded = project();
     loaded.root_key = "D:/workspace/folio.toml".into();
-    loaded.root.manifest.extensions.push("folio".into());
-    let path = PathBuf::from("D:/workspace/Source/Scripts/Bundle.folio");
+    loaded.root.manifest.extensions.push("reed".into());
+    let path = PathBuf::from("D:/workspace/Source/Scripts/Bundle.reed");
     let source = LoadedSourceInput {
         package_key: loaded.root_key.clone(),
         canonical_path: path.clone(),
-        display_path: "Source/Scripts/Bundle.folio".into(),
+        display_path: "Source/Scripts/Bundle.reed".into(),
         script_candidate: "Bundle".into(),
         text: Arc::from("script One {} script ONE {}"),
     };
@@ -285,7 +285,7 @@ fn opening_a_folio_buffer_can_correct_a_duplicate_primary_before_first_selection
         .unwrap();
     assert_eq!(fixed.metadata().scripts.len(), 3);
     assert_eq!(
-        fixed.folio_source(&path).unwrap().tree().fragments[1]
+        fixed.reed_source(&path).unwrap().tree().fragments[1]
             .name
             .text,
         "Two"
@@ -301,13 +301,13 @@ fn opening_a_folio_buffer_can_correct_a_duplicate_primary_before_first_selection
 }
 
 #[test]
-fn folded_folio_and_psc_artifact_conflicts_retain_both_providers() {
+fn folded_reed_and_psc_artifact_conflicts_retain_both_providers() {
     let mut loaded = project();
     loaded.root_key = "D:/workspace/folio.toml".into();
-    loaded.root.manifest.extensions.push("folio".into());
+    loaded.root.manifest.extensions.push("reed".into());
     let root = Path::new("D:/workspace/Source/Scripts");
     let inputs = BTreeMap::from([
-        (root.join("Bundle.folio"), Arc::<str>::from("script Seen;")),
+        (root.join("Bundle.reed"), Arc::<str>::from("script Seen;")),
         (root.join("sEEn.psc"), Arc::from("ScriptName seen\n")),
     ]);
     let Err(LoadError::Resolve(error)) = loaded.resolve().unwrap().with_overlays(inputs) else {
@@ -318,10 +318,7 @@ fn folded_folio_and_psc_artifact_conflicts_retain_both_providers() {
         graph::ResolveErrorKind::ScriptConflict("seen".into())
     );
     assert_eq!(error.providers.len(), 2);
-    assert_eq!(
-        error.location.unwrap().source,
-        "Source/Scripts/Bundle.folio"
-    );
+    assert_eq!(error.location.unwrap().source, "Source/Scripts/Bundle.reed");
 }
 
 #[test]

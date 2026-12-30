@@ -24,7 +24,7 @@ fn project(implementation: &str) -> ResolvedProject {
         profile = "dev"
         emit = ["pex"]
         [experimental]
-        folio = true
+        reed = true
     "#,
     )
     .unwrap();
@@ -53,16 +53,16 @@ fn project(implementation: &str) -> ResolvedProject {
         .with_overlays(BTreeMap::from([
             (root.join("Quest.psc"), Arc::from("ScriptName Quest\n")),
             (
-                root.join("Bundle.folio"),
+                root.join("Bundle.reed"),
                 Arc::from("script Menu : Quest {} script Listener {}"),
             ),
-            (root.join("Code.folio"), Arc::from(implementation)),
+            (root.join("Code.reed"), Arc::from(implementation)),
         ]))
         .unwrap()
 }
 
 #[test]
-fn project_context_includes_only_the_papyrus_view_of_each_folio_script() {
+fn project_context_includes_only_the_papyrus_view_of_each_reed_script() {
     let project = project("impl Menu; export fn Open() {} pub fn Toggle() {} fn Close() {}");
     let mut catalog = Catalog::default();
     catalog.project_inputs(&project).unwrap();
@@ -72,7 +72,7 @@ fn project_context_includes_only_the_papyrus_view_of_each_folio_script() {
         .iter()
         .find(|(_, script)| script.name == "Menu")
         .unwrap();
-    assert_eq!(origin, "Source/Scripts/Bundle.folio");
+    assert_eq!(origin, "Source/Scripts/Bundle.reed");
     assert_eq!(menu.parent.as_deref(), Some("Quest"));
     assert_eq!(menu.members.len(), 1);
     assert_eq!(menu.members[0].name, "Open");
@@ -91,7 +91,7 @@ fn project_context_includes_only_the_papyrus_view_of_each_folio_script() {
 }
 
 #[test]
-fn invalid_folio_declarations_cannot_supply_a_partial_catalog() {
+fn invalid_reed_declarations_cannot_supply_a_partial_catalog() {
     let mut catalog = Catalog::default();
     let invalid = project("impl Missing; export fn Open() {}");
     assert!(catalog.project_inputs(&invalid).is_err());

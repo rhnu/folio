@@ -66,7 +66,7 @@ enum ProjectCommand {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
-    /// Check or write formatting for root .psc and enabled .folio files.
+    /// Check or write formatting for root .psc and enabled .reed files.
     Fmt {
         #[arg(long, conflicts_with = "write")]
         check: bool,
@@ -251,9 +251,9 @@ fn project_error_code(error: &LoadError) -> &'static str {
         LoadError::SourceDeclarations { path, .. }
             if path
                 .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("folio")) =>
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("reed")) =>
         {
-            "FOLIO001"
+            "REED001"
         },
         LoadError::SourceDeclarations { .. } | LoadError::PscDeclarations { .. } => "PSC001",
         LoadError::PexDeclarations { .. } => "PEX001",

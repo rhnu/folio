@@ -1,0 +1,93 @@
+use folio_source::{FileId, Revision};
+
+use crate::{AnalysisHost, AnalysisView, InputEdit, SourceContent, SourceLanguage};
+
+fn view(sources: &[&str]) -> AnalysisView {
+    let mut host = AnalysisHost::new();
+    host.apply_batch(
+        sources
+            .iter()
+            .enumerate()
+            .map(|(i, text)| InputEdit::Upsert {
+                file: FileId(u32::try_from(i).unwrap()),
+                revision: Revision(1),
+                source: SourceContent::Text((*text).into(), SourceLanguage::Reed),
+            }),
+    )
+    .unwrap();
+    host.view()
+}
+
+fn names(view: &AnalysisView, file: FileId, byte: usize, prefix: &str) -> Vec<String> {
+    view.completion_candidates(file, byte, None, prefix, &|| false)
+        .unwrap()
+        .into_iter()
+        .map(|item| item.spelling.unwrap())
+        .collect()
+}
+
+#[test]
+fn owner_and_member_aliases_stay_in_the_importing_fragment() {
+    let module = "module Tools; pub fn Add(x: Int): Int => x + 1; fn Hidden(): Int => 0;";
+    let parts = "script S { import Tools as T; import Tools.Add as Increment; fn A() { T.Add(1); Increment(1); } } impl S { fn B() { Increment(2); } }";
+    let view = view(&[module, parts]);
+    let file = FileId(1);
+    let first = parts.find("Increment(1)").unwrap();
+    let second = parts.find("Increment(2)").unwrap();
+    assert_eq!(names(&view, file, first, "Inc"), ["Increment"]);
+    assert_eq!(names(&view, file, first, "inc"), Vec::<String>::new());
+    assert_eq!(names(&view, file, second, "Inc"), Vec::<String>::new());
+    assert_eq!(
+        names(&view, file, parts.find("T.Add").unwrap() + 2, ""),
+        ["Add"]
+    );
+}
+
+#[test]
+fn incomplete_nullable_receiver_uses_local_binding_and_arrays_keep_exact_case() {
+    let script = "script Meter { pub fn Show(): Int => 1; fn Secret(): Int => 0; }";
+    let user = "script Client; fn F(data: Int[], item: Meter?) { data.Find(0); item?.";
+    let view = view(&[script, user]);
+    let file = FileId(1);
+    let at = user.find("Find").unwrap();
+    assert_eq!(names(&view, file, at, "F"), ["Find"]);
+    assert_eq!(names(&view, file, at, "f"), Vec::<String>::new());
+    assert_eq!(names(&view, file, user.len(), "S"), ["Show"]);
+}
+
+#[test]
+fn accessors_are_checked_for_reads_writes_and_updates() {
+    let script = "script Meter { pub property Visible: Int { private set; } pub property Value: Int; pub property Valve: Int { private get; } }";
+    let user = "script Client; fn F(target: Meter) { let n = target.Value; target.Value /* a */ = 1; target.Value // b\n += 1; }";
+    let view = view(&[script, user]);
+    let file = FileId(1);
+    let at = |s: &str| user.find(s).unwrap();
+    assert_eq!(names(&view, file, at("Value;"), "V"), ["Value", "Visible"]);
+    assert_eq!(names(&view, file, at("Value /*"), "V"), ["Value", "Valve"]);
+    assert_eq!(names(&view, file, at("Value //"), "V"), ["Value"]);
+}
+
+#[test]
+fn assignments_keep_only_mutable_bindings_after_shadowing() {
+    let source = "script A; var Count: Int = 0; fn F(Cap: Int) { let Count = 1; var Current = 0; Current += Cap + Count; }";
+    let view = view(&[source]);
+    assert_eq!(
+        names(&view, FileId(0), source.find("Current +=").unwrap(), "C"),
+        ["Current"]
+    );
+}
+
+#[test]
+fn globals_hide_instance_members_and_include_accessible_constants() {
+    let source = "script A; const Fixed = 1; property Field: Int; global fn Fetch(): Int => Fixed; fn Foo(): Int => Field;";
+    let view = view(&[source]);
+    let file = FileId(0);
+    assert_eq!(
+        names(&view, file, source.rfind("Fixed").unwrap(), "F"),
+        ["Fetch", "Fixed"]
+    );
+    assert_eq!(
+        names(&view, file, source.rfind("Field").unwrap(), "F"),
+        ["Fetch", "Field", "Fixed", "Foo"]
+    );
+}

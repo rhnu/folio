@@ -148,7 +148,7 @@ EndProperty
 
 #[test]
 fn a_property_cannot_hide_an_unknown_inherited_callable_contract() {
-    let bundle = decode(br#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Base","members":[{"name":"Run","kind":"property","ty":"Int","access":{"kind":"auto"}},{"name":"Run","kind":"unknown-callable"}]}]}"#).unwrap();
+    let bundle = decode(br#"{"format":"reed-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Base","members":[{"name":"Run","kind":"property","ty":"Int","access":{"kind":"auto"}},{"name":"Run","kind":"unknown-callable"}]}]}"#).unwrap();
     let mut host = crate::AnalysisHost::new();
     host.set_external_declarations(vec![bundle]);
     host.upsert(

@@ -23,7 +23,7 @@ fn cached_names_must_still_select_valid_text() {
 #[test]
 fn same_source_text_in_other_languages_cannot_reuse_a_cached_outline() {
     let text = "script A {} impl A { fn f() {} } module Helpers {}";
-    let language = SourceLanguage::Folio;
+    let language = SourceLanguage::Reed;
     let items = folio_ide::syntax_outline(text, language);
     assert_eq!(
         items.iter().map(|i| &*i.name).collect::<Vec<_>>(),

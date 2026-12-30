@@ -69,8 +69,8 @@ pub fn prepare_rename(
         .script_at(definition.file, definition.range.start)
         .ok_or(RenameError::UnsupportedSymbol)?;
     let spelling =
-        crate::folio::spelling(&view.analysis, definition).ok_or(RenameError::UnverifiableEdit)?;
-    if crate::folio::import_alias(view, target.span, definition) {
+        crate::reed::spelling(&view.analysis, definition).ok_or(RenameError::UnverifiableEdit)?;
+    if crate::reed::import_alias(view, target.span, definition) {
         // An explicit import alias needs a different edit from its target.
         return Err(RenameError::UnsupportedSymbol);
     }
@@ -154,7 +154,7 @@ pub fn rename(
         .ok_or(RenameError::IncompleteAnalysis)?;
     let valid = match language {
         SourceLanguage::Papyrus(dialect) => dialect.is_identifier(new_name),
-        SourceLanguage::Folio => folio_dialect::is_identifier(new_name),
+        SourceLanguage::Reed => folio_reed::is_identifier(new_name),
     };
     if !valid {
         return Err(RenameError::InvalidName);
@@ -166,7 +166,7 @@ pub fn rename(
     };
     let mut spans = navigation::references_to(view, &occurrence, true);
     // A use of "import A.Work as Run" retains the local spelling "Run".
-    spans.retain(|at| !crate::folio::import_alias(view, *at, target.definition));
+    spans.retain(|at| !crate::reed::import_alias(view, *at, target.definition));
     if spans.is_empty() {
         return Err(RenameError::UnverifiableEdit);
     }
@@ -272,7 +272,7 @@ fn verify_bindings(
             let same_binding = match (&actual.symbol, &expected) {
                 (Symbol::Parameter { owner: left, .. }, Symbol::Parameter { owner: right, .. })
                     if original.definition.is_some_and(|at| {
-                        view.analysis.language(at.file) == Some(SourceLanguage::Folio)
+                        view.analysis.language(at.file) == Some(SourceLanguage::Reed)
                     }) =>
                 {
                     same(left, right)

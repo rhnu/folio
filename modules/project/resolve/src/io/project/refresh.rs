@@ -102,7 +102,7 @@ impl ResolvedProject {
         Ok(updated)
     }
 
-    /// A Folio edit can add or remove primary declarations without changing the file list.
+    /// A Reed edit can add or remove primary declarations without changing the file list.
     fn with_source_bytes(
         &self,
         mut replacements: BTreeMap<PathBuf, Arc<[u8]>>,

@@ -1,0 +1,190 @@
+# Experimental Reed language
+
+Folio compiles Reed (`.reed`) and Skyrim Papyrus (`.psc`) to Skyrim SE PEX. Each language has its own grammar. You can use both in the same project.
+
+The language is **experimental**. Its syntax, checks and generated internal names can change incompatibly between releases. Keep the source of every participating script and rebuild the project together. Use a stable Papyrus interface for external scripts.
+
+## A mixed project
+
+Add the following setting to the [root manifest](architecture/project-model.md#experimental-reed-sources). Keep `extensions = ["psc"]` in `[languages.papyrus]`. The example uses the `Quest` type from the project's Creation Kit declarations.
+
+```toml
+[experimental]
+reed = true
+```
+
+Place these three files in the configured source directory, normally `Source/Scripts`.
+
+**Inventory.reed** defines two scripts. The counter owns its stored value. The shop can ask the counter to spend a charge.
+
+```text
+script Charges : Quest {
+    const MaxCharges = 3;
+    export property Remaining: Int = MaxCharges {
+        private set;
+    }
+}
+
+script Shop : Quest {
+    @editor
+    property Counter: Charges?;
+
+    export fn Buy(): Bool {
+        let source = Counter else { return false; };
+        source.TrySpend(1)
+    }
+}
+```
+
+**Spending.reed** adds a computed property and a function to `Charges`. The helper belongs to a compile-time module.
+
+```text
+impl Charges {
+    import Limits;
+
+    pub property IsEmpty: Bool => Remaining == 0;
+
+    pub fn TrySpend(amount: Int): Bool {
+        if !Limits.CanSpend(amount, Remaining) {
+            return false;
+        }
+
+        let next = Remaining - amount;
+        Remaining = next;
+        true
+    }
+}
+
+module Limits {
+    pub fn CanSpend(amount: Int, available: Int): Bool =>
+        amount > 0 && amount <= available;
+}
+```
+
+**Legacy.psc** reads the exported property.
+
+```papyrus
+ScriptName Legacy extends Quest
+
+Int Function GetRemaining(Charges counter)
+    return counter.Remaining
+EndFunction
+```
+
+Run `folio check` for semantic and target diagnostics, then `folio build` to generate `Charges.pex`, `Shop.pex` and `Legacy.pex`. A missing `Counter` makes `Buy` return false. The `impl` can modify `Remaining`. Folio rejects a write from either `Shop` or `Legacy`, and a call to `TrySpend` from Papyrus.
+
+## Files and names
+
+Use braces around **every** declaration in a file with several top-level declarations. A single declaration can instead own the rest of its file.
+
+```text
+impl Charges;
+
+import Limits.CanSpend as Allowed;
+
+fn CanSpendOne() => Allowed(1, Remaining);
+```
+
+The same file-scoped form works for `script Example;` and `module Helpers;`. It cannot be mixed with top-level blocks. An import belongs to its own declaration. Two parts of a script may use the same alias for different global functions or constants.
+
+- Declare each script once. The primary declaration sets the name, parent and instance storage. A file may also contain unrelated declarations.
+- An `impl` contributes to a Reed script in the same root project. It may add functions, events, states, constants and computed or manual properties. A dependency or Papyrus source cannot supply the missing primary.
+- Use exact spelling, including names from Papyrus APIs, types, parameters and argument labels. Papyrus callers keep case-insensitive lookup. Script names, state names and exported interfaces must be distinguishable in Skyrim's case-insensitive namespaces.
+- Whitespace and line breaks separate tokens. Use `//` and `/* ... */` for comments. End ordinary statements with a semicolon. A block's final expression supplies its value when the semicolon is absent.
+
+## Access, properties and storage
+
+| Declaration | Same script and all its parts | Other Reed scripts | Papyrus source |
+| --- | --- | --- | --- |
+| No modifier or `private` | Yes | No | No |
+| `pub` | Yes | Yes | No |
+| `export` | Yes | Yes | Yes |
+
+The table applies to functions and properties. Fields are private. Constants may be private or `pub`. Use `global fn` for a function that needs no script instance. A native declaration needs an external implementation and ends with a semicolon.
+
+A property has automatic storage by default. A declaration such as `private set;` narrows one accessor while retaining writable storage. A `=>` property computes a value on each read. With manual accessors, implement each available accessor and keep any storage in the primary declaration.
+
+```text
+script Meter {
+    var stored: Int = 0;
+    export property Count: Int {
+        get => stored;
+        private set(next) { stored = next; }
+    }
+    pub fn Clear() { Count = 0; }
+}
+```
+
+Use `@editor` on a writable automatic property to preserve its name and make it configurable in the Creation Kit. This annotation is independent of source visibility. The runtime property name stays reserved in descendants of either language, even with different capitalization or a private parent property. Other properties are hidden from the editor. The compiler enforces access using project declarations. A PEX file alone cannot describe all three access levels or prevent name-based calls in the game.
+
+## Expressions and types
+
+```text
+impl Shop;
+
+fn GetCost(actor: Actor?): Int {
+    let target = actor else { return 0; };
+    let multiplier = if target.IsInCombat() { 2 } else { 1 };
+    target.GetLevel() * multiplier
+}
+```
+
+Use `let` for a binding that cannot be reassigned, `var` for a mutable binding and `const` for a compile-time value. A local must be initialized on every continuing path before use. Instance initializers and parameter defaults require representable compile-time values.
+
+- Local bindings and private constants can infer their type. Parameters, fields, properties and public constants require an explicit type.
+- Use `: Type` after the parameter list for a value result. Only a private `=>` function can infer a value result. Annotate recursive functions when inference cannot determine a type. Omit the result type for a procedure.
+- Conditions require `Bool`. The two continuing arms of a value-producing `if` must have a common type. A `return` inside an expression exits the function. Use named arguments such as `Allowed(available = Remaining, amount = 1)`. Arguments run in written order.
+- Use `Int`, `Float`, `Bool`, `String`, script names and one-dimensional arrays such as `Int[]`. Allocate with `new Int[8]`. Skyrim's array length and storage limits still apply. Object array slots may contain `none`.
+
+### Nullable references
+
+Use `Actor?` or `Actor[]?` when a reference can be absent. Uninitialized reference storage requires a nullable type. Papyrus callers can pass `None`, so script and array inputs to exported functions, events and writable properties must use `?`. Check the input before passing it to a Reed helper that requires a present value. A getter with a restricted setter can still return a non-null reference. A dynamically dispatched exported method can run a Papyrus override. Its reference result is nullable at the call site, as are reference results from native functions. Direct `parent` calls and global functions with Reed bodies preserve their declared result types. A cast that can fail produces a nullable reference.
+
+A local checked against `none` can be used as present on the matching path. Reassignment invalidates this fact. Store a property read in a local to check and reuse the same value. The `else` block of `let ... else` must exit on every path.
+
+```text
+script StorageReader {
+    @editor
+    property Storage: Meter?;
+
+    pub fn Count(): Int => Storage?.Count ?? 0;
+    pub fn Clear() { Storage?.Clear(); }
+}
+```
+
+A safe access evaluates its receiver once. A missing receiver skips the arguments as well as the call. Use `??` to supply a default. Only references and arrays can carry `none` on this target. Supply the default immediately when using the scalar result of a safe access. A call whose result is discarded needs no default.
+
+## Events, inheritance and states
+
+```text
+script Lifecycle : Quest {
+    event OnInit() { GotoState("Ready"); }
+    export event Reload() {}
+
+    state Ready {
+        event Reload() { GotoState(""); }
+    }
+}
+
+script Child : Lifecycle {
+    override event Reload() { parent.Reload(); }
+}
+```
+
+Use `event` for a known engine callback. Folio checks lifecycle signatures and looks up other callbacks in the selected engine declarations. For example, `ActiveMagicEffect` supplies `OnEffectStart(target: Actor?, caster: Actor?)`. Declare a new external entry with `export event`. A PEX-derived callable may lack its event or function classification. Supply a source declaration or an appropriate declaration bundle to resolve the contract.
+
+An inherited implementation requires `override fn` or `override event` and inherits visibility. A state implementation uses the matching declaration without a visibility or override modifier. Use `auto state` to select an initial state. `parent` qualifies an inherited method call.
+
+## Modules and inline calls
+
+A module contains constants and functions. Use `pub` to make them available outside that module. Its functions run in the consuming script. Small calls normally expand in place. A larger or recursive helper can remain as one generated global function shared within that script.
+
+Use `inline` to require expansion. Mandatory expansion must have a statically known target and fit the compiler budget. Recursive mandatory calls, dynamic dispatch and state replacements are errors. On a script, this feature is restricted to private functions with bodies. Arguments are evaluated once, and a return in an expanded function returns to its caller.
+
+## Tools and artifacts
+
+The [VS Code extension](../editors/vscode/README.md) uses the same project selection as the CLI. Navigation follows the file containing the declaration, including an `impl`. `folio fmt` checks formatting in both languages. The existing Papyrus lint rule applies only to Papyrus.
+
+The PEX header names the primary file. A function with instructions from other files can lose its PEX line map. Folio retains source locations for its own diagnostics. Use `--project` with the [PEX tools](architecture/tooling.md#pex-tools) for the exported Papyrus surface. Single-member patch input and standalone declaration generation still use Papyrus. Rebuild the project to change a Reed source.
+
+See the [compiler pipeline](architecture/compiler.md) for binding and expansion rules, and [builds and artifacts](architecture/build-artifacts.md) for ownership, caching and publication.

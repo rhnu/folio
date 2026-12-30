@@ -77,7 +77,7 @@ impl LintConfig {
 pub fn lint_script(script: &Script, config: &LintConfig) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     // Implicit truthiness belongs to Papyrus; the dialect requires a Bool.
-    if script.language == folio_hir::SourceLanguage::Folio {
+    if script.language == folio_hir::SourceLanguage::Reed {
         return diagnostics;
     }
     for body in &script.bodies {

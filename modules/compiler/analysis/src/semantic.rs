@@ -170,7 +170,7 @@ impl MemberTable {
 
 #[derive(Default)]
 struct World {
-    folio: dialect::Catalog,
+    reed: reed::Catalog,
     scripts: BTreeMap<String, Arc<ScriptInfo>>,
     /// A parameter, accessor or duplicate can carry the diagnostic for the
     /// declaration retained during recovery by either frontend.
@@ -282,7 +282,7 @@ fn source_declaration_node(
 
 /// Body binding and isolated replacement compilation share the selected declarations.
 struct Signatures<'a> {
-    program: dialect::Program<'a>,
+    program: reed::Program<'a>,
     analysis: WorkingAnalysis,
     world: World,
     roots: BTreeMap<OwnerId, String>,
@@ -305,7 +305,7 @@ fn collect_signatures<'a>(
     let mut roots = BTreeMap::new();
     collect_source_scripts(view, cancelled, &mut analysis, &mut world, &mut roots)?;
     let mut program =
-        dialect::Program::collect(view, &mut analysis, &mut world, &mut roots, cancelled)?;
+        reed::Program::collect(view, &mut analysis, &mut world, &mut roots, cancelled)?;
     for (&owner, name) in &roots {
         analysis.index.scripts.insert(name.clone(), owner);
     }
@@ -367,7 +367,7 @@ pub(super) fn analyze_with_cancel(
             cancelled,
         )?;
     }
-    dialect::attach_modules(&mut analysis, &world, cancelled)?;
+    reed::attach_modules(&mut analysis, &world, cancelled)?;
     export_referenced_members(&mut analysis, &world, &pending, cancelled)?;
     if cancelled() {
         return Err(AnalysisCancelled);
@@ -390,7 +390,7 @@ pub(super) fn analyze_with_cancel(
                 .completed()
                 .and_then(|previous| previous.units.get(&owner))
                 .filter(|unit| {
-                    unit.script.language == crate::SourceLanguage::Folio
+                    unit.script.language == crate::SourceLanguage::Reed
                         && *unit.script == result.script
                 })
                 .map_or_else(|| Arc::new(result.script), |old| Arc::clone(&old.script)),
@@ -420,10 +420,10 @@ pub(super) fn analyze_with_cancel(
 }
 
 mod contracts;
-mod dialect;
 mod exports;
 mod member;
 mod pipeline;
+mod reed;
 mod reuse;
 use exports::{export_inherited_members, export_referenced_members};
 use pipeline::{collect_external_scripts, collect_source_members, collect_source_scripts};

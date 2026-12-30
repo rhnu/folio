@@ -313,7 +313,7 @@ fn a_guarded_none_constant_keeps_the_receiver_type_in_the_skipped_branch() {
     let effect = body.nodes.push_stmt(Statement::Expression(tick));
     let branch = body.conditional(condition, effect, None);
     let mut input = body.program(vec![branch], Type::Void);
-    input.language = folio_hir::SourceLanguage::Folio;
+    input.language = folio_hir::SourceLanguage::Reed;
     input.members_mut().push(callable("Tick", Type::Int, true));
     let output = support::lower(&input);
     let (_, machine) = support::Machine::run(&output);
@@ -342,7 +342,7 @@ fn a_script_alias_named_self_cannot_become_an_instance_receiver() {
     );
 
     let mut alias = program(Symbol::Script(hir::SCRIPT.into()));
-    alias.language = folio_hir::SourceLanguage::Folio;
+    alias.language = folio_hir::SourceLanguage::Reed;
     let issues = lower_script(&alias, TargetProfile::skyrim_se(), &[]).unwrap_err();
     assert!(
         issues

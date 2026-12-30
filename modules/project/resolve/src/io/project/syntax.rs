@@ -1,8 +1,8 @@
 //! Trees needed to select primary scripts are also the analysis inputs.
 //! Editing a buffer copies only the small set of live overrides.
-use folio_dialect::ParsedSource;
 use folio_profiles::{PapyrusDialect, SourceLanguage};
 use folio_project_model::SourceFile;
+use folio_reed::ParsedSource;
 
 use super::{Arc, BTreeMap, LoadedSourceInput, Path, PathBuf, ResolvedProject};
 
@@ -41,7 +41,7 @@ impl RootParser<'_> {
         input: &LoadedSourceInput,
         dialect: PapyrusDialect,
     ) -> SourceFile {
-        if input.language(dialect) != SourceLanguage::Folio {
+        if input.language(dialect) != SourceLanguage::Reed {
             return input.source_file(dialect);
         }
         let path = &input.canonical_path;
@@ -54,7 +54,7 @@ impl RootParser<'_> {
             let parsed = self.parse(path, &input.text);
             Arc::make_mut(&mut self.roots.disk).insert(path.clone(), parsed);
         }
-        input.folio_providers(self.roots.disk[path].tree())
+        input.reed_providers(self.roots.disk[path].tree())
     }
 
     pub(super) fn close(&mut self, path: &Path) {
@@ -69,14 +69,14 @@ impl RootParser<'_> {
         text: &Arc<str>,
         dialect: PapyrusDialect,
     ) -> SourceFile {
-        if input.language(dialect) != SourceLanguage::Folio {
+        if input.language(dialect) != SourceLanguage::Reed {
             return input.source_file(dialect);
         }
         let path = &input.canonical_path;
         if let Some(current) = self.roots.live.get(path)
             && same_text(current.text(), text)
         {
-            return input.folio_providers(current.tree());
+            return input.reed_providers(current.tree());
         }
         if self
             .roots
@@ -85,11 +85,11 @@ impl RootParser<'_> {
             .is_some_and(|disk| same_text(disk.text(), text))
         {
             self.close(path);
-            return input.folio_providers(self.roots.disk[path].tree());
+            return input.reed_providers(self.roots.disk[path].tree());
         }
         let parsed = self.parse(path, text);
         Arc::make_mut(&mut self.roots.live).insert(path.clone(), parsed);
-        input.folio_providers(self.roots.live[path].tree())
+        input.reed_providers(self.roots.live[path].tree())
     }
 
     /// A reload may promote a saved overlay to disk or need the disk text behind it.

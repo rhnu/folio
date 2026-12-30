@@ -49,7 +49,7 @@ pub(super) fn command_link(title: &str, command: &str, arguments: &Value) -> Str
 fn code(value: &str, language: SourceLanguage) -> String {
     let (mode, value) = match language {
         SourceLanguage::Papyrus(dialect) => ("papyrus", readable_declaration(value, dialect)),
-        SourceLanguage::Folio => ("folio", value.to_owned()),
+        SourceLanguage::Reed => ("reed", value.to_owned()),
     };
     let longest = value.split(|ch| ch != '~').map(str::len).max().unwrap_or(0);
     let fence = "~".repeat(longest.max(2) + 1);

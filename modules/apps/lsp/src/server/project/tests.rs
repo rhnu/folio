@@ -13,8 +13,8 @@ fn watchers_filter_unrelated_json_but_keep_sources_carriers_and_recovery_ancesto
     };
     for path in [
         "project/src/New.psc",
-        "project/src/Parts.folio",
-        "project/src/sub/Module.FOLIO",
+        "project/src/Parts.reed",
+        "project/src/sub/Module.REED",
         "project/src/sub",
         "project/src/sub/Other.PSC",
         "repo/missing",

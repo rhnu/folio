@@ -48,8 +48,8 @@ pub fn completion(
     if byte > text.len() || !text.is_char_boundary(byte) {
         return Ok(Vec::new());
     }
-    if let Some(parse) = view.folio_parse(file) {
-        return folio_completion(view, file, byte, text, &parse, cancelled);
+    if let Some(parse) = view.reed_parse(file) {
+        return reed_completion(view, file, byte, text, &parse, cancelled);
     }
     let Some(parse) = view.parse(file) else {
         return Ok(Vec::new());
@@ -123,15 +123,15 @@ pub fn completion(
 }
 
 /// Use the checker's lexical scopes, including imports local to this particular impl.
-fn folio_completion(
+fn reed_completion(
     view: &AnalysisView,
     file: FileId,
     byte: usize,
     text: &str,
-    parse: &folio_dialect::Parse,
+    parse: &folio_reed::Parse,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<CompletionItem>, folio_analysis::AnalysisCancelled> {
-    use folio_dialect::SyntaxKind as K;
+    use folio_reed::SyntaxKind as K;
     let Some(offset) = byte.try_into().ok() else {
         return Ok(Vec::new());
     };
@@ -169,11 +169,11 @@ fn folio_completion(
         &mut cancellation,
     )?;
     if receiver_end.is_none() {
-        for &word in folio_dialect::KEYWORDS {
+        for &word in folio_reed::KEYWORDS {
             if word.starts_with(prefix) && !result.iter().any(|item| item.label == word) {
                 result.push(CompletionItem {
                     label: word.into(),
-                    detail: "Folio keyword".into(),
+                    detail: "Reed keyword".into(),
                     insert_text: word.into(),
                     kind: 14,
                     replacement,
@@ -386,7 +386,7 @@ pub fn inlay_hints(view: &AnalysisView, file: FileId, range: TextRange) -> Vec<I
     let Some(text) = view.text(file) else {
         return Vec::new();
     };
-    let case_sensitive = view.language(file) == Some(folio_hir::SourceLanguage::Folio);
+    let case_sensitive = view.language(file) == Some(folio_hir::SourceLanguage::Reed);
     let mut result = Vec::new();
     for script in view.owners_in_file(file) {
         let index = symbols::MemberIndex::new(&script);

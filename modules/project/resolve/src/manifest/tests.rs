@@ -48,7 +48,7 @@ fn parses_call_and_debug_policies_with_field_positions() {
 }
 
 #[test]
-fn folio_is_opted_in_independently_of_pex_dependencies() {
+fn reed_is_opted_in_independently_of_pex_dependencies() {
     let parse_with = |settings: &str| {
         parse(
             "folio.toml",
@@ -57,21 +57,21 @@ fn folio_is_opted_in_independently_of_pex_dependencies() {
     };
     let defaults = parse("folio.toml", MINIMAL).unwrap();
     assert_eq!(defaults.extensions, ["psc"]);
-    let only_folio = parse_with("folio = true").unwrap();
-    assert_eq!(only_folio.extensions, ["psc", "folio"]);
-    assert!(!only_folio.experimental_pex_dependencies);
-    assert!(only_folio.fields.contains_key("experimental.folio"));
-    let only_pex = parse_with("folio = false\npex-dependencies = true").unwrap();
+    let only_reed = parse_with("reed = true").unwrap();
+    assert_eq!(only_reed.extensions, ["psc", "reed"]);
+    assert!(!only_reed.experimental_pex_dependencies);
+    assert!(only_reed.fields.contains_key("experimental.reed"));
+    let only_pex = parse_with("reed = false\npex-dependencies = true").unwrap();
     assert_eq!(only_pex.extensions, ["psc"]);
     assert!(only_pex.experimental_pex_dependencies);
-    let both = parse_with("folio = true\npex-dependencies = true").unwrap();
-    assert_eq!(both.extensions, ["psc", "folio"]);
+    let both = parse_with("reed = true\npex-dependencies = true").unwrap();
+    assert_eq!(both.extensions, ["psc", "reed"]);
     assert!(both.experimental_pex_dependencies);
 }
 
 #[test]
-fn papyrus_cannot_claim_the_folio_extension_or_repeat_its_own() {
-    for suffix in ["psc", "folio", "FOLIO"] {
+fn papyrus_cannot_claim_the_reed_extension_or_repeat_its_own() {
+    for suffix in ["psc", "reed", "REED"] {
         let input = MINIMAL.replace("[\"psc\"]", &format!("[\"psc\", \"{suffix}\"]"));
         let error = parse("folio.toml", &input).unwrap_err();
         assert_eq!(&input[error.span.unwrap()], format!("\"{suffix}\""));

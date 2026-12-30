@@ -251,7 +251,7 @@ impl Server {
         for path in paths {
             if path
                 .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("folio"))
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("reed"))
                 && self.project.as_ref().is_some_and(|project| {
                     !project
                         .resolved
@@ -260,7 +260,7 @@ impl Server {
                         .manifest
                         .extensions
                         .iter()
-                        .any(|ext| ext.eq_ignore_ascii_case("folio"))
+                        .any(|ext| ext.eq_ignore_ascii_case("reed"))
                 })
             {
                 continue;
@@ -416,7 +416,7 @@ fn relevant_path(path: &Path, plan: &folio_project_resolve::io::WatchPlan) -> bo
     }
     let source = path.extension().is_some_and(|extension| {
         extension.eq_ignore_ascii_case("psc")
-            || extension.eq_ignore_ascii_case("folio")
+            || extension.eq_ignore_ascii_case("reed")
             || extension.eq_ignore_ascii_case("pex")
     });
     plan.directories.iter().any(|directory| {

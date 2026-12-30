@@ -92,7 +92,7 @@ fn a_later_argument_block_cannot_change_an_already_evaluated_local() {
         ],
         Type::Int,
     );
-    input.language = SourceLanguage::Folio;
+    input.language = SourceLanguage::Reed;
     input.members_mut().push(support::combine());
     let (result, _) = support::Machine::run(&support::lower(&input));
     assert_eq!(result, Value::Int(12));
@@ -119,7 +119,7 @@ fn inline_early_return_rejoins_the_caller_and_arguments_run_once() {
             },
         );
         let mut input = caller.returns(sum);
-        input.language = SourceLanguage::Folio;
+        input.language = SourceLanguage::Reed;
         input.members_mut().push(callable("Tick", Type::Int, true));
 
         let mut reader = TestBody::default();
@@ -196,7 +196,7 @@ fn an_inlined_module_call_evaluates_arguments_in_source_order_across_files() {
         },
     );
     let mut input = body.returns(call);
-    input.language = SourceLanguage::Folio;
+    input.language = SourceLanguage::Reed;
     input.members_mut().push(callable("Tick", Type::Int, true));
 
     let mut helper = callable("Helper", Type::Int, false);
@@ -268,7 +268,7 @@ fn another_instance_keeps_dynamic_dispatch_to_an_inline_method() {
     input.members_mut()[0]
         .parameters
         .push(parameter("other", ty));
-    input.language = SourceLanguage::Folio;
+    input.language = SourceLanguage::Reed;
     let mut callee = TestBody::default();
     let value = callee.literal(Type::Int, 7);
     let mut method = callable("Read", Type::Int, false);
@@ -316,7 +316,7 @@ fn nullable_arguments_share_reference_storage_and_narrowing_requires_a_proof() {
             &[(nullable.clone(), None)],
         );
         let mut input = body.returns(call);
-        input.language = SourceLanguage::Folio;
+        input.language = SourceLanguage::Reed;
         input.members_mut()[0]
             .parameters
             .push(parameter("item", nullable.clone()));
@@ -345,7 +345,7 @@ fn a_void_call_in_tail_position_returns_unit_without_reading_its_sink() {
     let mut body = TestBody::default();
     let call = body.method("Notify", Type::Void, vec![], &[]);
     let mut input = body.returns(call);
-    input.language = SourceLanguage::Folio;
+    input.language = SourceLanguage::Reed;
     input
         .members_mut()
         .push(callable("Notify", Type::Void, true));
@@ -403,7 +403,7 @@ fn folded_names_keep_frame_field_and_property_storage_distinct() {
         ],
         Type::Int,
     );
-    input.language = SourceLanguage::Folio;
+    input.language = SourceLanguage::Reed;
     input.members_mut()[0]
         .parameters
         .push(parameter("X", Type::Int));
@@ -482,7 +482,7 @@ fn a_none_result_needs_no_frame_slot_and_retains_each_selected_effect() {
             }],
             Type::Nullable(Box::new(Type::Script(hir::SCRIPT.into()))),
         );
-        input.language = SourceLanguage::Folio;
+        input.language = SourceLanguage::Reed;
         input.members_mut().push(callable("Tick", Type::Int, true));
         let (value, machine) = support::Machine::run(&support::lower(&input));
         assert_eq!(value, Value::None);
@@ -513,7 +513,7 @@ fn an_exiting_argument_retains_earlier_effects_and_never_invokes_the_callee() {
         &[(Type::Int, None), (Type::Int, None)],
     );
     let mut input = body.program(vec![Statement::Expression(call)], Type::Int);
-    input.language = SourceLanguage::Folio;
+    input.language = SourceLanguage::Reed;
     input.members_mut().push(callable("Tick", Type::Int, true));
     input.members_mut().push(support::combine());
     let (value, machine) = support::Machine::run(&support::lower(&input));
@@ -531,7 +531,7 @@ fn vm_reserved_names_do_not_hide_a_setter_parameter_or_a_local() {
     property.flags.clear();
     property.initial_literal = None;
     let mut input = script(vec![property]);
-    input.language = SourceLanguage::Folio;
+    input.language = SourceLanguage::Reed;
     support::with_field(&mut input);
 
     let mut setter = callable("Set", Type::Void, false);

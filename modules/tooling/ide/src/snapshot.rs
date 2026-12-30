@@ -66,9 +66,9 @@ impl IdeSnapshot {
                         folio_hir::SourceLanguage::Papyrus(_) => {
                             Arc::ptr_eq(&old.analysis.parse(file)?, &analysis.parse(file)?)
                         },
-                        folio_hir::SourceLanguage::Folio => Arc::ptr_eq(
-                            &old.analysis.folio_parse(file)?,
-                            &analysis.folio_parse(file)?,
+                        folio_hir::SourceLanguage::Reed => Arc::ptr_eq(
+                            &old.analysis.reed_parse(file)?,
+                            &analysis.reed_parse(file)?,
                         ),
                     };
                     shared.then(|| Arc::clone(&old.cache.syntax[&file]))
@@ -120,12 +120,12 @@ impl IdeSnapshot {
                 if self.analysis.language(file) != next.language(file) {
                     return false;
                 }
-                if let Some(parse) = next.folio_parse(file) {
+                if let Some(parse) = next.reed_parse(file) {
                     // A module or an impl can change bindings without producing
                     // a separate runtime script. Require the same physical parse.
                     return self
                         .analysis
-                        .folio_parse(file)
+                        .reed_parse(file)
                         .is_some_and(|old| Arc::ptr_eq(&old, &parse));
                 }
                 self.analysis
@@ -186,8 +186,8 @@ impl IdeSnapshot {
         if let Some(outline) = cell.get() {
             return Some(outline);
         }
-        let symbols = if let Some(parse) = self.analysis.folio_parse(file) {
-            crate::folio::outline(&parse)
+        let symbols = if let Some(parse) = self.analysis.reed_parse(file) {
+            crate::reed::outline(&parse)
         } else {
             crate::symbols::outline(&self.analysis.parse(file)?.syntax())
         };
@@ -253,10 +253,10 @@ impl IdeSnapshot {
                 if self.is_cancelled() {
                     return None;
                 }
-                if self.analysis.language(file) == Some(folio_hir::SourceLanguage::Folio) {
+                if self.analysis.language(file) == Some(folio_hir::SourceLanguage::Reed) {
                     for item in self
                         .analysis
-                        .folio_occurrences(file)
+                        .reed_occurrences(file)
                         .iter()
                         .filter(|item| item.declaration)
                     {

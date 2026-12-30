@@ -99,7 +99,7 @@ fn add_function(
 
 fn source() -> Script {
     Script {
-        language: SourceLanguage::Folio,
+        language: SourceLanguage::Reed,
         name: Some(name("Sample", 1)),
         ..Default::default()
     }

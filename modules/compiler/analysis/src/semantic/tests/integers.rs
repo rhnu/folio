@@ -24,7 +24,7 @@ fn source_mask_initializers_and_defaults_accept_full_width_hex() {
 
 #[test]
 fn external_mask_initializers_and_defaults_preserve_their_declared_values() {
-    let bundle = decode(br#"{"format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Masks","members":[{"name":"HighBit","kind":"property","ty":"Int","access":{"kind":"auto-read-only"},"initial_literal":"0x80000000"},{"name":"Take","kind":"function","parameters":[{"name":"mask","ty":"Int","default":{"kind":"literal","value":"0xFFFFFFFF"}}]}]}]}"#).unwrap();
+    let bundle = decode(br#"{"format":"reed-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"fixture"},"scripts":[{"name":"Masks","members":[{"name":"HighBit","kind":"property","ty":"Int","access":{"kind":"auto-read-only"},"initial_literal":"0x80000000"},{"name":"Take","kind":"function","parameters":[{"name":"mask","ty":"Int","default":{"kind":"literal","value":"0xFFFFFFFF"}}]}]}]}"#).unwrap();
     let mut host = crate::AnalysisHost::new();
     host.set_external_declarations(vec![bundle]);
     host.upsert(FileId(0), folio_source::Revision(1), std::sync::Arc::from(

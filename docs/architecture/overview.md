@@ -1,11 +1,11 @@
 # Architecture overview
 
-Folio builds Skyrim Papyrus and [experimental Folio](../folio.md) projects. It also supports standalone PEX operations. Two syntax frontends feed shared high-level (HIR) and control-flow (MIR) representations. Target lowering maps MIR to validated Skyrim IR. The PEX backend and independent codec produce artifacts. CLI and LSP adapt the same project and compiler services.
+Folio builds Skyrim Papyrus and [experimental Reed](../reed.md) projects. It also supports standalone PEX operations. Two syntax frontends feed shared high-level (HIR) and control-flow (MIR) representations. Target lowering maps MIR to validated Skyrim IR. The PEX backend and independent codec produce artifacts. CLI and LSP adapt the same project and compiler services.
 
 ```text
 folio.toml / local inputs / editor buffers
   -> project resolution and consistent inputs
-  -> lossless Papyrus or Folio CST
+  -> lossless Papyrus or Reed CST
   -> project declarations and signatures -> typed HIR bodies
   -> shared control-flow MIR and inline expansion
   -> Skyrim storage and operations -> validated Skyrim IR
@@ -25,7 +25,7 @@ All paths below are relative to `modules`.
 | --- | --- |
 | `foundation` | File identity, source locations, structured diagnostics, and target profiles |
 | `project/model`, `project/resolve` | Manifest model, local input loading, dependency resolution, and script selection |
-| `languages/papyrus`, `languages/dialect` | Independent lossless parsers, source syntax and declaration access |
+| `languages/papyrus`, `languages/reed` | Independent lossless parsers, source syntax and declaration access |
 | `compiler/hir`, `compiler/analysis` | Semantic facts, name and type analysis, and consistent query views |
 | `compiler/mir` | Evaluation order, control flow, call expansion and source origins |
 | `compiler/lowering`, `compiler/skyrim-ir` | Target selection, storage layout, Skyrim operations and validation |
@@ -60,4 +60,4 @@ The [Papyrus reference](../papyrus.md) separates source-language requirements, [
 
 The root workspace manages the Rust toolchain, dependencies, and lockfile. Libraries emit structured `tracing` events, and process entry points initialize subscribers. Loading, provider selection, analysis, lowering, cache decisions, and publication need enough context to diagnose failures without logging source bodies or sensitive data. CLI logs use stderr; LSP stdout carries protocol messages only.
 
-The domain contracts are documented in [Projects and dependencies](project-model.md), [Papyrus language reference](../papyrus.md), [Folio language](../folio.md), [Compiler pipeline](compiler.md), [Builds and artifacts](build-artifacts.md), and [Tools and editor services](tooling.md). Outstanding work belongs in the [roadmap](../planning/roadmap.md).
+The domain contracts are documented in [Projects and dependencies](project-model.md), [Papyrus language reference](../papyrus.md), [Reed language](../reed.md), [Compiler pipeline](compiler.md), [Builds and artifacts](build-artifacts.md), and [Tools and editor services](tooling.md). Outstanding work belongs in the [roadmap](../planning/roadmap.md).

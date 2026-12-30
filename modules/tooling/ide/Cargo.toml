@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 folio-analysis = { path = "../../compiler/analysis" }
-folio-dialect = { path = "../../languages/dialect" }
+folio-reed = { path = "../../languages/reed" }
 folio-format-declarations = { path = "../../formats/declarations" }
 folio-hir = { path = "../../compiler/hir" }
 folio-papyrus = { path = "../../languages/papyrus" }

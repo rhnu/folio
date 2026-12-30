@@ -45,7 +45,7 @@ fn a_semantic_error_in_a_non_emitting_file_prevents_artifact_generation() {
         "impl First; fn Fail() { Missing(); }",
         "module Unused; pub fn Fail() { Missing(); }",
     ] {
-        let project = crate::tests::with_folio_sources(&[
+        let project = crate::tests::with_reed_sources(&[
             ("Bundle", "script First {} script Second {}"),
             ("Behavior", body),
         ]);
@@ -62,7 +62,7 @@ fn a_semantic_error_in_a_non_emitting_file_prevents_artifact_generation() {
                 .any(|issue| issue.severity == Severity::Error
                     && issue.primary.is_some_and(|span| {
                         let source = &snapshot.view().sources[&span.file];
-                        source.display_path == "src/Behavior.folio"
+                        source.display_path == "src/Behavior.reed"
                             && &source.text[span.range.start..span.range.end] == "Missing"
                     })),
             "{issues:?}"
@@ -120,14 +120,14 @@ fn fixture() -> (ProjectPlan, UnitRecord) {
 }
 
 #[test]
-fn a_matching_pex_name_does_not_authorize_reuse_from_another_folio_primary() {
+fn a_matching_pex_name_does_not_authorize_reuse_from_another_reed_primary() {
     let (mut plan, mut unit) = fixture();
-    plan.units[0].scripts[0].source_path = "src/Bundle.folio".into();
-    unit.artifacts[0].source_path = "src/Bundle.folio".into();
+    plan.units[0].scripts[0].source_path = "src/Bundle.reed".into();
+    unit.artifacts[0].source_path = "src/Bundle.reed".into();
     unit.fingerprint = unit_fingerprint("key", &plan.units[0]);
     let mut previous = prepare_success(&plan, vec![unit], false).unwrap();
     assert!(plan.matches_output(&previous, "key"));
-    previous.units[0].artifacts[0].source_path = "src/Other.folio".into();
+    previous.units[0].artifacts[0].source_path = "src/Other.reed".into();
     assert!(!plan.matches_output(&previous, "key"));
 }
 
@@ -146,7 +146,7 @@ fn early_reuse_requires_clean_decisions_bound_to_the_current_inputs_and_plan() {
     previous.units[0].clean_decisions = Some(blake3::hash(b"other").to_hex().to_string());
     assert!(!plan.matches_clean_build(&previous, &inputs));
     previous.units[0].clean_decisions = Some(decisions);
-    plan.units[0].scripts[0].source_path = "src/Other.folio".into();
+    plan.units[0].scripts[0].source_path = "src/Other.reed".into();
     assert!(!plan.matches_clean_build(&previous, &inputs));
 }
 

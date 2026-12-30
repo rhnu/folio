@@ -1,6 +1,6 @@
 # Folio for VS Code
 
-This extension recognizes Papyrus `.psc` files and experimental Folio `.folio` files. Each language has its own syntax highlighting, file icon, comment commands and bracket pairs. Both use the same project discovery and `folio lsp` connection.
+This extension recognizes Papyrus `.psc` files and experimental Reed `.reed` files. Each language has its own syntax highlighting, file icon, comment commands and bracket pairs. Both use the same project discovery and `folio lsp` connection.
 
 For Papyrus, the server provides diagnostics, rich declaration and language hover, completion, signature help, references, inheritance navigation, CodeLens, parameter hints, verified rename, document and workspace symbols, semantic highlighting and document formatting.
 
@@ -22,7 +22,7 @@ The VSIX contains only the client. For project features, install the matching Fo
 
 ## Open a project
 
-Open a `.psc` or `.folio` file directly, a project folder, or a parent folder containing several Mods. For example, opening `Skyrim` lets you edit `mods/Essence/src/papyrus` and `base/plugin/src/papyrus` together. Each uses the `folio.toml` in its own project.
+Open a `.psc` or `.reed` file directly, a project folder, or a parent folder containing several Mods. For example, opening `Skyrim` lets you edit `mods/Essence/src/papyrus` and `base/plugin/src/papyrus` together. Each uses the `folio.toml` in its own project.
 
 TextMate coloring is available immediately. The extension looks for the nearest `folio.toml` up to the enclosing workspace folder, or up to the filesystem root for a loose file. With no candidate manifest it skips executable lookup and server startup. Creating, changing, or removing a manifest triggers rediscovery for open files.
 
@@ -32,20 +32,20 @@ The server watches resolved manifests, source directories and dependencies, incl
 
 Projects can share unchanged SDK declarations. For later sessions Folio stores reusable editor data under `~/.folio/cache/lsp`, or `FOLIO_HOME/cache/lsp` when configured. Folio checks the inputs before reuse and rebuilds missing or unreadable entries. This cache is disposable and separate from the declaration repository and build outputs.
 
-Definition and declaration navigation opens the physical `.psc` or `.folio` file that contains a project declaration. PSC directory dependencies open the selected `.psc` source. Unsaved edits to existing PSC dependency declarations update their API and navigation positions without analyzing dependency bodies. Declaration files, repository entries, and PEX dependencies open a read-only API view with selected provider information. Historical generation paths are descriptive and never treated as files on the local machine. Each project has its own read-only documents, even when two Mods select different declarations for the same script.
+Definition and declaration navigation opens the physical `.psc` or `.reed` file that contains a project declaration. PSC directory dependencies open the selected `.psc` source. Unsaved edits to existing PSC dependency declarations update their API and navigation positions without analyzing dependency bodies. Declaration files, repository entries, and PEX dependencies open a read-only API view with selected provider information. Historical generation paths are descriptive and never treated as files on the local machine. Each project has its own read-only documents, even when two Mods select different declarations for the same script.
 
-## Experimental Folio files
+## Experimental Reed files
 
-VS Code selects the **Folio** language mode (`folio`) for `.folio` files. To include them in your project, enable the language in that project's `folio.toml`.
+VS Code selects the **Reed** language mode (`reed`) for `.reed` files. To include them in your project, enable the language in that project's `folio.toml`.
 
 ```toml
 [experimental]
-folio = true
+reed = true
 ```
 
 Save the source under the project's source directory, normally `Source/Scripts`. Keep `languages.papyrus.extensions` for Papyrus filenames. The project-level `.folio/` directory holds generated data.
 
-```folio
+```reed
 script Charges {
     export property Remaining: Int = 3 {
         private set;
@@ -57,13 +57,13 @@ impl Charges {
 }
 ```
 
-Folio identifiers are case-sensitive. Braces delimit blocks, and ordinary statements end with a semicolon. Use **Toggle Line Comment** for `//` and **Toggle Block Comment** for `/* … */`. Papyrus files retain their existing syntax and comment commands. The experimental language can change incompatibly across releases.
+Reed identifiers are case-sensitive. Braces delimit blocks, and ordinary statements end with a semicolon. Use **Toggle Line Comment** for `//` and **Toggle Block Comment** for `/* … */`. Papyrus files retain their existing syntax and comment commands. The experimental language can change incompatibly across releases.
 
 The outline shows each `script`, `impl` and `module` in its own file. Use **Go to Definition** on an `impl` name to open the main script, or on a call to open the member's declaration. Completion respects imports in the current declaration and the permissions of each member and accessor. Papyrus callers see only the exported interface.
 
-Enabled Folio files support diagnostics, declaration hover, references, signature help, semantic highlighting, parameter hints, CodeLens and verified rename. Renaming a member preserves its import aliases. To rename the member, start from its declaration or an unaliased use.
+Enabled Reed files support diagnostics, declaration hover, references, signature help, semantic highlighting, parameter hints, CodeLens and verified rename. Renaming a member preserves its import aliases. To rename the member, start from its declaration or an unaliased use.
 
-Use **Format Document** or enable **Editor: Format On Save** to format `.folio` files. The formatter uses four spaces per level, preserves comments, strings and line endings, and leaves incomplete syntax untouched. The same rules apply to `folio fmt --check` and `folio fmt --write` in a project with Folio enabled.
+Use **Format Document** or enable **Editor: Format On Save** to format `.reed` files. The formatter uses four spaces per level, preserves comments, strings and line endings, and leaves incomplete syntax untouched. The same rules apply to `folio fmt --check` and `folio fmt --write` in a project with Reed enabled.
 
 ## Editor information and navigation
 

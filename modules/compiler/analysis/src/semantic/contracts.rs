@@ -21,9 +21,9 @@ pub(super) fn validate_world(
             .units
             .get_mut(&owner)
             .expect("source file script identities refer to initialized analysis files");
-        // Folio checks its full set of properties before projecting the
+        // Reed checks its full set of properties before projecting the
         // Papyrus API, including restricted accessors and editor-only names.
-        let papyrus = file_analysis.source_script().language != folio_hir::SourceLanguage::Folio;
+        let papyrus = file_analysis.source_script().language != folio_hir::SourceLanguage::Reed;
         let diagnostics = &mut file_analysis.diagnostics;
         let ancestry = collect_ancestry(world, script, None, &mut checks)?;
         validate_contracts(script, &ancestry.parents, papyrus, diagnostics, &mut checks)?;

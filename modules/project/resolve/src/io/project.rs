@@ -30,7 +30,7 @@ pub struct ResolvedProject {
 /// Inputs shared by editor revisions of the same disk capture.
 #[derive(Default)]
 struct EditorInputs {
-    /// Folio primaries and PSC dependency buffers used for the initial selection.
+    /// Reed primaries and PSC dependency buffers used for the initial selection.
     initial: Arc<BTreeMap<PathBuf, Arc<str>>>,
     /// One PSC dependency file may be included with different encodings.
     by_occurrence: Mutex<BTreeMap<usize, BTreeMap<PathBuf, Arc<str>>>>,
@@ -84,7 +84,7 @@ impl LoadedProject {
         let dialect = self.root.manifest.compilation.dialect;
         let mut syntax = RootParser::default();
         for input in &self.source_inputs {
-            if input.language(dialect) == SourceLanguage::Folio {
+            if input.language(dialect) == SourceLanguage::Reed {
                 syntax.disk_file(input, dialect);
             }
         }
@@ -100,7 +100,7 @@ impl LoadedProject {
             let dialect = self.root.manifest.compilation.dialect;
             for (index, input) in self.source_inputs.iter().enumerate() {
                 if let Some(text) = buffers.get(&input.canonical_path)
-                    && input.language(dialect) == SourceLanguage::Folio
+                    && input.language(dialect) == SourceLanguage::Reed
                 {
                     let entry = self
                         .root
@@ -232,9 +232,9 @@ impl ResolvedProject {
         Some(self.source_text(&self.loaded().source_inputs[index]))
     }
 
-    /// Returns the immutable syntax used to select this revision's Folio scripts.
+    /// Returns the immutable syntax used to select this revision's Reed scripts.
     #[must_use]
-    pub fn folio_source(&self, path: &Path) -> Option<&folio_dialect::ParsedSource> {
+    pub fn reed_source(&self, path: &Path) -> Option<&folio_reed::ParsedSource> {
         self.syntax.get(path)
     }
 
@@ -265,7 +265,7 @@ impl ResolvedProject {
         };
         let input = &self.loaded().source_inputs[index];
         let dialect = self.context().dialect;
-        if input.language(dialect) == SourceLanguage::Folio
+        if input.language(dialect) == SourceLanguage::Reed
             && !syntax::same_text(self.source_text(input), text)
             && self.loaded().root.source_files.get(index)
                 != Some(&syntax.providers(input, text, dialect))
@@ -481,7 +481,7 @@ fn apply_root_overlays(
     for path in buffers.keys().chain(closed) {
         if let Some(&index) = roots.get(path) {
             let input = &loaded.source_inputs[index];
-            if input.language(dialect) == SourceLanguage::Folio
+            if input.language(dialect) == SourceLanguage::Reed
                 && buffers.get(path) != initial.get(path)
             {
                 let text = buffers.get(path).unwrap_or(&input.text);

@@ -8,7 +8,7 @@ members = [
     "modules/project/resolve",
     "modules/project/build",
     "modules/languages/papyrus",
-    "modules/languages/dialect",
+    "modules/languages/reed",
     "modules/compiler/hir",
     "modules/compiler/analysis",
     "modules/compiler/mir",

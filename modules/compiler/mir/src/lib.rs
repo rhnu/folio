@@ -120,7 +120,7 @@ pub fn build_body(
     build::lower(
         member,
         body,
-        source.language == folio_hir::SourceLanguage::Folio,
+        source.language == folio_hir::SourceLanguage::Reed,
         cancelled,
     )
 }

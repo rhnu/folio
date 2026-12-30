@@ -32,7 +32,7 @@ pub struct CompletionCandidate {
 /// A physical source occurrence, including names without executable expressions
 /// (imports, type references, named arguments and implementation headers).
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FolioOccurrence {
+pub struct ReedOccurrence {
     pub span: SourceSpan,
     pub symbol: folio_hir::Symbol,
     pub definition: Option<SourceSpan>,
@@ -50,25 +50,25 @@ struct SourceInput {
     source: SourceContent,
 }
 
-/// An editor can supply raw text or the exact Folio revision used in selection.
+/// An editor can supply raw text or the exact Reed revision used in selection.
 #[derive(Clone, Debug)]
 pub enum SourceContent {
     Text(Arc<str>, SourceLanguage),
-    ParsedFolio(folio_dialect::ParsedSource),
+    ParsedReed(folio_reed::ParsedSource),
 }
 
 impl SourceContent {
     fn text(&self) -> &Arc<str> {
         match self {
             Self::Text(text, _) => text,
-            Self::ParsedFolio(source) => source.text(),
+            Self::ParsedReed(source) => source.text(),
         }
     }
 
     fn language(&self) -> SourceLanguage {
         match self {
             Self::Text(_, language) => *language,
-            Self::ParsedFolio(_) => SourceLanguage::Folio,
+            Self::ParsedReed(_) => SourceLanguage::Reed,
         }
     }
 }
@@ -76,7 +76,7 @@ impl SourceContent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Syntax {
     Papyrus(Arc<Parse>),
-    Folio(Arc<folio_dialect::Parse>),
+    Reed(Arc<folio_reed::Parse>),
 }
 
 impl Syntax {
@@ -85,14 +85,14 @@ impl Syntax {
             SourceLanguage::Papyrus(dialect) => {
                 Self::Papyrus(Arc::new(folio_papyrus::parse(text, dialect)))
             },
-            SourceLanguage::Folio => Self::Folio(Arc::new(folio_dialect::parse(text))),
+            SourceLanguage::Reed => Self::Reed(Arc::new(folio_reed::parse(text))),
         }
     }
 
     fn located(&self) -> Arc<Vec<LocatedDeclaration>> {
         match self {
             Self::Papyrus(parse) => Arc::new(folio_papyrus::declarations(parse)),
-            Self::Folio(_) => Arc::default(),
+            Self::Reed(_) => Arc::default(),
         }
     }
 }
@@ -101,7 +101,7 @@ impl Syntax {
 fn parsed(db: &dyn salsa::Database, input: SourceInput) -> Syntax {
     match input.source(db) {
         SourceContent::Text(text, language) => Syntax::new(&text, language),
-        SourceContent::ParsedFolio(source) => Syntax::Folio(Arc::clone(source.tree())),
+        SourceContent::ParsedReed(source) => Syntax::Reed(Arc::clone(source.tree())),
     }
 }
 
@@ -573,13 +573,13 @@ impl AnalysisView {
     pub fn parse(&self, file: FileId) -> Option<Arc<Parse>> {
         match &self.files.get(&file)?.syntax {
             Syntax::Papyrus(parse) => Some(Arc::clone(parse)),
-            Syntax::Folio(_) => None,
+            Syntax::Reed(_) => None,
         }
     }
 
-    pub fn folio_parse(&self, file: FileId) -> Option<Arc<folio_dialect::Parse>> {
+    pub fn reed_parse(&self, file: FileId) -> Option<Arc<folio_reed::Parse>> {
         match &self.files.get(&file)?.syntax {
-            Syntax::Folio(parse) => Some(Arc::clone(parse)),
+            Syntax::Reed(parse) => Some(Arc::clone(parse)),
             Syntax::Papyrus(_) => None,
         }
     }
@@ -672,13 +672,13 @@ impl AnalysisView {
 
     /// Exact names, ordered by physical byte offset. Helpers copied for code generation
     /// do not introduce new source occurrences.
-    pub fn folio_occurrences(&self, file: FileId) -> &[FolioOccurrence] {
-        self.semantic().folio_occurrences(file)
+    pub fn reed_occurrences(&self, file: FileId) -> &[ReedOccurrence] {
+        self.semantic().reed_occurrences(file)
     }
 
-    /// Includes every selected Folio script, projected to its Papyrus interface.
-    pub fn folio_exports(&self) -> Vec<folio_format_declarations::Script> {
-        self.semantic().folio_exports()
+    /// Includes every selected Reed script, projected to its Papyrus interface.
+    pub fn reed_exports(&self) -> Vec<folio_format_declarations::Script> {
+        self.semantic().reed_exports()
     }
 
     /// Definition IDs are only valid within the view that produced them.
@@ -708,7 +708,7 @@ impl AnalysisView {
     /// Finds the type of the smallest expression covering a UTF-8 byte offset.
     pub fn type_at(&self, file: FileId, offset: usize) -> Option<Type> {
         if let Some(item) = self
-            .folio_occurrences(file)
+            .reed_occurrences(file)
             .iter()
             .find(|item| item.span.range.start <= offset && offset < item.span.range.end)
         {
@@ -722,7 +722,7 @@ impl AnalysisView {
     /// Finds a source definition for a bound name; external declarations have no local span.
     pub fn definition(&self, file: FileId, offset: usize) -> Option<SourceSpan> {
         if let Some(item) = self
-            .folio_occurrences(file)
+            .reed_occurrences(file)
             .iter()
             .find(|item| item.span.range.start <= offset && offset < item.span.range.end)
         {

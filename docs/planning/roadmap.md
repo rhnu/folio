@@ -19,11 +19,11 @@ This is the workspace's record of outstanding work and unresolved verification. 
 - Verify language hover rendering for Skyrim keywords, flags, types, literals, and operators in VS Code, including selected PSC dependencies, read-only API views, Creation Kit link opening, theme-colored examples, and live documentation/details settings. Pure logic coverage does not establish the editor presentation or browser-link behavior.
 - Add range formatting, further lint rules, and fixes with revision checks as concrete needs arise.
 
-## Experimental Folio compatibility
+## Experimental Reed compatibility
 
-- Verify the [mixed-language workflow](../folio.md) in VS Code across live primary renames, moves between implementation files, project setting changes, cross-language navigation and semantic refresh after an imported module changes.
-- Verify Creation Kit configuration of `@editor` properties and hidden properties, saved mutable values under restricted setters, inherited events, state transitions, expanded calls and generated module helpers in a versioned Skyrim environment. Include save reloads and suspended frames. The experimental dialect has no backward compatibility guarantee.
-- Establish what external declaration information is necessary before distributing Folio-only APIs between projects. The current interoperation boundary exposes Papyrus declarations.
+- Verify the [mixed-language workflow](../reed.md) in VS Code across live primary renames, moves between implementation files, project setting changes, cross-language navigation and semantic refresh after an imported module changes.
+- Verify Creation Kit configuration of `@editor` properties and hidden properties, saved mutable values under restricted setters, inherited events, state transitions, expanded calls and generated module helpers in a versioned Skyrim environment. Include save reloads and suspended frames. Reed is experimental and may change incompatibly.
+- Establish what external declaration information is necessary before distributing Reed-only APIs between projects. The current interoperation boundary exposes Papyrus declarations.
 
 ## Additional targets
 

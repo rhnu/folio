@@ -4,7 +4,7 @@
 
 ## Manifest
 
-The manifest uses the current release's fields and defaults, has no schema version, and rejects unknown fields. Projects compile Skyrim Papyrus and optionally experimental Folio sources for the same `skyrim-se` target and PEX format.
+The manifest uses the current release's fields and defaults, has no schema version, and rejects unknown fields. Projects compile Skyrim Papyrus and optionally experimental Reed sources for the same `skyrim-se` target and PEX format.
 
 The [manifest reader](../../modules/project/resolve/src/manifest.rs) resolves the
 source dialect, compatible target, flag allocation, argument policy and build
@@ -55,18 +55,18 @@ Allowed scopes are `script`, `property`, `variable`, and `function` (including e
 
 `build.debug-info` defaults to `true` and controls PEX function and line mappings. Both debug information and argument filling contribute to the build fingerprint. Lint severities are `off`, `info`, `warning`, and `error`; they do not change compilation validity for `check` or `build`.
 
-## Experimental Folio sources
+## Experimental Reed sources
 
-Add this table to the root project's manifest to scan `.folio` files alongside `.psc` files. If the manifest already has an `[experimental]` table, add just the setting there.
+Add this table to the root project's manifest to scan `.reed` files alongside `.psc` files. If the manifest already has an `[experimental]` table, add just the setting there.
 
 ```toml
 [experimental]
-folio = true
+reed = true
 ```
 
-The option defaults to `false`. Keep `[languages.papyrus]` set to `dialect = "skyrim"` and `extensions = ["psc"]`. Listing `folio` under Papyrus or repeating an extension is an error. Each root file uses the frontend selected by its extension. This setting leaves declaration dependencies and the PEX dependency option unchanged. The [Folio language](../folio.md) is experimental and may change incompatibly.
+The option defaults to `false`. Keep `[languages.papyrus]` set to `dialect = "skyrim"` and `extensions = ["psc"]`. Listing `reed` under Papyrus or repeating an extension is an error. Each root file uses the frontend selected by its extension. This setting leaves declaration dependencies and the PEX dependency option unchanged. The [Reed language](../reed.md) is experimental and may change incompatibly.
 
-A Folio file can contain several primary `script` declarations. `impl` fragments contribute members to a script in the same project, and `module` declarations supply compile-time helpers. A file containing only these declarations still contributes source text and diagnostics. The [resolver](../../modules/project/resolve/src/graph.rs) registers one provider per primary script and retains the name's source range. The root package's `language` field in metadata is `papyrus` or `folio` for a single language and `null` for mixed sources.
+A Reed file can contain several primary `script` declarations. `impl` fragments contribute members to a script in the same project, and `module` declarations supply compile-time helpers. A file containing only these declarations still contributes source text and diagnostics. The [resolver](../../modules/project/resolve/src/graph.rs) registers one provider per primary script and retains the name's source range. The root package's `language` field in metadata is `papyrus` or `reed` for a single language and `null` for mixed sources.
 
 An [editor buffer](../../modules/project/resolve/src/io/project.rs) or an [on-disk edit](../../modules/project/resolve/src/io/project/refresh.rs) can change the set of primary declarations without changing any paths. The resolver retains the [parsed disk sources and active edits](../../modules/project/resolve/src/io/project/syntax.rs) separately. A disk refresh can reuse a tree from either set when the canonical path and full text match. This includes a saved buffer becoming the new disk revision. Selection still uses the new manifest, roots and declarations.
 
@@ -115,7 +115,7 @@ PSC and PEX directories must be nonempty. Invalid declarations and duplicate scr
 
 Script selection replaces whole scripts: later dependencies take precedence over earlier ones, and root project sources take precedence over all dependencies. Each dependency entry retains its position and provenance even when different aliases refer to the same carrier. Directory enumeration never sets priority.
 
-Skyrim script providers and [artifact names](build-artifacts.md#output-ownership-and-recovery) use ASCII case-insensitive comparison. This applies even when Folio source references are case-sensitive. A PSC filename must match its `ScriptName`. In a Folio file the primary declaration supplies the script name. A root PSC and a Folio primary claiming the same Skyrim name are a conflict. An `impl` or `module` declaration never overrides a dependency. `folio tree` and `folio metadata` expose providers, selected sources, and external runtime requirements.
+Skyrim script providers and [artifact names](build-artifacts.md#output-ownership-and-recovery) use ASCII case-insensitive comparison. This applies even when Reed source references are case-sensitive. A PSC filename must match its `ScriptName`. In a Reed file the primary declaration supplies the script name. A root PSC and a Reed primary claiming the same Skyrim name are a conflict. An `impl` or `module` declaration never overrides a dependency. `folio tree` and `folio metadata` expose providers, selected sources, and external runtime requirements.
 
 This provider order is Folio's project policy. The Skyrim reference compiler documents first-match selection in its import search path; that tool behavior does not override Folio's explicit manifest order. See [Reference compiler differences](../papyrus/runtime.md) for the distinction between source-language rules and tool workflows.
 

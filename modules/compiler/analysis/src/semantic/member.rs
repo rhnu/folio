@@ -243,7 +243,7 @@ fn validate_used_signatures(project: &Signatures<'_>, script_key: &str, result: 
         .units
         .values()
         .flat_map(|unit| &unit.diagnostics);
-    for issue in source_issues.chain(world.folio.signature_diagnostics()) {
+    for issue in source_issues.chain(world.reed.signature_diagnostics()) {
         if issue.severity == Severity::Error
             && let Some(at) = issue.primary
         {

@@ -65,7 +65,7 @@ impl ProjectChecks {
             if obsolete() {
                 return None;
             }
-            // These rules and fixes expect Papyrus declarations. Folio diagnostics
+            // These rules and fixes expect Papyrus declarations. Reed diagnostics
             // are already included by the shared source and target checks.
             if matches!(
                 view.analysis.language(file),

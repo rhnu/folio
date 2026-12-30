@@ -338,11 +338,11 @@ name = "folio-analysis"
 version = "0.5.0"
 dependencies = [
  "folio-diagnostics",
- "folio-dialect",
  "folio-format-declarations",
  "folio-hir",
  "folio-papyrus",
  "folio-profiles",
+ "folio-reed",
  "folio-source",
  "rowan",
  "salsa",
@@ -432,20 +432,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "folio-dialect"
-version = "0.5.0"
-dependencies = [
- "folio-source",
- "rowan",
-]
-
-[[package]]
 name = "folio-format"
 version = "0.5.0"
 dependencies = [
- "folio-dialect",
  "folio-papyrus",
  "folio-profiles",
+ "folio-reed",
  "tracing",
 ]
 
@@ -486,11 +478,11 @@ dependencies = [
  "folio-analysis",
  "folio-build",
  "folio-diagnostics",
- "folio-dialect",
  "folio-format-declarations",
  "folio-hir",
  "folio-papyrus",
  "folio-profiles",
+ "folio-reed",
  "folio-source",
  "serde",
  "tracing",
@@ -598,13 +590,21 @@ dependencies = [
  "blake3",
  "encoding_rs",
  "folio-declaration-tools",
- "folio-dialect",
  "folio-format-declarations",
  "folio-profiles",
  "folio-project-model",
+ "folio-reed",
  "serde",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "folio-reed"
+version = "0.5.0"
+dependencies = [
+ "folio-source",
+ "rowan",
 ]
 
 [[package]]

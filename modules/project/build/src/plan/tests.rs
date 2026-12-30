@@ -3,7 +3,7 @@ use crate::tests::support as test_support;
 
 #[test]
 fn mixed_project_uses_primary_names_and_never_schedules_impl_or_module_outputs() {
-    let project = crate::tests::with_folio_sources(&[
+    let project = crate::tests::with_reed_sources(&[
         ("Bundle", "script zFirst {} script Abc {}"),
         ("Behavior", "impl Abc;"),
         ("Utilities", "module Shared;"),
@@ -18,9 +18,9 @@ fn mixed_project_uses_primary_names_and_never_schedules_impl_or_module_outputs()
     assert_eq!(
         outputs,
         [
-            ("Abc.pex", "src/Bundle.folio"),
+            ("Abc.pex", "src/Bundle.reed"),
             ("Legacy.pex", "src/Legacy.psc"),
-            ("zFirst.pex", "src/Bundle.folio"),
+            ("zFirst.pex", "src/Bundle.reed"),
         ]
     );
 }
