@@ -107,6 +107,29 @@ fn a_changed_implementation_cannot_seed_a_cycle_from_cached_types() {
 }
 
 #[test]
+fn private_results_never_cross_owner_boundaries_in_either_file_order() {
+    let caller = "script A; fn Read(b:B) => b.Secret();";
+    let owner = "script B; fn Secret() => 1;";
+    for (files, file) in [([caller, owner], 0), ([owner, caller], 1)] {
+        let view = host(&files).view();
+        assert!(
+            codes(&view, file)
+                .iter()
+                .any(|code| code == "folio.inaccessible-member")
+        );
+        assert_eq!(
+            view.type_at(FileId(file), caller.find("Read").unwrap()),
+            Some(Type::Error)
+        );
+        let site = caller.find("Secret").unwrap();
+        assert_eq!(
+            view.definition(FileId(file), site).unwrap().file,
+            FileId(1 - file)
+        );
+    }
+}
+
+#[test]
 fn changes_to_imported_signatures_recompute_inferred_callers_and_their_users() {
     let caller = "script A; import M.Read; fn First() => Last(); fn Last() => Read();
         pub fn Use(): Int => First();";

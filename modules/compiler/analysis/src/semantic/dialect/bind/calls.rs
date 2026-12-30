@@ -298,7 +298,8 @@ impl Binder<'_> {
             );
             return None;
         }
-        if !entry.visible(caller) {
+        let visible = entry.visible(caller);
+        if !visible {
             self.facts.conflict(
                 at,
                 "folio.inaccessible-member",
@@ -351,7 +352,11 @@ impl Binder<'_> {
             symbol: entry.symbol,
             definition: entry.info.definition,
             dispatch,
-            result: if foreign_result {
+            // Keep the definition for navigation, but never use a different
+            // owner's private inference to determine this caller's type.
+            result: if !visible {
+                Type::Error
+            } else if foreign_result {
                 super::nullable(entry.info.ty)
             } else {
                 entry.info.ty
