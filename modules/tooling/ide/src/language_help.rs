@@ -1,6 +1,7 @@
 //! Offline, dialect-specific help for source language tokens and literal values.
+use folio_hir::SourceLanguage;
 use folio_papyrus::{PapyrusDialect, SyntaxKind, SyntaxNode, SyntaxToken};
-use folio_profiles::{FlagScope, StandardFlag};
+use folio_profiles::{ConstantValue, FlagScope, StandardFlag};
 use folio_source::TextRange;
 
 use crate::Hover;
@@ -10,7 +11,7 @@ mod catalog;
 /// Trusted language examples and reference URLs, separate from user-authored prose.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LanguageHelp {
-    pub dialect: PapyrusDialect,
+    pub source: SourceLanguage,
     pub example: Option<&'static str>,
     pub reference_url: &'static str,
 }
@@ -64,7 +65,7 @@ pub(crate) fn at(token: &SyntaxToken, dialect: PapyrusDialect) -> Option<(Hover,
     let mut declaration = entry.title.to_owned();
     let mut details = Vec::new();
     let mut literal_valid = None;
-    if let Some(ty) = literal {
+    if literal.is_some() {
         let sign = if token.kind() == SyntaxKind::Number {
             negative_literal(&parent)
         } else {
@@ -74,7 +75,7 @@ pub(crate) fn at(token: &SyntaxToken, dialect: PapyrusDialect) -> Option<(Hover,
         if let Some(sign) = sign {
             range.start = sign.start;
         }
-        let value = literal_value(ty, token.text(), negative, &word);
+        let value = literal_value(token.text(), negative, SourceLanguage::Papyrus(dialect));
         literal_valid = Some(value.is_some());
         details.push(value.map_or_else(
             || format!("Invalid {} literal; no value is available.", entry.title),
@@ -107,7 +108,7 @@ pub(crate) fn at(token: &SyntaxToken, dialect: PapyrusDialect) -> Option<(Hover,
             declaration,
             documentation: Some(entry.description.into()),
             language: Some(LanguageHelp {
-                dialect,
+                source: SourceLanguage::Papyrus(dialect),
                 example: if literal.is_some() {
                     None
                 } else {
@@ -124,23 +125,24 @@ pub(crate) fn at(token: &SyntaxToken, dialect: PapyrusDialect) -> Option<(Hover,
 }
 
 /// Preview decoded source values without evaluating arbitrary expressions.
-fn literal_value(ty: &str, text: &str, negative: bool, word: &str) -> Option<String> {
-    match ty {
-        "string" => folio_papyrus::decode_string_literal(text).map(|value| {
-            // Keep decoded control characters visible without turning them into layout.
-            format!("\"{}\"", value.escape_debug())
-        }),
-        "int" => integer_value(text, negative).map(|value| value.to_string()),
-        "float" => text
-            .parse::<f32>()
-            .ok()
-            .filter(|value| value.is_finite())
-            .map(|value| if negative { -value } else { value })
-            .map(|value| value.to_string()),
-        "bool" => Some(if word == "true" { "True" } else { "False" }.into()),
-        "none" => Some("None".into()),
-        _ => None,
-    }
+pub(crate) fn literal_value(text: &str, negative: bool, source: SourceLanguage) -> Option<String> {
+    let signed;
+    let spelling = if negative {
+        signed = format!("-{text}");
+        &signed
+    } else {
+        text
+    };
+    Some(match ConstantValue::decode(spelling)? {
+        // Keep decoded control characters visible without turning them into layout.
+        ConstantValue::String(value) => format!("\"{}\"", value.escape_debug()),
+        ConstantValue::Int(value) => value.to_string(),
+        ConstantValue::FloatBits(bits) => f32::from_bits(bits).to_string(),
+        ConstantValue::Bool(value) if source == SourceLanguage::Reed => value.to_string(),
+        ConstantValue::Bool(value) => if value { "True" } else { "False" }.into(),
+        ConstantValue::None if source == SourceLanguage::Reed => "none".into(),
+        ConstantValue::None => "None".into(),
+    })
 }
 
 /// Only a direct unary minus belongs to a number; subtraction and ! do not.
@@ -154,15 +156,6 @@ fn negative_literal(literal: &SyntaxNode) -> Option<TextRange> {
         .filter_map(folio_papyrus::SyntaxElement::into_token)
         .find(|token| !token.kind().is_trivia())?;
     (sign.kind() == SyntaxKind::Minus).then(|| crate::symbols::token_range(&sign))
-}
-
-/// Preview exactly the integer representation accepted by generation.
-fn integer_value(text: &str, negative: bool) -> Option<i32> {
-    folio_papyrus::decode_integer_literal(&if negative {
-        format!("-{text}")
-    } else {
-        text.to_owned()
-    })
 }
 
 /// The parser keeps flag words as Ident tokens, just like declaration names.

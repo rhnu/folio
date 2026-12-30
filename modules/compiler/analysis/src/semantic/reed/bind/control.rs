@@ -43,15 +43,15 @@ pub(super) struct Condition {
 impl Binder<'_> {
     pub(super) fn conditional(
         &mut self,
-        condition: &ast::Expr,
+        condition: &ast::IfCondition,
         yes: &ast::Block,
         no: Option<&ast::Expr>,
         at: SourceSpan,
         expected: Option<&Type>,
     ) -> ExprId {
-        let test = self.condition(condition);
+        let (test, bindings) = self.if_condition(condition);
         self.flow = test.yes;
-        let then_branch = self.block_expected(yes, expected);
+        let then_branch = self.block_with_bindings(yes, expected, &bindings);
         let yes_flow = std::mem::replace(&mut self.flow, test.no);
         let else_branch = no.map(|expr| self.expr_expected(expr, expected));
         let yes_ty = self.ty(then_branch);
@@ -212,7 +212,7 @@ impl Binder<'_> {
 
     /// A snapshot is a compiler frame local. Both the test and its success
     /// arm use that local, so the original expression runs exactly once.
-    fn snapshot(&mut self, value: ExprId) -> Option<(StmtId, ExprId, ExprId)> {
+    pub(super) fn snapshot(&mut self, value: ExprId) -> Option<(StmtId, ExprId, ExprId)> {
         let at = self.nodes[value].span;
         let ty = self.ty(value);
         if !matches!(ty, Type::Nullable(_)) {
@@ -317,6 +317,14 @@ impl Binder<'_> {
             return value;
         }
         let snapshot = self.snapshot(value);
+        let no = self.failure_block(otherwise);
+        let Some((store, test, present)) = snapshot else {
+            return self.missing(at);
+        };
+        self.guarded(at, store, test, present, Some(no), self.ty(present))
+    }
+
+    pub(super) fn failure_block(&mut self, otherwise: &ast::Block) -> ExprId {
         let before = self.flow.clone();
         let no = self.block(otherwise);
         self.flow = before;
@@ -327,10 +335,7 @@ impl Binder<'_> {
                 "the else block of let must exit on every path",
             );
         }
-        let Some((store, test, present)) = snapshot else {
-            return self.missing(at);
-        };
-        self.guarded(at, store, test, present, Some(no), self.ty(present))
+        no
     }
 
     pub(super) fn coalesce(

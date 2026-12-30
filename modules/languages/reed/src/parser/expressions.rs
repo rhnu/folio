@@ -1,5 +1,5 @@
 use super::{K, Parser};
-use crate::{Argument, Expr, ExprKind, LexToken, is_keyword};
+use crate::{Argument, Expr, ExprKind, IfCondition, LexToken, Pattern, is_keyword};
 
 /// High binding powers attach first. Null coalescing associates to the right.
 fn extension(word: &str) -> Option<(K, u8)> {
@@ -145,7 +145,7 @@ impl Parser<'_> {
             "(" => K::ParenExpr,
             "{" => K::BlockExpr,
             "true" | "false" | "none" => K::LiteralExpr,
-            "self" | "parent" => K::NameExpr,
+            "self" | "parent" | "nameof" | "stateof" => K::NameExpr,
             _ if self.at(K::Ident) && !is_keyword(word) => K::NameExpr,
             _ if matches!(
                 self.current().map(|t| t.kind),
@@ -270,7 +270,24 @@ impl Parser<'_> {
     }
 
     fn conditional(&mut self, remaining: usize) -> ExprKind {
-        let condition = Box::new(self.expression(remaining));
+        let pattern = if self.text() == "let" {
+            self.begin(K::LetCondition);
+            self.bump();
+            let pattern = if self.at(K::LBracket) {
+                Pattern::Array(self.array_pattern())
+            } else {
+                Pattern::Name(self.name("expected a binding name or array pattern"))
+            };
+            self.expect(K::Equals, "expected '=' after pattern");
+            Some(pattern)
+        } else {
+            None
+        };
+        let value = self.expression(remaining);
+        if pattern.is_some() {
+            self.finish();
+        }
+        let condition = Box::new(IfCondition { pattern, value });
         let then_branch = self.block(remaining);
         let else_branch = if self.eat_word("else") {
             if matches!(self.text(), "if" | "{") {

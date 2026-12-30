@@ -325,6 +325,40 @@ fn interpolations_recover_quoted_chunks_and_locate_nested_expressions() {
 }
 
 #[test]
+fn pattern_bindings_keep_rest_position_and_source_ranges() {
+    let text = "script X; fn Run() {
+        let [first, /* keep */ .., last,] = items else { return; };
+        if let value = first {} else if let [.., recent] = more {}
+    }";
+    let parsed = checked(text);
+    let MemberKind::Function(function) = &parsed.fragments[0].members[0].kind else {
+        panic!()
+    };
+    let Body::Block(block) = &function.body else {
+        panic!()
+    };
+    let StmtKind::Destructure { pattern, .. } = &block.statements[0].kind else {
+        panic!()
+    };
+    assert_eq!(pattern.rest, Some(1));
+    let last = pattern.names[1].range;
+    assert_eq!(&text[last.start..last.end], "last");
+    let ExprKind::If {
+        condition,
+        else_branch: Some(other),
+        ..
+    } = &block.tail.as_ref().unwrap().kind
+    else {
+        panic!()
+    };
+    assert!(matches!(&condition.pattern, Some(crate::Pattern::Name(name)) if name.text == "value"));
+    let ExprKind::If { condition, .. } = &other.kind else {
+        panic!()
+    };
+    assert!(matches!(&condition.pattern, Some(crate::Pattern::Array(p)) if p.rest == Some(0)));
+}
+
+#[test]
 fn malformed_input_retains_later_members_and_fragments() {
     let text = "script A { fn F() { let i = ; } fn G() {} }\nscript B { } /*";
     let parsed = parse(text);
@@ -360,6 +394,11 @@ fn malformed_input_retains_later_members_and_fragments() {
         "script X; fn F() { while true { continue } }",
         "script X; fn F() => [1,,2];",
         "script X; fn F() => 1..;",
+        "script X; fn F() { let [x] = items; }",
+        "script X; fn F() { if let [.., ..] = items {} }",
+        "script X; fn F() { if let [a,, b] = items {} }",
+        "script X; fn F() { if let x items {} }",
+        "script X; fn F() { var [x] = items else { return; }; }",
         r#"script X; fn F() => $"{}";"#,
         r#"script X; fn F() => $"oops }";"#,
         r#"script X; fn F() => $"{x";"#,

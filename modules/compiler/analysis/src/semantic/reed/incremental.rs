@@ -179,6 +179,7 @@ impl<'a> Reuse<'a> {
         for occurrence in value.facts.occurrences.values().flatten() {
             match &occurrence.symbol {
                 Symbol::Member { script, .. }
+                | Symbol::State { script, .. }
                 | Symbol::StateMember { script, .. }
                 | Symbol::SelfReceiver { script }
                 | Symbol::ParentReceiver { script } => {

@@ -1,9 +1,6 @@
 //! Bind iteration to a preheader and an ordinary HIR while. Only the hidden
 //! cursor changes. Values exposed to user code are immutable per iteration.
-use super::{
-    Binder, Block, DeclarationFact, E, ExprId, Flow, Local, NameRef, Op, Place, SourceSpan,
-    Statement, Symbol, Type, ast, base, display, nullable,
-};
+use super::{Binder, Block, E, ExprId, Flow, Op, SourceSpan, Statement, Type, ast, base, display};
 
 struct Bounds {
     start: ExprId,
@@ -14,7 +11,7 @@ struct Bounds {
 
 impl Binder<'_> {
     /// A second iteration may see a different value of a mutable binding.
-    fn loop_header(&mut self) {
+    pub(super) fn forget_mutable_presence(&mut self) {
         for local in self.locals.values().filter(|local| local.mutable) {
             self.flow.present.remove(&local.declaration.symbol);
         }
@@ -22,7 +19,9 @@ impl Binder<'_> {
 
     fn loop_body(&mut self, body: &ast::Block, exit: Flow, statements: &mut Block) {
         let outer = self.loop_exit.replace(exit);
+        let pending = std::mem::take(&mut self.pending);
         let inner = self.block(body);
+        self.pending = pending;
         statements.push(self.nodes.push_stmt(Statement::Expression(inner)));
         self.flow = std::mem::replace(&mut self.loop_exit, outer).expect("active loop");
     }
@@ -37,6 +36,10 @@ impl Binder<'_> {
             return Statement::Error(at);
         };
         if leave {
+            // Only cleanups registered inside this loop run before the join.
+            for write in &self.pending {
+                write.apply(&mut self.flow);
+            }
             exit.intersect(&self.flow);
             Statement::Break(at)
         } else {
@@ -50,7 +53,7 @@ impl Binder<'_> {
         condition: &ast::Expr,
         block: &ast::Block,
     ) -> Statement {
-        self.loop_header();
+        self.forget_mutable_presence();
         let test = self.condition(condition);
         self.flow = test.yes;
         let mut body = Block::new();
@@ -101,7 +104,7 @@ impl Binder<'_> {
 
         let outer = self.locals.clone();
         let enclosing_end = std::mem::replace(&mut self.block_end, block.range.end);
-        self.loop_header();
+        self.forget_mutable_presence();
         let exit = self.flow.clone();
         let mut body = Block::new();
         // The test proves start < end. Decrement before reading on the reverse
@@ -125,26 +128,14 @@ impl Binder<'_> {
                     Some(self.at(index.range)),
                 );
             }
-            self.loop_binding(index, cursor, block.range.start, &mut body);
+            self.bind_value(index, cursor, block.range.start, &mut body);
         }
         let value = if let Some(array) = array {
-            let ty = match self.ty(array) {
-                Type::Array(element) => nullable(*element),
-                _ => Type::Error,
-            };
-            self.push(
-                self.at(item.range),
-                ty,
-                E::Place(Place::Element {
-                    array,
-                    index: cursor,
-                }),
-                None,
-            )
+            self.array_slot(self.at(item.range), array, cursor)
         } else {
             cursor
         };
-        self.loop_binding(item, value, block.range.start, &mut body);
+        self.bind_value(item, value, block.range.start, &mut body);
         // Advance after binding the current values but before user code, so even
         // a continue in a nested guard reaches the next iteration.
         if !reverse {
@@ -159,32 +150,6 @@ impl Binder<'_> {
             body,
         }));
         false
-    }
-
-    fn loop_binding(&mut self, name: &ast::Name, value: ExprId, start: usize, body: &mut Block) {
-        let declaration = DeclarationFact {
-            symbol: Symbol::Local {
-                owner: Box::new(self.member.symbol.clone()),
-                name: name.text.clone(),
-                identity: name.range.start,
-            },
-            ty: self.ty(value),
-            span: self.at(name.range),
-        };
-        self.define(
-            &name.text,
-            Local {
-                declaration: declaration.clone(),
-                mutable: false,
-                constant: None,
-            },
-            start,
-            true,
-        );
-        body.push(self.nodes.push_stmt(Statement::Variable {
-            declaration,
-            value: Some(value),
-        }));
     }
 
     /// Save both bounds in source order, including when evaluating the upper
@@ -250,18 +215,7 @@ impl Binder<'_> {
         let array = self.loop_input(value, "items", statements)?;
         let zero = self.literal(at, "0".into());
         let start = self.loop_input(zero, "start", statements)?;
-        let length = self.push(
-            at,
-            Type::Int,
-            E::ArrayLength {
-                array,
-                name: NameRef {
-                    text: "Length".into(),
-                    span: at,
-                },
-            },
-            None,
-        );
+        let length = self.array_length(at, array);
         let end = self.loop_input(length, "end", statements)?;
         Some(Bounds {
             start,

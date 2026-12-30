@@ -168,6 +168,104 @@ fn nested_transfers_resume_their_own_loop() {
 }
 
 #[test]
+fn returns_and_tails_are_saved_before_cleanup_in_reverse_order() {
+    for explicit in [false, true] {
+        let mut body = TestBody::default();
+        let x = body.field("x", Type::Int);
+        let seven = body.literal(Type::Int, 7);
+        let set = body.nodes.push_stmt(Statement::Assignment {
+            span: span(),
+            target: x,
+            value: seven,
+            compound: None,
+        });
+        let set_seven = body.expr(
+            Type::Void,
+            ExpressionKind::Block {
+                statements: vec![set],
+                tail: None,
+            },
+        );
+        let set_nine = body.method("SetX", Type::Int, vec![], &[]);
+        let mut statements = vec![
+            body.nodes.push_stmt(Statement::Defer(set_seven)),
+            body.nodes.push_stmt(Statement::Defer(set_nine)),
+        ];
+        if explicit {
+            statements.push(body.nodes.push_stmt(Statement::Return {
+                span: span(),
+                value: Some(x),
+            }));
+        }
+        let result = body.expr(
+            if explicit { Type::Never } else { Type::Int },
+            ExpressionKind::Block {
+                statements,
+                tail: (!explicit).then_some(x),
+            },
+        );
+        let mut input = body.program(
+            vec![Statement::Return {
+                span: span(),
+                value: Some(result),
+            }],
+            Type::Int,
+        );
+        input.language = folio_hir::SourceLanguage::Reed;
+        support::with_field(&mut input);
+        let script = support::lower(&input);
+        let (returned, machine) = support::Machine::run(&script);
+        assert_eq!(returned, Value::Int(3));
+        assert_eq!(machine.slots[&support::field(&script, "x")], Value::Int(7));
+    }
+}
+
+#[test]
+fn loop_transfers_run_only_the_current_iteration_cleanup() {
+    let mut body = TestBody::default();
+    let tick = body.method("Tick", Type::Int, vec![], &[]);
+    let one = body.literal(Type::Int, 1);
+    let first = body.expr(
+        Type::Bool,
+        ExpressionKind::Binary {
+            operator: BinaryOperator::Equal.at(span()),
+            left: tick,
+            right: one,
+        },
+    );
+    let skip = body.nodes.push_stmt(Statement::Continue(span()));
+    let check = body.conditional(first, skip, None);
+    let condition = body.literal(Type::Bool, true);
+    let loop_stmt = Statement::While {
+        span: span(),
+        condition,
+        body: vec![
+            body.nodes.push_stmt(Statement::Defer(tick)),
+            body.nodes.push_stmt(check),
+            body.nodes.push_stmt(Statement::Break(span())),
+        ],
+    };
+    let mut input = body.program(
+        vec![
+            Statement::Defer(tick),
+            loop_stmt,
+            Statement::Return {
+                span: span(),
+                value: Some(tick),
+            },
+            Statement::Defer(tick),
+        ],
+        Type::Int,
+    );
+    input.language = folio_hir::SourceLanguage::Reed;
+    input.members_mut().push(callable("Tick", Type::Int, true));
+    let (value, machine) = support::Machine::run(&support::lower(&input));
+    // Two probes, two iteration cleanups, the result, then one outer cleanup.
+    assert_eq!(value, Value::Int(5));
+    assert_eq!(machine.ticks, 6);
+}
+
+#[test]
 fn cancellation_during_lowering_never_returns_partial_mir_or_diagnostics() {
     let mut body = TestBody::default();
     let value = body.literal(Type::Int, 5);

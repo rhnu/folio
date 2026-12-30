@@ -153,6 +153,11 @@ pub enum StmtKind {
         binding: Binding,
         otherwise: Option<Block>,
     },
+    Destructure {
+        pattern: ArrayPattern,
+        value: Expr,
+        otherwise: Block,
+    },
     Assign {
         target: Expr,
         op: String,
@@ -160,6 +165,7 @@ pub enum StmtKind {
         value: Expr,
     },
     Return(Option<Expr>),
+    Defer(Block),
     While {
         condition: Expr,
         body: Block,
@@ -186,6 +192,26 @@ pub struct Argument {
 pub struct Expr {
     pub kind: ExprKind,
     pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArrayPattern {
+    pub names: Vec<Name>,
+    /// Number of leading bindings before `..`, or None for an exact length.
+    pub rest: Option<usize>,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Pattern {
+    Name(Name),
+    Array(ArrayPattern),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IfCondition {
+    pub pattern: Option<Pattern>,
+    pub value: Expr,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -235,7 +261,7 @@ pub enum ExprKind {
     },
     Block(Block),
     If {
-        condition: Box<Expr>,
+        condition: Box<IfCondition>,
         then_branch: Block,
         else_branch: Option<Box<Expr>>,
     },

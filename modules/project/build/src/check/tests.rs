@@ -113,6 +113,65 @@ fn reed_iteration_and_literal_inputs_run_once_in_written_order() {
 }
 
 #[test]
+fn reed_patterns_evaluate_each_source_once_without_allocating_slices() {
+    use folio_skyrim_ir::{Op, Value};
+    let source = "script S;
+        export native fn Items(kind: Int): Int[]?;
+        export fn Run(): Int {
+            let [.., previous, current] = Items(1) else { return 0; };
+            if let [first, last] = Items(2) {
+                return first + last;
+            }
+            if let other = Items(3) { return other.Length; }
+            previous + current
+        }";
+    let project = crate::tests::with_reed_sources(&[("S", source)]);
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let mut calls = Vec::new();
+    let mut reads = 0;
+    let (_, issues) = analyze(&snapshot, &|| false, |_, _, script| {
+        for function in script.functions.iter().filter(|f| f.name == "Run") {
+            for block in &function.blocks {
+                for instruction in &block.instructions {
+                    match &instruction.op {
+                        Op::CallMethod { name, args, .. } if name == "Items" => {
+                            calls.extend_from_slice(args);
+                        },
+                        Op::ArrayCreate { .. } => panic!("matching must not allocate a slice"),
+                        Op::ArrayGet { .. } => reads += 1,
+                        _ => {},
+                    }
+                }
+            }
+        }
+    })
+    .unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(calls, [Value::Int(1), Value::Int(2), Value::Int(3)]);
+    assert_eq!(reads, 4);
+}
+
+#[test]
+fn deferred_locals_and_nested_guards_are_valid_on_each_exit() {
+    let source = "script S;
+        export native fn Record(value: Int);
+        inline fn Read(values: Int[]?): Int {
+            defer {
+                let count = values?.Length ?? 0;
+                Record(count);
+            }
+            let [first, ..] = values else { return 0; };
+            if first < 0 { return 0; }
+            first
+        }
+        export fn Run(items: Int[]?): Int => Read(items);";
+    let project = crate::tests::with_reed_sources(&[("S", source)]);
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let issues = check_target(&snapshot, &|| false).unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+}
+
+#[test]
 fn one_primary_file_can_emit_two_independent_scripts_and_include_a_separate_impl() {
     let project = crate::tests::with_reed_sources(&[
         (

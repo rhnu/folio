@@ -76,6 +76,7 @@ pub fn prepare_rename(
     }
     match &target.symbol {
         Symbol::Local { .. } => {},
+        Symbol::State { .. } if script.language == SourceLanguage::Reed => {},
         Symbol::Parameter { owner, .. } => {
             let member = crate::symbols::find_member(&script, owner)
                 .ok_or(RenameError::UnsupportedSymbol)?;
@@ -97,11 +98,15 @@ pub fn prepare_rename(
                 .iter()
                 .find(|item| same(&item.symbol, &target.symbol))
                 .ok_or(RenameError::UnsupportedSymbol)?;
-            if matches!(
-                member.kind,
-                MemberKind::Function { native: true, .. }
-                    | MemberKind::Function { event: true, .. }
-            ) || !crate::implementation_symbols(view, &target.symbol).is_empty()
+            let reed = script.language == SourceLanguage::Reed;
+            if matches!(member.kind, MemberKind::Function { native: true, .. })
+                || (matches!(member.kind, MemberKind::Function { event: true, .. })
+                    && !explicit_reed_event(view, definition))
+                || crate::implementation_symbols(view, &target.symbol)
+                    .iter()
+                    .any(|implementation| {
+                        !reed || !own_state_method(implementation, &target.symbol)
+                    })
             {
                 return Err(RenameError::UnsupportedSymbol);
             }
@@ -124,6 +129,28 @@ pub fn prepare_rename(
         span: target.span,
         definition,
     })
+}
+
+// A bare event can have an engine-defined name even without a selected SDK.
+fn explicit_reed_event(view: &IdeSnapshot, definition: SourceSpan) -> bool {
+    view.analysis
+        .reed_parse(definition.file)
+        .is_some_and(|parse| {
+            parse
+                .fragments
+                .iter()
+                .flat_map(|part| &part.members)
+                .any(|member| {
+                    member.name.range == definition.range && member.modifiers.has("export")
+                })
+        })
+}
+
+fn own_state_method(symbol: &Symbol, target: &Symbol) -> bool {
+    matches!((symbol, target),
+        (Symbol::StateMember { script, name, .. },
+         Symbol::Member { namespace: MemberNamespace::Callable, script: owner, name: method })
+            if script == owner && name == method)
 }
 
 fn external_conflict(
@@ -165,6 +192,25 @@ pub fn rename(
         definition: Some(target.definition),
     };
     let mut spans = navigation::references_to(view, &occurrence, true);
+    // State implementations dispatch through their empty-state declaration.
+    // prepare_rename has excluded overrides in any other script.
+    if language == SourceLanguage::Reed && matches!(target.symbol, Symbol::Member { .. }) {
+        for implementation in crate::implementation_symbols(view, &target.symbol) {
+            spans.extend(navigation::references_of(view, &implementation, true));
+        }
+        spans.sort_by_key(|at| (at.file, at.range.start, at.range.end));
+        spans.dedup();
+    }
+    if let Symbol::State { script, name } = &target.symbol
+        && view.analysis.script(script).is_some_and(|owner| {
+            owner
+                .states
+                .iter()
+                .any(|state| state.name != *name && state.name.eq_ignore_ascii_case(new_name))
+        })
+    {
+        return Err(RenameError::Collision);
+    }
     // A use of "import A.Work as Run" retains the local spelling "Run".
     spans.retain(|at| !crate::reed::import_alias(view, *at, target.definition));
     if spans.is_empty() {
@@ -208,6 +254,7 @@ pub fn rename(
                         .chain(script.inherited_members())
                         .any(|item| {
                             !same(&item.symbol, &target.symbol)
+                                && !own_state_method(&item.symbol, &target.symbol)
                                 && member_matches(&item.symbol, *namespace, runtime_name)
                         })
                 {
@@ -374,9 +421,11 @@ fn member_matches(symbol: &Symbol, namespace: MemberNamespace, candidate: &str) 
 
 fn renamed_symbol(symbol: &Symbol, target: &Symbol, new_name: &str) -> Symbol {
     fn update(symbol: &mut Symbol, target: &Symbol, new_name: &str) {
-        if same(symbol, target) {
+        if same(symbol, target) || own_state_method(symbol, target) {
             if let Symbol::Local { name, .. }
             | Symbol::Parameter { name, .. }
+            | Symbol::State { name, .. }
+            | Symbol::StateMember { name, .. }
             | Symbol::Member { name, .. } = symbol
             {
                 new_name.clone_into(name);
@@ -384,6 +433,10 @@ fn renamed_symbol(symbol: &Symbol, target: &Symbol, new_name: &str) -> Symbol {
             return;
         }
         match symbol {
+            Symbol::StateMember { script, state, .. } if matches!(target, Symbol::State { script: owner, name } if owner == script && name == state) =>
+            {
+                new_name.clone_into(state);
+            },
             Symbol::PropertyAccessor {
                 script, property, ..
             } => {

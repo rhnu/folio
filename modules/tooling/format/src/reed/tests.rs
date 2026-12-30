@@ -67,6 +67,23 @@ fn loops_arrays_and_interpolations_use_distinct_delimiters() {
 }
 
 #[test]
+fn deferred_blocks_stay_separate_from_the_tail_expression() {
+    let text = formatted("script X;fn F():Int{Lock();defer{Unlock();}Read()}");
+    assert!(text.contains("Lock();\n    defer { Unlock(); }\n    Read()"));
+}
+
+#[test]
+fn array_patterns_preserve_the_distinction_between_rest_and_range() {
+    let text = formatted(
+        "script S;fn Run(){let[..,prev,last]=items else{return;};if let[a,..,b]=others{Use(a,b);}else if let x=prev{Use(x,last);}}",
+    );
+    assert!(text.contains("let [.., prev, last] = items else { return; };"));
+    assert!(text.contains(
+        "if let [a, .., b] = others { Use(a, b); } else if let x = prev { Use(x, last); }"
+    ));
+}
+
+#[test]
 fn multiline_parameters_and_deliberate_blank_lines_remain_readable() {
     let text = formatted(
         "module M;\n\n\nfn F(\n x:Int,\n y:Int\n):Int=>\n x+y;\n\n\nfn G(){/* note */return;}",

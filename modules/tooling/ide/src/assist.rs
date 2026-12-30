@@ -199,10 +199,10 @@ fn reed_completion(
             kind: 2,
             replacement,
             symbol: None,
-            documentation: None,
+            documentation: crate::reed::help::completion("rev"),
             receiver: None,
         });
-    } else if receiver_end.is_none() {
+    } else if receiver_end.is_none() && parse.name_argument(replacement.start).is_none() {
         for &word in folio_reed::KEYWORDS {
             if word.starts_with(prefix) && !result.iter().any(|item| item.label == word) {
                 result.push(CompletionItem {
@@ -212,7 +212,7 @@ fn reed_completion(
                     kind: 14,
                     replacement,
                     symbol: None,
-                    documentation: None,
+                    documentation: crate::reed::help::completion(word),
                     receiver: None,
                 });
             }
@@ -230,11 +230,7 @@ fn can_reverse(dot: &folio_reed::SyntaxToken, receiver: Option<&Type>) -> bool {
     let Some(access) = dot.parent().filter(|_| dot.kind() == K::Dot) else {
         return false;
     };
-    let parent = access
-        .ancestors()
-        .skip(1)
-        .find(|node| node.kind() != K::CallExpr);
-    if parent.is_none_or(|node| node.kind() != K::ForStmt) {
+    if !crate::reed::loop_source(&access) {
         return false;
     }
     matches!(receiver, Some(Type::Array(_)))
@@ -275,15 +271,17 @@ fn present_candidates(
         .into_iter()
         .map(|candidate| {
             cancellation.check()?;
-            let detail = match (&candidate.spelling, &candidate.ty) {
-                (Some(_), Type::None) => "none".into(),
-                (Some(_), Type::Void) => "No return value".into(),
+            let detail = match (&candidate.symbol, &candidate.spelling, &candidate.ty) {
+                (Symbol::State { .. }, ..) => "State".into(),
+                (_, Some(_), Type::None) => "none".into(),
+                (_, Some(_), Type::Void) => "No return value".into(),
                 _ => crate::display_type(&candidate.ty),
             };
             let label = candidate
                 .spelling
                 .unwrap_or_else(|| name(&candidate.symbol).to_owned());
             let kind = match &candidate.symbol {
+                Symbol::State { .. } => 9,
                 Symbol::Script(_) | Symbol::SelfReceiver { .. } | Symbol::ParentReceiver { .. } => {
                     7
                 },

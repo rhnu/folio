@@ -11,9 +11,22 @@ impl Binder<'_> {
     }
 
     pub(super) fn block_expected(&mut self, block: &ast::Block, expected: Option<&Type>) -> ExprId {
+        self.block_with_bindings(block, expected, &[])
+    }
+
+    pub(super) fn block_with_bindings(
+        &mut self,
+        block: &ast::Block,
+        expected: Option<&Type>,
+        bindings: &[(&ast::Name, ExprId)],
+    ) -> ExprId {
         let outer = self.locals.clone();
+        let pending = self.pending.len();
         let end = std::mem::replace(&mut self.block_end, block.range.end);
         let mut statements = Block::new();
+        for &(name, value) in bindings {
+            self.bind_value(name, value, block.range.start, &mut statements);
+        }
         let mut exits = false;
         for stmt in &block.statements {
             if self.stopped() {
@@ -31,6 +44,7 @@ impl Binder<'_> {
         } else {
             tail.map_or(Type::Void, |value| self.ty(value))
         };
+        self.finish_scope(pending);
         self.block_end = end;
         self.locals = outer;
         self.push(
@@ -52,7 +66,15 @@ impl Binder<'_> {
                 };
                 Statement::Expression(value)
             },
+            ast::StmtKind::Defer(block) => self.defer(block),
             ast::StmtKind::Return(expr) => {
+                if self.deferred_writes.is_some() {
+                    self.facts.error(
+                        at,
+                        "reed.defer-return",
+                        "return cannot leave a deferred block",
+                    );
+                }
                 let value = expr
                     .as_ref()
                     .map(|e| self.expr_expected(e, Some(&self.member.ty)));
@@ -78,6 +100,13 @@ impl Binder<'_> {
                 otherwise,
             } => {
                 return self.local_statement(stmt, name, binding, otherwise.as_ref(), statements);
+            },
+            ast::StmtKind::Destructure {
+                pattern,
+                value,
+                otherwise,
+            } => {
+                return self.destructure(at, pattern, value, otherwise, statements);
             },
             ast::StmtKind::Assign {
                 target,
@@ -273,6 +302,9 @@ impl Binder<'_> {
         {
             self.flow.initialized.insert(binding.symbol.clone());
             self.flow.present.remove(&binding.symbol);
+            if let Some(writes) = &mut self.deferred_writes {
+                writes.insert(binding.symbol.clone());
+            }
         }
         Statement::Assignment {
             span: self.at(stmt.range),

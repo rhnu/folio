@@ -168,28 +168,18 @@ impl Builder<'_> {
         statements: &[folio_hir::StmtId],
         tail: Option<ExprId>,
     ) -> Option<Operand> {
-        self.statements(statements);
-        if !self.flow.is_open() {
-            if let Some(tail) = tail {
-                self.begin();
-                self.expr(tail);
-                self.end_detached(expr.span);
-            }
-            return None;
-        }
+        let value = self.scope(statements, tail)?;
         if let Some(tail) = tail {
             self.check_presence(self.body[tail].result_type(), &expr.ty, expr.span);
-            self.expr(tail)
-        } else if expr.ty == Type::Void {
-            Some(Operand::Unit)
-        } else {
+        } else if expr.ty != Type::Void {
             self.issue(
                 "lowering.missing-value",
                 "a continuing block needs a tail value",
                 expr.span,
             );
-            None
+            return None;
         }
+        Some(value)
     }
 
     fn binary(

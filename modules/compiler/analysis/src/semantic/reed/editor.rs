@@ -64,17 +64,27 @@ pub(in super::super) fn completion_candidates(
         scope,
         prefix,
         usage,
+        callbacks_only: false,
         names: BTreeMap::new(),
         cancel: Cancellation::new(cancelled),
     };
-    let before = text[..byte]
-        .strip_suffix(prefix)
-        .unwrap_or(&text[..byte])
-        .trim_end();
+    let source = text[..byte].strip_suffix(prefix).unwrap_or(&text[..byte]);
+    let before = source.trim_end();
     let qualifier = before
         .strip_suffix("?.")
         .or_else(|| before.strip_suffix('.').filter(|s| !s.ends_with('.')));
-    if let Some(fact) = receiver {
+    if let Some((operator, script)) = parse.name_argument(source.len()) {
+        match operator {
+            ast::NameOperator::Callback if script.is_none() => {
+                collector.callbacks_only = true;
+                collector.members(&scope.owner, None, None, false)?;
+            },
+            ast::NameOperator::Callback => {},
+            ast::NameOperator::State => {
+                collector.states(script.as_ref().map(ast::SyntaxToken::text))?;
+            },
+        }
+    } else if let Some(fact) = receiver {
         collector.qualified(&fact.ty, fact.receiver_kind())?;
     } else if let Some(source) = qualifier {
         // A trailing dot need not have a completed access expression yet.
@@ -112,11 +122,34 @@ struct Collector<'a> {
     scope: &'a Scope,
     prefix: &'a str,
     usage: Usage,
+    callbacks_only: bool,
     names: BTreeMap<String, CompletionCandidate>,
     cancel: Cancellation<'a>,
 }
 
 impl Collector<'_> {
+    fn states(&mut self, qualifier: Option<&str>) -> Result<(), AnalysisCancelled> {
+        let Some((owner, unit)) = self.world.reed.state_owner(self.scope, qualifier) else {
+            return Ok(());
+        };
+        for (name, definition) in prefix_entries(&unit.names.state_declarations, self.prefix) {
+            self.cancel.check()?;
+            self.names.insert(
+                name.clone(),
+                CompletionCandidate {
+                    spelling: Some(name.clone()),
+                    symbol: Symbol::State {
+                        script: owner.clone(),
+                        name: name.clone(),
+                    },
+                    ty: Type::Void,
+                    definition: Some(*definition),
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn incomplete_receiver(
         &mut self,
         text: &str,
@@ -252,6 +285,7 @@ impl Collector<'_> {
         let is_global = entry.info.global || entry.constant.is_some();
         if !name.starts_with(self.prefix)
             || self.names.contains_key(name)
+            || (self.callbacks_only && !entry.external_callback())
             || (global && !is_global)
             || (receiver.is_some() && global != is_global)
             || (receiver == Some(ReceiverKind::Parent) && !entry.callable())

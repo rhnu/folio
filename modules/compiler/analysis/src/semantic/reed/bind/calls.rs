@@ -18,6 +18,106 @@ struct Callable {
 }
 
 impl Binder<'_> {
+    /// These forms select declarations in the owning script's namespaces.
+    /// The argument is a reference for navigation, never an evaluated operand.
+    fn runtime_name(
+        &mut self,
+        operator: ast::NameOperator,
+        args: &[ast::Argument],
+        at: SourceSpan,
+    ) -> ExprId {
+        let [
+            ast::Argument {
+                label: None, value, ..
+            },
+        ] = args
+        else {
+            return self.error(
+                at,
+                "reed.name-argument",
+                "expected one name without an argument label",
+            );
+        };
+        match (operator, &value.kind) {
+            (ast::NameOperator::Callback, ast::ExprKind::Name(name)) => self.callback_name(name, at),
+            (ast::NameOperator::State, ast::ExprKind::Name(name)) => self.state_name(None, name, at),
+            (ast::NameOperator::State, ast::ExprKind::Member { receiver, name, safe: false })
+                if let ast::ExprKind::Name(qualifier) = &receiver.kind => self.state_name(Some(qualifier), name, at),
+            _ => self.error(self.at(value.range), "reed.name-argument", "expected a callback name or a state name, optionally qualified by its script for stateof"),
+        }
+    }
+
+    fn callback_name(&mut self, name: &ast::Name, at: SourceSpan) -> ExprId {
+        let site = self.at(name.range);
+        let owner = &self.scope.owner;
+        let Some(entry) = self.world.entry(owner, &name.text, true) else {
+            return self.error(
+                site,
+                "reed.unknown-function",
+                format!("no function or event {owner}.{}", name.text),
+            );
+        };
+        self.facts.reference(site, &entry);
+        if !entry.external_callback() {
+            self.facts.conflict(
+                site,
+                "reed.callback-required",
+                "nameof requires an exported instance function or event",
+                entry.info.definition,
+            );
+            return self.missing(at);
+        }
+        self.literal(at, format!("\"{}\"", entry.runtime()).into())
+    }
+
+    fn state_name(
+        &mut self,
+        qualifier: Option<&ast::Name>,
+        name: &ast::Name,
+        at: SourceSpan,
+    ) -> ExprId {
+        let Some((owner, unit)) = self
+            .world
+            .reed
+            .state_owner(self.scope, qualifier.map(|q| q.text.as_str()))
+        else {
+            return self.error(
+                qualifier.map_or(at, |q| self.at(q.range)),
+                "reed.state-owner",
+                "stateof requires a Reed script name",
+            );
+        };
+        if let Some(q) = qualifier {
+            self.facts.record(
+                self.at(q.range),
+                Symbol::Script(owner.clone()),
+                Type::Script(owner.clone()),
+                Some(unit.span),
+                false,
+            );
+        }
+        let site = self.at(name.range);
+        let Some((state, definition)) = unit.names.state_declarations.get_key_value(&name.text)
+        else {
+            return self.error(
+                site,
+                "reed.unknown-state",
+                format!("no state {} declared in {owner}", name.text),
+            );
+        };
+        self.facts.record(
+            site,
+            Symbol::State {
+                script: owner.clone(),
+                name: state.clone(),
+            },
+            Type::Void,
+            Some(*definition),
+            false,
+        );
+        self.literal(at, format!("\"{state}\"").into())
+    }
+
     pub(super) fn call(
         &mut self,
         receiver: Option<ExprId>,
@@ -25,6 +125,11 @@ impl Binder<'_> {
         args: &[ast::Argument],
         at: SourceSpan,
     ) -> ExprId {
+        if receiver.is_none()
+            && let Some(operator) = ast::NameOperator::from_word(&name.text)
+        {
+            return self.runtime_name(operator, args, at);
+        }
         if let Some(id) = receiver
             && self.exits(id)
         {

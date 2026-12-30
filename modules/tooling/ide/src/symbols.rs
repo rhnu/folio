@@ -38,6 +38,7 @@ pub(crate) fn owner_script(symbol: &Symbol) -> Option<String> {
         | Symbol::SelfReceiver { script: name }
         | Symbol::ParentReceiver { script: name } => Some(name.clone()),
         Symbol::Member { script, .. }
+        | Symbol::State { script, .. }
         | Symbol::StateMember { script, .. }
         | Symbol::PropertyAccessor { script, .. } => Some(script.clone()),
         Symbol::Parameter { owner, .. } | Symbol::Local { owner, .. } => owner_script(owner),
@@ -292,6 +293,7 @@ pub enum SemanticTokenKind {
     Property,
     Variable,
     Parameter,
+    Keyword,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -307,6 +309,7 @@ fn classify(index: &MemberIndex<'_>, symbol: &Symbol) -> (SemanticTokenKind, boo
         Symbol::Script(_) | Symbol::SelfReceiver { .. } | Symbol::ParentReceiver { .. } => {
             SemanticTokenKind::Class
         },
+        Symbol::State { .. } => SemanticTokenKind::Namespace,
         Symbol::Intrinsic { .. } => SemanticTokenKind::Method,
         Symbol::Member { .. } | Symbol::StateMember { .. } | Symbol::PropertyAccessor { .. } => {
             match index.get(symbol).map(|item| &item.kind) {

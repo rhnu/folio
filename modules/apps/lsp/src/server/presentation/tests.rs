@@ -10,6 +10,47 @@ fn trusted_markdown_treats_documentation_as_prose() {
 }
 
 #[test]
+fn reed_help_uses_its_own_fences_and_guide_in_a_papyrus_project() {
+    let hover = folio_ide::Hover {
+        content: "defer".into(),
+        symbol: None,
+        declaration: "defer".into(),
+        documentation: Some("Runs cleanup.".into()),
+        language: Some(folio_ide::LanguageHelp {
+            source: SourceLanguage::Reed,
+            example: Some("defer { Close(); }"),
+            reference_url: "https://example.org/reed",
+        }),
+        details: Vec::new(),
+        span: None,
+        owner_script: None,
+    };
+    let mut settings = settings::EditorSettings::default();
+    let render = |markdown, settings: &settings::EditorSettings| {
+        hover_text(
+            &hover,
+            None,
+            settings,
+            markdown,
+            &[],
+            SourceLanguage::Papyrus(PapyrusDialect::Skyrim),
+        )
+    };
+    let text = render(true, &settings);
+    assert!(text.starts_with("Reed\n\n~~~reed\ndefer\n~~~"));
+    assert!(text.contains("~~~reed\ndefer { Close(); }\n~~~"));
+    assert!(text.contains("[Reed language guide](https://example.org/reed)"));
+    let plain = render(false, &settings);
+    assert!(plain.contains("Reed language guide: https://example.org/reed"));
+    assert!(!plain.contains("~~~"));
+    settings.hover.documentation = false;
+    let header = render(true, &settings);
+    assert!(header.contains("~~~reed\ndefer\n~~~"));
+    assert!(!header.contains("Close()"));
+    assert!(!header.contains("https:"));
+}
+
+#[test]
 fn command_arguments_round_trip_unicode_and_reserved_characters() {
     let args = json!(["file:///D:/Mod%20API.psc", {"line":4,"character":2}, "说明"]);
     let link = command_link("Declaration", "folio.openLocation", &args);

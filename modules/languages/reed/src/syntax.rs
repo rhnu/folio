@@ -17,8 +17,8 @@ macro_rules! syntax_kinds {
 syntax_kinds! {
     Root, ScriptDecl, ImplDecl, ModuleDecl, ImportDecl, Annotation,
     FunctionDecl, EventDecl, PropertyDecl, Accessor, BindingDecl, StateDecl,
-    ParameterList, Parameter, TypeRef, Block, LocalStmt, AssignStmt,
-    ReturnStmt, WhileStmt, ForStmt, BreakStmt, ContinueStmt, ExprStmt, TailExpr,
+    ParameterList, Parameter, TypeRef, Block, LocalStmt, LetCondition, ArrayPattern, AssignStmt,
+    ReturnStmt, DeferStmt, WhileStmt, ForStmt, BreakStmt, ContinueStmt, ExprStmt, TailExpr,
     NameExpr, LiteralExpr, ParenExpr, IfExpr, BlockExpr, UnaryExpr, BinaryExpr,
     CallExpr, Argument, MemberExpr, NewArrayExpr, IndexExpr, CastExpr,
     InterpolatedExpr, ArrayExpr, RangeExpr,
@@ -82,6 +82,62 @@ pub struct Parse {
     pub fragments: Vec<Fragment>,
 }
 
+/// Call syntax whose operand names a declaration instead of computing a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameOperator {
+    Callback,
+    State,
+}
+
+impl NameOperator {
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "nameof" => Some(Self::Callback),
+            "stateof" => Some(Self::State),
+            _ => None,
+        }
+    }
+}
+
 impl Parse {
     pub fn syntax(&self) -> SyntaxNode { SyntaxNode::new_root(self.green.clone()) }
+
+    /// Identify the argument being completed even when the name is still empty.
+    pub fn name_argument(&self, start: usize) -> Option<(NameOperator, Option<SyntaxToken>)> {
+        let root = self.syntax();
+        let offset = start.try_into().ok()?;
+        if offset > root.text_range().end() {
+            return None;
+        }
+        let mut open = root.token_at_offset(offset).left_biased()?;
+        while open.kind().is_trivia() {
+            open = open.prev_token()?;
+        }
+        let (call, qualifier) = match open.kind() {
+            SyntaxKind::LParen => (open.parent()?, None),
+            SyntaxKind::Dot => {
+                let member = open
+                    .parent()
+                    .filter(|node| node.kind() == SyntaxKind::MemberExpr)?;
+                let owner = member
+                    .first_child()
+                    .filter(|node| node.kind() == SyntaxKind::NameExpr)?;
+                let argument = member
+                    .parent()
+                    .filter(|node| node.kind() == SyntaxKind::Argument)?;
+                (argument.parent()?, Some(owner.first_token()?))
+            },
+            _ => return None,
+        };
+        if call.kind() != SyntaxKind::CallExpr {
+            return None;
+        }
+        let name = call
+            .first_child()
+            .filter(|node| node.kind() == SyntaxKind::NameExpr)?;
+        Some((
+            NameOperator::from_word(name.first_token()?.text())?,
+            qualifier,
+        ))
+    }
 }

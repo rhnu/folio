@@ -506,6 +506,28 @@ impl<'a> Collector<'a, '_> {
                 .error(at, "reed.module-member", "a module cannot declare states");
             return;
         }
+        let owner = self.part.name();
+        let name = &member.name.text;
+        let definition = *self
+            .world
+            .reed
+            .units
+            .get_mut(owner)
+            .expect("collected header")
+            .names
+            .state_declarations
+            .entry(name.clone())
+            .or_insert(at);
+        self.facts.record(
+            at,
+            Symbol::State {
+                script: owner.into(),
+                name: name.clone(),
+            },
+            Type::Void,
+            Some(definition),
+            at == definition,
+        );
         let auto = member.modifiers.has("auto");
         if let Some(previous) = self
             .script

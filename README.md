@@ -35,6 +35,8 @@ A `.reed` file can declare multiple scripts. Each `script` produces one PEX and 
 
 Reed supports [array literals and string interpolation](docs/reed.md#array-literals-and-interpolation). Use [`for` loops](docs/reed.md#iteration) to traverse arrays and integer ranges in either direction. Both `for` and `while` support `break` and `continue`.
 
+Use [`if let` and array patterns](docs/reed.md#conditional-bindings-and-array-patterns) to check a reference or bind selected slots. [`defer`](docs/reed.md#deferred-cleanup) runs cleanup on scope exit. [`nameof` and `stateof`](docs/reed.md#checked-runtime-names) check callback and state names at compile time.
+
 ## Commands
 
 | Command                      | Purpose                                                    |
@@ -126,7 +128,7 @@ path = "../OtherMod/Source/Scripts"
 
 The client requires VS Code 1.150.0 or later. It recognizes `.psc` and `.reed` files and provides file icons, syntax and semantic highlighting, declaration hover with documentation and source links, offline Skyrim language hover for keywords, built-in types, literals, and operators, completion, signature help, references, inheritance navigation, CodeLens, parameter hints, verified project renames, symbol search, and formatting. Papyrus language hover includes literal values, examples, and Creation Kit reference links in source and read-only API documents. Dependencies without PSC source open as read-only API declarations. It uses a configured Folio executable or directory, then searches `PATH`. To package the client, run `npm ci` and `npm run package` in `editors/vscode`. The VSIX does not include the Folio executable. See the [extension README](editors/vscode/README.md) for installation, settings, debugging, and publishing.
 
-The extension shows TextMate highlighting immediately. It starts one language server for the window when it finds a candidate `folio.toml`. You can open a parent folder containing multiple Mods. Each script uses the nearest manifest's source settings, and files outside project sources and selected PSC dependencies keep syntax coloring alone.
+Reed hover explains keywords, annotations, built-in types, literals and operators with examples and links to the language guide. The extension shows TextMate highlighting immediately. It starts one language server for the window when it finds a candidate `folio.toml`. You can open a parent folder containing multiple Mods. Each script uses the nearest manifest's source settings, and files outside project sources and selected PSC dependencies keep syntax coloring alone.
 
 Document outlines can appear while the project loads. The first workspace symbol search discovers unopened projects and indexes their source declarations without loading their SDKs. The status bar follows the active file. Semantic highlighting, CodeLens and parameter hints refresh when that project is ready. Projects share unchanged SDK declarations. The editor reuses disk-backed outlines and declarations across sessions under `FOLIO_HOME/cache/lsp` (default `~/.folio/cache/lsp`).
 

@@ -82,7 +82,8 @@
           "property": ["variable.other.property.reed"],
           "variable": ["variable.other.readwrite.reed"],
           "variable.readonly": ["variable.other.constant.reed"],
-          "parameter": ["variable.parameter.reed"]
+          "parameter": ["variable.parameter.reed"],
+          "keyword": ["keyword.control.reed"]
         }
       }
     ],

@@ -9,23 +9,71 @@ use super::{Builder, Effect, LoopTargets};
 use crate::{BlockId, Local, Op, Operand, Place, Rvalue, Storage, Terminator};
 
 impl Builder<'_> {
-    pub(super) fn statements(&mut self, statements: &[StmtId]) {
+    pub(super) fn scope(&mut self, statements: &[StmtId], tail: Option<ExprId>) -> Option<Operand> {
+        let depth = self.deferred.len();
         let mut detached = false;
         for &id in statements {
             if self.stop() {
-                return;
+                return None;
             }
+            // Check unreachable operations on disconnected paths, including
+            // any cleanup that would run on the way out of such a path.
             if !self.flow.is_open() {
-                // Keep checking unreachable operations without inventing an
-                // edge from a return or another terminating expression.
                 self.begin();
                 detached = true;
             }
             self.statement(&self.body[id]);
         }
+        let value = if let Some(id) = tail {
+            if !self.flow.is_open() {
+                self.begin();
+                detached = true;
+            }
+            self.exit_value(id, depth)
+        } else {
+            Some(Operand::Unit)
+        };
+        if self.flow.is_open() {
+            self.run_deferred(depth);
+        }
+        self.deferred.truncate(depth);
         if detached {
             self.end_detached(self.member.span);
         }
+        value.filter(|_| self.flow.is_open())
+    }
+
+    /// A cleanup may overwrite the slot named by a tail or return expression.
+    fn exit_value(&mut self, id: ExprId, depth: usize) -> Option<Operand> {
+        if self.deferred.len() == depth {
+            self.expr(id)
+        } else {
+            self.operand(id, Effect::Write)
+        }
+    }
+
+    fn run_deferred(&mut self, depth: usize) {
+        if self.deferred.len() == depth {
+            return;
+        }
+        // Additional exits from sibling paths still need the same registrations.
+        // A cleanup has its own scope and cannot transfer into a surrounding loop.
+        let active = std::mem::take(&mut self.deferred);
+        let targets = self.loop_targets.take();
+        let first = self.locals.len();
+        for &body in active[depth..].iter().rev() {
+            if self.expr(body).is_none() {
+                break;
+            }
+        }
+        // A copied cleanup may declare locals. Each outgoing path gets its own
+        // storage, while references to the enclosing frame stay bound.
+        if self.locals.len() != first {
+            self.slots
+                .retain(|_, slot| !matches!(slot, Storage::Local(id) if id.0 >= first));
+        }
+        self.loop_targets = targets;
+        self.deferred = active;
     }
 
     pub(super) fn end_detached(&mut self, at: SourceSpan) {
@@ -56,12 +104,22 @@ impl Builder<'_> {
         }
     }
 
+    fn transfer(&mut self, depth: usize, target: Terminator, span: SourceSpan) {
+        self.run_deferred(depth);
+        if self.flow.is_open() {
+            self.flow.terminate(target, span);
+        }
+    }
+
     fn statement(&mut self, statement: &Statement) {
         match statement {
+            Statement::Defer(body) => self.deferred.push(*body),
             Statement::Return { span, value } => {
                 let result = if let Some(id) = value {
                     self.check_presence(self.body[*id].result_type(), &self.member.ty, *span);
-                    let Some(value) = self.expr(*id) else { return };
+                    let Some(value) = self.exit_value(*id, 0) else {
+                        return;
+                    };
                     value
                 } else {
                     if self.member.ty != Type::Void {
@@ -73,7 +131,7 @@ impl Builder<'_> {
                     }
                     Operand::Unit
                 };
-                self.flow.terminate(Terminator::Return(result), *span);
+                self.transfer(0, Terminator::Return(result), *span);
             },
             Statement::Variable { declaration, value } => {
                 let Symbol::Local { name, .. } = &declaration.symbol else {
@@ -142,7 +200,7 @@ impl Builder<'_> {
                 } else {
                     targets.header
                 };
-                self.flow.terminate(Terminator::Goto(target), *span);
+                self.transfer(targets.cleanup_depth, Terminator::Goto(target), *span);
             },
             Statement::Error(span) => self.issue(
                 "lowering.invalid-statement",
@@ -158,8 +216,12 @@ impl Builder<'_> {
             return;
         };
         self.flow.enter(selected);
-        let outer = self.loop_targets.replace(LoopTargets { header, end });
-        self.statements(body);
+        let outer = self.loop_targets.replace(LoopTargets {
+            header,
+            end,
+            cleanup_depth: self.deferred.len(),
+        });
+        self.scope(body, None);
         self.loop_targets = outer;
         if self.flow.is_open() {
             self.flow.terminate(Terminator::Goto(header), span);

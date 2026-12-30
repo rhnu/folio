@@ -128,6 +128,11 @@ pub enum Symbol {
         script: String,
         name: String,
     },
+    /// A named dispatch state, independent of the methods implemented in it.
+    State {
+        script: String,
+        name: String,
+    },
     StateMember {
         script: String,
         state: String,
@@ -164,7 +169,7 @@ impl SymbolKey {
                 Symbol::Script(name)
                 | Symbol::ParentReceiver { script: name }
                 | Symbol::Intrinsic { name } => name.make_ascii_lowercase(),
-                Symbol::Member { script, name, .. } => {
+                Symbol::Member { script, name, .. } | Symbol::State { script, name } => {
                     script.make_ascii_lowercase();
                     name.make_ascii_lowercase();
                 },

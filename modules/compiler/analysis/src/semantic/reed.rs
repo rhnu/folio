@@ -87,6 +87,10 @@ impl Entry {
 
     fn callable(&self) -> bool { self.info.kind.namespace() == MemberNamespace::Callable }
 
+    fn external_callback(&self) -> bool {
+        self.access == Access::Export && self.callable() && !self.info.global
+    }
+
     fn visible(&self, caller: &str) -> bool { self.access.visible(self.owner(), caller) }
 
     fn readable(&self, caller: &str) -> bool {
@@ -135,6 +139,8 @@ struct Names {
     // must shadow an import even if its value has not been evaluated yet.
     declared: BTreeMap<String, Access>,
     members: BTreeMap<String, Entry>,
+    /// Empty states also have a dispatch name. All fragments share the first definition.
+    state_declarations: BTreeMap<String, SourceSpan>,
     states: BTreeMap<(String, String), Entry>,
 }
 
@@ -502,6 +508,19 @@ struct Label {
 }
 
 impl Catalog {
+    fn state_owner(&self, scope: &Scope, qualifier: Option<&str>) -> Option<(&String, &Unit)> {
+        let name = match qualifier {
+            None => &scope.owner,
+            Some(name) => match scope.imports.get(name) {
+                Some(Import::Owner(alias)) => alias,
+                _ => name,
+            },
+        };
+        self.units
+            .get_key_value(name)
+            .filter(|(_, unit)| !unit.module)
+    }
+
     fn inferred(&self, symbol: &Symbol, at: Option<SourceSpan>) -> Option<&Type> {
         let Symbol::Member { script, .. } = symbol else {
             return None;

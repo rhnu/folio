@@ -8,8 +8,94 @@ use crate::{
     rename, semantic_tokens, signature_help, syntax_outline,
 };
 
+mod language;
+
 fn sources(roots: &[&str]) -> IdeSnapshot {
     project(roots.iter().map(|source| (*source, SourceLanguage::Reed)))
+}
+
+#[test]
+fn qualified_state_names_distinguish_owners_and_properties() {
+    let lifecycle = "script Lifecycle;
+        import Listener as Events;
+        state Active {}
+        export property Active: Bool => GetState() == stateof(Active);
+        fn Install() { let a = stateof(Listener.Active); let b = stateof(Events.Active); }";
+    let listener = "script Listener; state Active {} state Busy {} export property Active: Bool;";
+    let view = sources(&[lifecycle, listener]);
+    let file = FileId(0);
+    let at = lifecycle.find("Listener.Active").unwrap() + "Listener.".len();
+    let labels = completion(view.analysis(), file, at, &|| false)
+        .unwrap()
+        .into_iter()
+        .map(|item| item.label)
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["Active", "Busy"]);
+    let definition = definition(&view, file, at).unwrap();
+    assert_eq!(definition.file, FileId(1));
+    assert_eq!(definition.range.start, listener.find("Active").unwrap());
+    let edits = rename(&view, file, at, "Listening").unwrap();
+    assert_eq!(edits.len(), 3);
+    assert_eq!(edits[0].span.range.start, at);
+    assert_eq!(
+        edits[1].span.range.start,
+        lifecycle.rfind("Active").unwrap()
+    );
+    assert_eq!(edits[2].span, definition);
+}
+
+#[test]
+fn runtime_names_offer_only_matching_declarations_and_track_renames_across_states() {
+    let primary = r#"script Listener;
+        export event OnSignal(tag: String) {}
+        export fn Refresh() {}
+        export global fn StaticCallback() {}
+        pub fn Internal() {}
+        event OnInit() {}
+        fn Register() {
+            let name = nameof(/* callback */ OnSignal);
+            let target = stateof(Ready);
+            let literal = "OnSignal";
+        }"#;
+    let part = "impl Listener;
+        state Ready { event OnSignal(tag: String) { let text = tag; } }
+        state Idle {}";
+    let other = "impl Listener; state Ready { fn Refresh() {} }";
+    let view = sources(&[primary, part, other]);
+    let file = FileId(0);
+    let callback = primary.find("OnSignal)").unwrap();
+    let state = primary.find("Ready)").unwrap();
+    let labels = |byte| {
+        completion(view.analysis(), file, byte, &|| false)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.label)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(callback), ["OnInit", "OnSignal", "Refresh"]);
+    assert_eq!(labels(state), ["Idle", "Ready"]);
+    assert_eq!(
+        definition(&view, file, callback).unwrap().range.start,
+        primary.find("OnSignal").unwrap()
+    );
+    assert_eq!(definition(&view, file, state).unwrap().file, FileId(1));
+    assert_eq!(
+        hover(&view, file, state).unwrap().declaration,
+        "state Ready"
+    );
+    let callback_edits = rename(&view, file, callback, "OnMessage").unwrap();
+    assert_eq!(callback_edits.len(), 3);
+    assert_eq!(callback_edits[1].span.range.start, callback);
+    assert_eq!(
+        callback_edits[2].span.range.start,
+        part.find("OnSignal").unwrap()
+    );
+    let state_edits = rename(&view, file, state, "Listening").unwrap();
+    assert_eq!(state_edits.len(), 3);
+    assert_eq!(state_edits[2].span.file, FileId(2));
+    assert!(rename(&view, file, state, "Idle").is_err());
+    assert!(prepare_rename(&view, file, primary.find("OnInit").unwrap()).is_err());
+    assert!(prepare_rename(&view, FileId(1), part.find("OnSignal").unwrap()).is_err());
 }
 
 #[test]
@@ -71,6 +157,38 @@ fn project<'a>(sources: impl IntoIterator<Item = (&'a str, SourceLanguage)>) -> 
     )
     .unwrap();
     IdeSnapshot::new(host.view(), false)
+}
+
+#[test]
+fn pattern_declarations_have_local_hover_and_success_scopes() {
+    let source = "script S; fn Read(input: S[]?): S? {
+        let [.., item] = input else { return none; };
+        if let found = item { found } else { item }
+    }";
+    let view = sources(&[source]);
+    let file = FileId(0);
+    let found = source.rfind("found").unwrap();
+    let fallback = source.rfind("item").unwrap();
+    let visible = |at| {
+        completion(view.analysis(), file, at, &|| false)
+            .unwrap()
+            .iter()
+            .any(|item| item.label == "found")
+    };
+    assert!(visible(found));
+    assert!(!visible(fallback));
+    assert_eq!(hover(&view, file, found).unwrap().declaration, "let found");
+    assert_eq!(
+        hover(&view, file, fallback).unwrap().declaration,
+        "let [.., item]"
+    );
+    assert_eq!(rename(&view, file, fallback, "slot").unwrap().len(), 3);
+    let tokens = semantic_tokens(&view, file);
+    for name in ["item", "found"] {
+        assert!(tokens.iter().any(|token| token.readonly
+            && token.declaration
+            && token.range.start == source.find(name).unwrap()));
+    }
 }
 
 #[test]

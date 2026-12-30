@@ -278,6 +278,8 @@ pub enum Statement {
         compound: Option<BinaryOperatorToken>,
     },
     Expression(ExprId),
+    /// Run the block when control leaves the current lexical scope.
+    Defer(ExprId),
     While {
         span: SourceSpan,
         condition: ExprId,

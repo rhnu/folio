@@ -31,6 +31,7 @@ pub(super) fn lower(
         locals: Vec::new(),
         flow: Flow::default(),
         loop_targets: None,
+        deferred: Vec::new(),
         interrupted: false,
         errors: Vec::new(),
     };
@@ -44,7 +45,7 @@ pub(super) fn lower(
         );
     }
     builder.begin();
-    builder.statements(&body.entry);
+    builder.scope(&body.entry, None);
     if builder.interrupted || cancelled() {
         return Err(Error::Cancelled);
     }
@@ -81,6 +82,7 @@ pub(super) fn lower(
 struct LoopTargets {
     header: BlockId,
     end: BlockId,
+    cleanup_depth: usize,
 }
 
 struct Builder<'a> {
@@ -92,6 +94,8 @@ struct Builder<'a> {
     locals: Vec<Local>,
     flow: Flow,
     loop_targets: Option<LoopTargets>,
+    /// Lexically active cleanups along the path currently being lowered.
+    deferred: Vec<ExprId>,
     interrupted: bool,
     errors: Vec<Diagnostic>,
 }

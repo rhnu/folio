@@ -21,7 +21,7 @@ This is the workspace's record of outstanding work and unresolved verification. 
 
 ## Experimental Reed compatibility
 
-- Verify the [mixed-language workflow](../reed.md) in VS Code across live primary renames, moves between implementation files, project setting changes, cross-language navigation and semantic refresh after an imported module changes.
+- Verify the [mixed-language workflow](../reed.md) in VS Code across live primary renames, moves between implementation files, project setting changes, cross-language navigation and semantic refresh after an imported module changes. Include Reed keyword coloring, literal and pattern hover, and edits to checked callback and state references.
 - Verify Creation Kit configuration of `@editor` properties and hidden properties, saved mutable values under restricted setters, inherited events, state transitions, expanded calls and generated module helpers in a versioned Skyrim environment. Include save reloads and suspended frames. Reed is experimental and may change incompatibly.
 - Establish what external declaration information is necessary before distributing Reed-only APIs between projects. The current interoperation boundary exposes Papyrus declarations.
 

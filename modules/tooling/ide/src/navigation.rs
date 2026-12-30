@@ -19,6 +19,7 @@ pub(crate) fn name(symbol: &Symbol) -> &str {
         | Symbol::ParentReceiver { script: name }
         | Symbol::Intrinsic { name }
         | Symbol::Member { name, .. }
+        | Symbol::State { name, .. }
         | Symbol::StateMember { name, .. }
         | Symbol::PropertyAccessor { name, .. }
         | Symbol::Parameter { name, .. }

@@ -14,10 +14,12 @@ use super::{
 
 mod calls;
 mod control;
+mod defer;
 mod expression;
 mod inference;
 mod literals;
 mod loops;
+mod patterns;
 mod places;
 mod statements;
 
@@ -58,6 +60,10 @@ struct Binder<'a> {
     flow: Flow,
     /// Facts common to the condition's false edge and every break in this loop.
     loop_exit: Option<Flow>,
+    /// Local writes delayed until exit, limited to the current loop body.
+    pending: Vec<defer::Write>,
+    /// Set while checking cleanup code, which cannot return from the caller.
+    deferred_writes: Option<HashSet<Symbol>>,
     temporary: usize,
     cancelled: &'a dyn Fn() -> bool,
     interrupted: bool,
@@ -182,6 +188,8 @@ impl<'a> Binder<'a> {
             declarations: Vec::new(),
             flow: Flow::default(),
             loop_exit: None,
+            pending: Vec::new(),
+            deferred_writes: None,
             temporary: 0,
             cancelled,
             interrupted: false,

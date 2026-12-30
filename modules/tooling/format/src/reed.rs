@@ -198,6 +198,7 @@ fn start_of_item(token: &SyntaxToken) -> Option<K> {
                     | K::LocalStmt
                     | K::AssignStmt
                     | K::ReturnStmt
+                    | K::DeferStmt
                     | K::WhileStmt
                     | K::ForStmt
                     | K::BreakStmt
@@ -248,6 +249,9 @@ fn space(left: &SyntaxToken, right: &SyntaxToken) -> bool {
         // Adjacent opening braces in literal text are an escape.
         return b == K::LBrace || a == K::RBrace;
     }
+    if b == K::DotDot && parent(right) == Some(K::ArrayPattern) {
+        return a != K::LBracket;
+    }
     if matches!(
         a,
         K::InterpolationStart | K::StringChunk | K::InterpolationClose | K::DotDot
@@ -269,7 +273,7 @@ fn space(left: &SyntaxToken, right: &SyntaxToken) -> bool {
     if b == K::LParen {
         return matches!(parent(right), Some(K::ParenExpr | K::ForStmt));
     }
-    b != K::LBracket || parent(right) == Some(K::ArrayExpr)
+    b != K::LBracket || matches!(parent(right), Some(K::ArrayExpr | K::ArrayPattern))
 }
 
 #[cfg(test)]

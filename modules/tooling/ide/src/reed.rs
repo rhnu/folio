@@ -11,6 +11,8 @@ use crate::{
     DocumentSymbol, Hover, IdeSnapshot, SemanticToken, SemanticTokenKind as Token, display_type,
 };
 
+pub(crate) mod help;
+
 fn item(
     name: &Name,
     range: TextRange,
@@ -146,6 +148,8 @@ fn header(parse: &Parse, source: &str, range: TextRange) -> Option<String> {
                 | K::StateDecl
                 | K::BindingDecl
                 | K::LocalStmt
+                | K::LetCondition
+                | K::ForStmt
                 | K::Parameter
                 | K::ImportDecl
         )
@@ -212,7 +216,24 @@ pub(crate) fn source_hover(
 }
 
 pub(crate) fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover> {
-    let item = crate::symbol_at(view, file, byte)?;
+    let root = view.analysis.reed_parse(file)?.syntax();
+    if byte >= usize::from(root.text_range().end()) {
+        return None;
+    }
+    let token = root.token_at_offset(byte.try_into().ok()?).right_biased()?;
+    if token.kind() != K::Ident {
+        return help::at(&token, file);
+    }
+    let Some(item) = crate::symbol_at(view, file, byte) else {
+        return help::at(&token, file);
+    };
+    if let Symbol::SelfReceiver { script } | Symbol::ParentReceiver { script } = &item.symbol {
+        let mut result = help::at(&token, file)?;
+        result.declaration = format!("{}: {script}", token.text());
+        result.content = result.declaration.clone();
+        result.symbol = Some(item.symbol);
+        return Some(result);
+    }
     let mut result = if let Symbol::Intrinsic { name } = &item.symbol {
         let script = view.analysis.script_at(file, byte)?;
         let (body, expression) = script.expression_at(file, byte)?;
@@ -229,6 +250,15 @@ pub(crate) fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hov
     };
     result.span = Some(item.span);
     Some(result)
+}
+
+/// Only a direct loop source can use the built-in reverse traversal.
+pub(crate) fn loop_source(access: &folio_reed::SyntaxNode) -> bool {
+    access
+        .ancestors()
+        .skip(1)
+        .find(|node| !matches!(node.kind(), K::CallExpr | K::ParenExpr))
+        .is_some_and(|node| node.kind() == K::ForStmt)
 }
 
 fn classify(view: &IdeSnapshot, item: &folio_analysis::ReedOccurrence) -> (Token, bool) {
@@ -253,6 +283,7 @@ fn classify(view: &IdeSnapshot, item: &folio_analysis::ReedOccurrence) -> (Token
         Symbol::Script(_) | Symbol::SelfReceiver { .. } | Symbol::ParentReceiver { .. } => {
             Token::Class
         },
+        Symbol::State { .. } => Token::Namespace,
         Symbol::Parameter { .. } => Token::Parameter,
         Symbol::Local { .. }
         | Symbol::Member {
@@ -350,37 +381,38 @@ pub(crate) fn semantic_tokens(
             }
         }
     }
-    for node in parse
+    for token in parse
         .syntax()
-        .descendants()
-        .filter(|n| matches!(n.kind(), K::TypeRef | K::LocalStmt | K::ForStmt))
+        .descendants_with_tokens()
+        .filter_map(folio_reed::SyntaxElement::into_token)
+        .filter(|t| t.kind() == K::Ident)
     {
         if view.is_cancelled() {
             return Vec::new();
         }
-        let mut identifiers = node
-            .children_with_tokens()
-            .filter_map(folio_reed::SyntaxElement::into_token)
-            .filter(|t| t.kind() == K::Ident);
-        let Some(first) = identifiers.next() else {
+        let Some(node) = token.parent() else {
             continue;
         };
-        if node.kind() == K::TypeRef {
-            let kind = if matches!(first.text(), "Int" | "Bool" | "Float" | "String") {
-                Token::Type
-            } else {
-                Token::Class
-            };
-            add(token_range(&first), kind, false, false);
-        } else {
-            for name in identifiers.take_while(|t| !matches!(t.text(), "in" | "else")) {
-                add(
-                    token_range(&name),
-                    Token::Variable,
-                    true,
-                    first.text() != "var",
-                );
-            }
+        let range = token_range(&token);
+        if help::keyword(&token, &node) {
+            add(range, Token::Keyword, false, false);
+            continue;
+        }
+        match node.kind() {
+            K::TypeRef => {
+                let kind = if matches!(token.text(), "Int" | "Bool" | "Float" | "String") {
+                    Token::Type
+                } else {
+                    Token::Class
+                };
+                add(range, kind, false, false);
+            },
+            K::LocalStmt | K::ForStmt | K::LetCondition | K::ArrayPattern => {
+                let mutable = node.kind() == K::LocalStmt
+                    && node.first_token().is_some_and(|t| t.text() == "var");
+                add(range, Token::Variable, true, !mutable);
+            },
+            _ => {},
         }
     }
     tokens.into_values().collect()

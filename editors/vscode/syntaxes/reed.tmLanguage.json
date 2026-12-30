@@ -113,6 +113,20 @@
           }
         },
         {
+          "begin": "\\b(let)\\s*(\\[)",
+          "beginCaptures": {
+            "1": { "name": "keyword.declaration.reed" },
+            "2": { "name": "punctuation.section.brackets.begin.reed" }
+          },
+          "end": "\\]|(?=[=;}])",
+          "endCaptures": { "0": { "name": "punctuation.section.brackets.end.reed" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "name": "variable.other.constant.reed", "match": "[A-Za-z_][A-Za-z_0-9]*" },
+            { "name": "keyword.operator.reed", "match": "\\.\\." }
+          ]
+        },
+        {
           "match": "\\b(const|let)\\s+([A-Za-z_][A-Za-z_0-9]*)",
           "captures": {
             "1": { "name": "keyword.declaration.reed" },
@@ -141,7 +155,8 @@
     },
     "keywords": {
       "patterns": [
-        { "name": "keyword.control.reed", "match": "\\b(?:if|else|while|for|in|break|continue|return|import|as|new)\\b" },
+        { "name": "keyword.control.reed", "match": "\\b(?:if|else|while|for|in|break|continue|defer|return|import|as|new)\\b" },
+        { "name": "keyword.operator.word.reed", "match": "\\b(?:nameof|stateof)\\b" },
         { "name": "keyword.declaration.reed", "match": "\\b(?:script|impl|module|state|event|fn|property|const|let|var)\\b" },
         { "name": "storage.modifier.reed", "match": "\\b(?:private|pub|export|override|inline|auto|native|global)\\b" },
         { "name": "keyword.declaration.accessor.reed", "match": "(?<!\\.)\\b(?:get|set)\\b(?=\\s*(?:;|=>|\\{|\\([^)]*\\)\\s*(?:=>|\\{)))" },

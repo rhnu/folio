@@ -477,6 +477,7 @@ fn symbol_name(symbol: &Symbol) -> &str {
         | Symbol::Intrinsic { name }
         | Symbol::Member { name, .. }
         | Symbol::StateMember { name, .. }
+        | Symbol::State { name, .. }
         | Symbol::PropertyAccessor { name, .. }
         | Symbol::Parameter { name, .. }
         | Symbol::Local { name, .. } => name,

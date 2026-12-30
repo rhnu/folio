@@ -123,12 +123,17 @@ pub(super) fn hover_text(
     links: &[String],
     language: SourceLanguage,
 ) -> String {
-    let mut context = item.owner_script.clone().unwrap_or_else(|| {
-        match item.language.as_ref().map(|help| help.dialect) {
-            Some(PapyrusDialect::Skyrim) => "Skyrim Papyrus".into(),
-            None => "Papyrus".into(),
-        }
-    });
+    let language = item.language.as_ref().map_or(language, |help| help.source);
+    let mut context =
+        item.owner_script
+            .clone()
+            .unwrap_or_else(|| match (language, &item.language) {
+                (SourceLanguage::Reed, _) => "Reed".into(),
+                (SourceLanguage::Papyrus(PapyrusDialect::Skyrim), Some(_)) => {
+                    "Skyrim Papyrus".into()
+                },
+                (SourceLanguage::Papyrus(_), None) => "Papyrus".into(),
+            });
     if let Some(Symbol::StateMember { state, .. }) = &item.symbol {
         context.push_str(" · ");
         context.push_str(state);
@@ -166,13 +171,13 @@ pub(super) fn hover_text(
             if let Some(example) = help.example {
                 text.push_str("\n\n");
                 text.push_str(&if markdown {
-                    code(example, SourceLanguage::Papyrus(help.dialect))
+                    code(example, language)
                 } else {
                     example.into()
                 });
             }
             text.push_str("\n\n");
-            append_reference(&mut text, help.reference_url, markdown);
+            append_reference(&mut text, help, markdown);
         }
         sections.push(text);
     }
@@ -198,13 +203,18 @@ pub(super) fn hover_text(
 }
 
 /// Append a trusted reference using the client's supported prose format.
-fn append_reference(text: &mut String, url: &str, markdown: bool) {
-    let (prefix, suffix) = if markdown {
-        ("[Creation Kit reference (Skyrim)](", ")")
-    } else {
-        ("Creation Kit reference (Skyrim): ", "")
+fn append_reference(text: &mut String, help: &folio_ide::LanguageHelp, markdown: bool) {
+    let label = match help.source {
+        SourceLanguage::Papyrus(PapyrusDialect::Skyrim) => "Creation Kit reference (Skyrim)",
+        SourceLanguage::Reed => "Reed language guide",
     };
-    write!(text, "{prefix}{url}{suffix}").expect("formatting into String cannot fail");
+    let url = help.reference_url;
+    if markdown {
+        write!(text, "[{label}]({url})")
+    } else {
+        write!(text, "{label}: {url}")
+    }
+    .expect("formatting into String cannot fail");
 }
 
 pub(super) fn virtual_uri(project: &str, owner: &str) -> String {

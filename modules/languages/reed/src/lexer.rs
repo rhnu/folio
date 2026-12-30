@@ -15,10 +15,10 @@ impl LexToken {
 /// Reserved words are shared by parsing, rename and editor completion.
 /// Accessor names remain contextual within a property.
 pub const KEYWORDS: &[&str] = &[
-    "as", "auto", "break", "const", "continue", "else", "event", "export", "false", "fn", "for",
-    "global", "if", "impl", "import", "in", "inline", "let", "module", "native", "new", "none",
-    "override", "parent", "private", "property", "pub", "return", "script", "self", "state",
-    "true", "var", "while",
+    "as", "auto", "break", "const", "continue", "defer", "else", "event", "export", "false", "fn",
+    "for", "global", "if", "impl", "import", "in", "inline", "let", "module", "nameof", "native",
+    "new", "none", "override", "parent", "private", "property", "pub", "return", "script", "self",
+    "state", "stateof", "true", "var", "while",
 ];
 
 pub fn is_keyword(text: &str) -> bool { KEYWORDS.contains(&text) }

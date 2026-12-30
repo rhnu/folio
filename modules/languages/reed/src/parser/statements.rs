@@ -1,5 +1,5 @@
 use super::{K, Parser, declarations::fragment_keyword};
-use crate::{Block, Expr, ExprKind, Stmt, StmtKind};
+use crate::{ArrayPattern, Block, Expr, ExprKind, Stmt, StmtKind};
 
 impl Parser<'_> {
     pub(super) fn block(&mut self, remaining: usize) -> Block {
@@ -74,13 +74,17 @@ impl Parser<'_> {
                 self.expect(K::Semicolon, "expected ';' after loop transfer");
                 transfer
             },
-            "while" | "for" => {
+            "while" | "for" | "defer" => {
                 if remaining == 0 {
                     self.nesting_error();
                     return None;
                 }
                 let siblings = std::mem::take(&mut self.height);
-                let statement = if self.text() == "for" {
+                let statement = if self.text() == "defer" {
+                    self.begin(K::DeferStmt);
+                    self.bump();
+                    StmtKind::Defer(self.block(remaining - 1))
+                } else if self.text() == "for" {
                     self.for_statement(remaining - 1)
                 } else {
                     self.begin(K::WhileStmt);
@@ -130,26 +134,76 @@ impl Parser<'_> {
         self.begin(K::LocalStmt);
         let keyword = self.text();
         self.bump();
+        if keyword == "let" && self.at(K::LBracket) {
+            let pattern = self.array_pattern();
+            self.expect(K::Equals, "expected '=' after array pattern");
+            let value = self.expression(remaining);
+            if !self.eat_word("else") {
+                self.missing("array destructuring requires an 'else' block");
+            }
+            let otherwise = self.failure_block(remaining);
+            self.expect(K::Semicolon, "expected ';' after local declaration");
+            return StmtKind::Destructure {
+                pattern,
+                value,
+                otherwise,
+            };
+        }
         let name = self.name("expected local name");
         let binding = self.binding(keyword, remaining);
-        let otherwise = if keyword == "let" && self.eat_word("else") {
-            if remaining == 0 {
-                self.nesting_error();
-                None
-            } else {
-                let siblings = std::mem::take(&mut self.height);
-                let block = self.block(remaining - 1);
-                self.height = siblings.max(self.height + 1);
-                Some(block)
-            }
-        } else {
-            None
-        };
+        let otherwise =
+            (keyword == "let" && self.eat_word("else")).then(|| self.failure_block(remaining));
         self.expect(K::Semicolon, "expected ';' after local declaration");
         StmtKind::Local {
             name,
             binding,
             otherwise,
+        }
+    }
+
+    fn failure_block(&mut self, remaining: usize) -> Block {
+        if remaining == 0 {
+            let start = self.start();
+            self.nesting_error();
+            return Block {
+                statements: Vec::new(),
+                tail: None,
+                range: self.range(start),
+            };
+        }
+        let siblings = std::mem::take(&mut self.height);
+        let block = self.block(remaining - 1);
+        self.height = siblings.max(self.height + 1);
+        block
+    }
+
+    pub(super) fn array_pattern(&mut self) -> ArrayPattern {
+        let start = self.start();
+        self.begin(K::ArrayPattern);
+        self.bump();
+        let mut names = Vec::new();
+        let mut rest = None;
+        while self.current().is_some() && !self.at(K::RBracket) {
+            if self.at(K::DotDot) {
+                if rest.is_some() {
+                    self.unexpected("an array pattern permits only one '..'");
+                } else {
+                    rest = Some(names.len());
+                    self.bump();
+                }
+            } else {
+                names.push(self.name("expected a binding name or '..'"));
+            }
+            if !self.eat(K::Comma) {
+                break;
+            }
+        }
+        self.expect(K::RBracket, "expected ']' after array pattern");
+        self.finish();
+        ArrayPattern {
+            names,
+            rest,
+            range: self.range(start),
         }
     }
 

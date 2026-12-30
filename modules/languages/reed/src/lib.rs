@@ -10,8 +10,8 @@ pub use ast::*;
 pub use lexer::{KEYWORDS, LexToken, is_identifier, is_keyword, lex};
 pub use parser::parse;
 pub use syntax::{
-    Parse, ReedLanguage, SyntaxElement, SyntaxError, SyntaxErrorKind, SyntaxKind, SyntaxNode,
-    SyntaxToken,
+    NameOperator, Parse, ReedLanguage, SyntaxElement, SyntaxError, SyntaxErrorKind, SyntaxKind,
+    SyntaxNode, SyntaxToken,
 };
 
 /// A provider scan and a semantic query can share this exact source revision.

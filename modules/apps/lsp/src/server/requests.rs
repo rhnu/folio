@@ -95,6 +95,7 @@ pub(super) fn encode_semantic_tokens(
             folio_ide::SemanticTokenKind::Property => 6,
             folio_ide::SemanticTokenKind::Variable => 7,
             folio_ide::SemanticTokenKind::Parameter => 8,
+            folio_ide::SemanticTokenKind::Keyword => 9,
         };
         let Some(delta_line) = range.start.line.checked_sub(previous.line) else {
             continue;

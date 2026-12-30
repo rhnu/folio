@@ -148,7 +148,7 @@ Use `let` for a binding that cannot be reassigned, `var` for a mutable binding a
 
 - Local bindings and private constants can infer their type. Parameters, fields, properties and public constants require an explicit type.
 - Use `: Type` after the parameter list for a value result. Only a private `=>` function can infer a value result. Annotate recursive functions when inference cannot determine a type. Omit the result type for a procedure.
-- Conditions require `Bool`. The two continuing arms of a value-producing `if` must have a common type. A `return` inside an expression exits the function. Use named arguments such as `Allowed(available = Remaining, amount = 1)`. Arguments run in written order.
+- Ordinary conditions require `Bool`. An [`if let`](#conditional-bindings-and-array-patterns) condition tests a binding instead. The two continuing arms of a value-producing `if` must have a common type. A `return` inside an expression exits the function. Use named arguments such as `Allowed(available = Remaining, amount = 1)`. Arguments run in written order.
 - Use `Int`, `Float`, `Bool`, `String`, script names and one-dimensional arrays such as `Int[]`. Allocate with `new Int[8]`. Skyrim's array length and storage limits still apply. Object array slots may contain `none`.
 
 ### Array literals and interpolation
@@ -214,11 +214,58 @@ script StorageReader {
 
 A safe access evaluates its receiver once. A missing receiver skips the arguments as well as the call. Use `??` to supply a default. Only references and arrays can carry `none` on this target. Supply the default immediately when using the scalar result of a safe access. A call whose result is discarded needs no default.
 
+### Conditional bindings and array patterns
+
+Use `if let` when both paths can continue. A single name tests a nullable reference and binds its present value only in the success block. The initializer runs once. You can chain `else if let` or return a value from the branches.
+
+```text
+script RosterReader;
+
+fn Describe(actor: Actor?): String =>
+    if let member = actor { member.GetDisplayName() } else { "Empty slot" };
+
+fn ShowPair(actors: Actor[]?) {
+    if let [first, second] = actors {
+        Debug.Trace($"{Describe(first)} and {Describe(second)}");
+    }
+}
+
+fn Changed(history: String[]?): Bool {
+    let [.., previous, current] = history else { return false; };
+    previous != current
+}
+```
+
+An array pattern accepts a present or nullable array. A missing array fails the match. Without `..`, the length must match exactly. A single `..` skips zero or more slots at the beginning, middle or end. For instance, `[first, .., last]` requires at least two slots. No slice is allocated. Reed checks the length before reading any slots and reads the selected values once in source order.
+
+Bindings are immutable and must have distinct names. Object slots keep their nullable type even after a successful match. With `let [a, b] = input else { return; };`, the failure block must leave the current path. The names are available to the rest of the enclosing block.
+
+### Deferred cleanup
+
+```text
+script Station;
+
+var busy: Bool;
+
+fn Request(target: ObjectReference?) {
+    if busy { return; }
+    busy = true;
+    defer { busy = false; }
+
+    let station = target else { return; };
+    station.Activate(Game.GetPlayer());
+}
+```
+
+Reaching `defer` registers a block for the end of its enclosing scope. The most recently reached cleanup runs first. Returning leaves all active scopes in the function. A `break` or `continue` leaves only the scopes inside the affected loop. Each iteration gets its own cleanups. Return and block result expressions are evaluated before cleanup.
+
+The block uses names visible at registration and reads their values at exit. Initialize any local it reads before registering it. Check mutable nullable references again inside the block, or capture a present value in a `let`. The block cannot return, yield a value or jump to an enclosing loop. It may use loops of its own. Forced VM termination can bypass cleanup.
+
 ## Events, inheritance and states
 
 ```text
 script Lifecycle : Quest {
-    event OnInit() { GotoState("Ready"); }
+    event OnInit() { GotoState(stateof(Ready)); }
     export event Reload() {}
 
     state Ready {
@@ -234,6 +281,26 @@ script Child : Lifecycle {
 Use `event` for a known engine callback. Folio checks lifecycle signatures and looks up other callbacks in the selected engine declarations. For example, `ActiveMagicEffect` supplies `OnEffectStart(target: Actor?, caster: Actor?)`. Declare a new external entry with `export event`. A PEX-derived callable may lack its event or function classification. Supply a source declaration or an appropriate declaration bundle to resolve the contract.
 
 An inherited implementation requires `override fn` or `override event` and inherits visibility. A state implementation uses the matching declaration without a visibility or override modifier. Use `auto state` to select an initial state. `parent` qualifies an inherited method call.
+
+### Checked runtime names
+
+```text
+script Listener : Quest {
+    event OnInit() {
+        RegisterForModEvent("SceneStart", nameof(OnSceneStart));
+    }
+
+    export event OnSceneStart() {
+        GotoState(stateof(Active));
+    }
+
+    state Active {}
+}
+```
+
+In a callable body, `nameof` resolves an exported instance function or event of the current script, including inherited entries. `stateof` resolves a named state declared in the script or an `impl`. Use `stateof(Listener.Active)` to select a state on a specific Reed script. Use `GotoState("")` for the unnamed state.
+
+Both expressions compile to the exact runtime `String`. They never invoke a callback or change the current state. The compiler checks the referenced declaration. The sending mod still determines the event name and the arguments supplied at runtime. Navigation and verified rename follow the references. Review external consumers and ordinary strings separately. The words `defer`, `nameof` and `stateof` are reserved.
 
 ## Modules and inline calls
 
