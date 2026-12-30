@@ -153,6 +153,8 @@ Use `let` for a binding that cannot be reassigned, `var` for a mutable binding a
 
 ### Nullable references
 
+An `Actor[]` holds `Actor?` slots. Both `actors.Find(none)` and `actors.RFind(none)` can locate an empty slot. They also accept an `Actor` or `Actor?` as the search value. The start index is always an `Int`, and arrays of `Int`, `Float`, `Bool` or `String` require a non-null search value. If the array itself can be absent (`Actor[]?`), check it first or use `actors?.Find(none) ?? -1`.
+
 Use `Actor?` or `Actor[]?` when a reference can be absent. Uninitialized reference storage requires a nullable type. Papyrus callers can pass `None`, so script and array inputs to exported functions, events and writable properties must use `?`. Check the input before passing it to a Reed helper that requires a present value. A getter with a restricted setter can still return a non-null reference. A dynamically dispatched exported method can run a Papyrus override. Its reference result is nullable at the call site, as are reference results from native functions. Direct `parent` calls and global functions with Reed bodies preserve their declared result types. A cast that can fail produces a nullable reference.
 
 A local checked against `none` can be used as present on the matching path. Reassignment invalidates this fact. Store a property read in a local to check and reuse the same value. The `else` block of `let ... else` must exit on every path.

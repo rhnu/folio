@@ -232,7 +232,7 @@ impl Scope<'_> {
             _ => None,
         };
         if !selects_value(access, member.map(|(_, item)| item.kind))
-            && let Some(signature) = crate::intrinsic_signature(&name.text, Some(&owner.ty))
+            && let Some(signature) = self.intrinsic(&name.text, Some(receiver))
         {
             if kind == ReceiverKind::Script {
                 self.issue(

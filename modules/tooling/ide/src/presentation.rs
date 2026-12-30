@@ -2,7 +2,7 @@
 use std::{collections::HashMap, fmt::Write, sync::Arc};
 
 use folio_format_declarations::{Member, MemberData, PropertyAccess};
-use folio_hir::{Symbol, SymbolKey};
+use folio_hir::{SourceLanguage, Symbol, SymbolKey, Type};
 use folio_papyrus::SyntaxKind;
 use folio_source::{LineIndex, TextRange};
 
@@ -15,7 +15,10 @@ pub fn hover_symbol(view: &IdeSnapshot, symbol: &Symbol) -> Option<Hover> {
     hover_at_definition(view, symbol, None)
 }
 
-pub(crate) fn intrinsic_hover(name: &str, receiver: Option<&folio_hir::Type>) -> Option<Hover> {
+pub(crate) fn intrinsic_hover(
+    name: &str,
+    receiver: Option<(&Type, SourceLanguage)>,
+) -> Option<Hover> {
     let signature = folio_analysis::intrinsic_signature(name, receiver)?;
     let parameters = signature
         .parameters
@@ -69,7 +72,7 @@ pub(crate) fn intrinsic_hover(name: &str, receiver: Option<&folio_hir::Type>) ->
 
 pub(crate) fn intrinsic_call_member(
     callee: &folio_hir::ExpressionFact,
-    receiver: Option<&folio_hir::Type>,
+    receiver: Option<(&Type, SourceLanguage)>,
 ) -> Option<folio_hir::MemberFact> {
     let Symbol::Intrinsic { name } = &callee.binding.as_ref()?.symbol else {
         return None;

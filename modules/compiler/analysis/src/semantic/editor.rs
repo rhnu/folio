@@ -80,7 +80,9 @@ pub(crate) fn completion_candidates(
         if usage != Usage::Read {
             return Ok(Vec::new());
         }
-        for candidate in crate::intrinsics::intrinsic_candidates(receiver, prefix) {
+        for candidate in
+            crate::intrinsics::intrinsic_candidates(receiver, facts.script.language, prefix)
+        {
             collector
                 .names
                 .insert(key(symbol_name(&candidate.symbol)), vec![candidate]);
@@ -107,7 +109,7 @@ pub(crate) fn completion_candidates(
         collector.collect_globals(&imports)?;
     }
     if !globals_only && usage == Usage::Read {
-        collector.collect_state_methods(receiver_name);
+        collector.collect_state_methods(receiver_name, facts.script.language);
     }
     checkpoint(cancelled)?;
     Ok(collector.names.into_values().flatten().collect())
@@ -185,9 +187,11 @@ impl<'a> CandidateCollector<'a> {
     }
 
     /// Generated methods supersede external signatures but coexist with values.
-    fn collect_state_methods(&mut self, receiver_name: &str) {
+    fn collect_state_methods(&mut self, receiver_name: &str, language: crate::SourceLanguage) {
         let receiver = Type::Script(receiver_name.into());
-        for candidate in crate::intrinsics::intrinsic_candidates(&receiver, &self.indexed_prefix) {
+        for candidate in
+            crate::intrinsics::intrinsic_candidates(&receiver, language, &self.indexed_prefix)
+        {
             let entries = self
                 .names
                 .entry(key(symbol_name(&candidate.symbol)))

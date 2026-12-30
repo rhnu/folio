@@ -102,8 +102,10 @@ impl<'a> MemberIndex<'a> {
                 } => Some(&body[owner].ty),
                 _ => None,
             };
+            let language = view.language(callee.span.file)?;
             Cow::Owned(crate::presentation::intrinsic_call_member(
-                callee, receiver,
+                callee,
+                receiver.map(|ty| (ty, language)),
             )?)
         } else if let Some(at) = binding.definition
             && let Some(member) = view.definition_id(at).and_then(|id| view.member(id))

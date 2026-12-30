@@ -179,6 +179,14 @@ struct World {
 
 fn key(name: &str) -> String { name.to_ascii_lowercase() }
 
+/// Only references can hold `none`. Reed uses this for both indexed slots and array searches.
+pub(super) fn nullable(ty: Type) -> Type {
+    match ty {
+        Type::Script(_) | Type::Array(_) => Type::Nullable(Box::new(ty)),
+        _ => ty,
+    }
+}
+
 fn state_runtime_intrinsic_type(name: &str) -> Option<Type> {
     crate::intrinsic_signature(name, None).map(|signature| signature.result)
 }

@@ -1,17 +1,10 @@
 //! Reed checks nullability before applying the conversions available on Skyrim.
-use super::{Facts, FileId, Import, Scope, Symbol, Type, World, ast, span};
+use super::{Facts, FileId, Import, Scope, Symbol, Type, World, ast, nullable, span};
 
 pub(super) fn base(ty: &Type) -> &Type {
     match ty {
         Type::Nullable(inner) => inner,
         other => other,
-    }
-}
-
-pub(super) fn nullable(ty: Type) -> Type {
-    match ty {
-        Type::Script(_) | Type::Array(_) => Type::Nullable(Box::new(ty)),
-        _ => ty,
     }
 }
 

@@ -412,6 +412,36 @@ fn imported_constants_follow_changed_ancestry_and_intermediate_shadowing() {
 }
 
 #[test]
+fn array_search_accepts_the_same_nullable_objects_as_indexing() {
+    let source = "script Actor;
+        fn Search(actors: Actor[], candidate: Actor?) {
+            actors[0] = none;
+            actors.Find(none);
+            actors.RFind(akElement = none, aiStartIndex = 1);
+            actors.Find(candidate);
+            actors.RFind(actors[0]);
+            actors.Find(self);
+        }";
+    valid(&host(&[source]).view());
+}
+
+#[test]
+fn array_search_keeps_scalar_elements_indices_and_receivers_non_nullable() {
+    for (ty, call, error) in [
+        ("Int[]", "Find(none)", "reed.type-mismatch"),
+        ("Float[]", "RFind(none)", "reed.type-mismatch"),
+        ("Bool[]", "Find(none)", "reed.type-mismatch"),
+        ("String[]", "RFind(none)", "reed.type-mismatch"),
+        ("Actor[]", "Find(self, none)", "reed.type-mismatch"),
+        ("Actor[]", "RFind(1)", "reed.type-mismatch"),
+        ("Actor[]?", "Find(none)", "reed.nullable-receiver"),
+    ] {
+        let source = format!("script Actor; fn Search(a: {ty}) {{ a.{call}; }}");
+        assert_eq!(codes(&host(&[&source]).view(), 0), [error], "{source}");
+    }
+}
+
+#[test]
 fn flow_proofs_expire_after_assignments_and_never_apply_to_a_fresh_property_read() {
     let service = "script Service; pub fn Value(): Int => 2;";
     let client = "script Client;

@@ -1,7 +1,7 @@
 //! Completion edits and argument hints derived from shared semantic facts.
 use std::cmp::Ordering;
 
-use folio_analysis::AnalysisView;
+use folio_analysis::{AnalysisView, SourceLanguage};
 use folio_hir::{MemberNamespace, Symbol, Type};
 use folio_papyrus::{PapyrusDialect, SyntaxKind};
 use folio_source::{FileId, TextRange};
@@ -17,8 +17,8 @@ pub struct CompletionItem {
     pub replacement: TextRange,
     pub insert_text: String,
     pub documentation: Option<String>,
-    /// Receiver type retained for lazy presentation of array intrinsics.
-    pub receiver: Option<Type>,
+    /// Retain the call site's slot type rules for lazy presentation of array intrinsics.
+    pub receiver: Option<(Type, SourceLanguage)>,
 }
 
 /// Expands only the selected completion into its full declaration and documentation.
@@ -26,7 +26,10 @@ pub fn completion_hover(view: &crate::IdeSnapshot, item: &CompletionItem) -> Opt
     let symbol = item.symbol.as_ref()?;
     tracing::debug!(?symbol, "resolving completion presentation");
     if let Symbol::Intrinsic { name } = symbol {
-        crate::presentation::intrinsic_hover(name, item.receiver.as_ref())
+        crate::presentation::intrinsic_hover(
+            name,
+            item.receiver.as_ref().map(|(ty, lang)| (ty, *lang)),
+        )
     } else {
         crate::hover_symbol(view, symbol)
     }
@@ -101,7 +104,7 @@ pub fn completion(
         }
     }
     let candidates = view.completion_candidates(file, byte, receiver, prefix, cancelled)?;
-    let receiver = receiver.map(|fact| &fact.ty);
+    let receiver = receiver.map(|fact| (&fact.ty, script.language));
     let mut result = present_candidates(candidates, receiver, replacement, &mut cancellation)?;
     if receiver.is_none() {
         result = merge_keywords(
@@ -162,9 +165,14 @@ fn reed_completion(
             .map(|(_, fact)| fact)
     });
     let candidates = view.completion_candidates(file, byte, receiver, prefix, cancelled)?;
+    // Completion sees the source before `?.`, while the call binds to the guarded value.
+    let receiver = receiver.map(|fact| match &fact.ty {
+        Type::Nullable(ty) => ty.as_ref(),
+        ty => ty,
+    });
     let mut result = present_candidates(
         candidates,
-        receiver.map(|fact| &fact.ty),
+        receiver.map(|ty| (ty, SourceLanguage::Reed)),
         replacement,
         &mut cancellation,
     )?;
@@ -210,7 +218,7 @@ fn identifier_range(text: &str, byte: usize) -> TextRange {
 /// The checker selects each candidate and its namespace, including inherited SDK members.
 fn present_candidates(
     candidates: Vec<folio_analysis::CompletionCandidate>,
-    receiver: Option<&Type>,
+    receiver: Option<(&Type, SourceLanguage)>,
     replacement: TextRange,
     cancellation: &mut Cancellation<'_>,
 ) -> Result<Vec<CompletionItem>, folio_analysis::AnalysisCancelled> {
@@ -263,7 +271,7 @@ fn present_candidates(
                 detail,
                 documentation: None,
                 receiver: matches!(candidate.symbol, Symbol::Intrinsic { .. })
-                    .then(|| receiver.cloned())
+                    .then(|| receiver.map(|(ty, lang)| (ty.clone(), lang)))
                     .flatten(),
                 symbol: Some(candidate.symbol),
                 replacement,

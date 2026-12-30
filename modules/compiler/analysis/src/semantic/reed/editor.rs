@@ -203,7 +203,11 @@ impl Collector<'_> {
         if self.usage != Usage::Read {
             return;
         }
-        for mut candidate in crate::intrinsics::intrinsic_candidates(receiver, self.prefix) {
+        for mut candidate in crate::intrinsics::intrinsic_candidates(
+            receiver,
+            crate::SourceLanguage::Reed,
+            self.prefix,
+        ) {
             if let Symbol::Intrinsic { name } = &candidate.symbol
                 && name.starts_with(self.prefix)
             {

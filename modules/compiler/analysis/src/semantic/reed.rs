@@ -18,7 +18,7 @@ use folio_source::{FileId, SourceSpan, TextRange};
 
 use super::{
     Analysis, AnalysisCancelled, AnalysisView, MemberInfo, MemberTable, PropertyForm, ScriptInfo,
-    UnitAnalysis, WorkingAnalysis, World, cancellation::checkpoint, diagnostic, key,
+    UnitAnalysis, WorkingAnalysis, World, cancellation::checkpoint, diagnostic, key, nullable,
 };
 use crate::{ReedOccurrence, SourceLanguage};
 
@@ -32,7 +32,7 @@ mod modules;
 mod signatures;
 mod types;
 pub(super) use modules::attach_modules;
-use types::{assignable, base, check_type, display, nullable};
+use types::{assignable, base, check_type, display};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Access {

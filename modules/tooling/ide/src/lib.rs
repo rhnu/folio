@@ -399,7 +399,7 @@ pub fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover> {
             && name.span.range.start <= byte
             && byte < name.span.range.end
             && let Some(mut intrinsic) =
-                presentation::intrinsic_hover(&name.text, Some(&body[*array].ty))
+                presentation::intrinsic_hover(&name.text, Some((&body[*array].ty, script.language)))
         {
             intrinsic.documentation = result.documentation;
             intrinsic.language = result.language;
@@ -485,7 +485,8 @@ fn semantic_hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hover
     }
     if let folio_hir::ExpressionKind::Member { owner, name } = &fact.kind
         && matches!(&fact.binding, Some(binding) if matches!(binding.symbol, folio_hir::Symbol::Intrinsic { .. }))
-        && let Some(mut hover) = presentation::intrinsic_hover(&name.text, Some(&body[*owner].ty))
+        && let Some(mut hover) =
+            presentation::intrinsic_hover(&name.text, Some((&body[*owner].ty, script.language)))
     {
         hover.span = Some(name.span);
         return Some(hover);

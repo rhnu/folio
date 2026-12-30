@@ -230,8 +230,12 @@ impl Binder<'_> {
         if let Some(entry) = entry {
             return self.member_call(entry, receiver, receiver_kind, imported, here);
         }
-        if let Some(intrinsic) = crate::intrinsic_signature(&name.text, receiver_ty.as_ref())
-            && intrinsic.callable
+        if let Some(intrinsic) = crate::intrinsic_signature(
+            &name.text,
+            receiver_ty
+                .as_ref()
+                .map(|ty| (ty, crate::SourceLanguage::Reed)),
+        ) && intrinsic.callable
             && intrinsic.name == name.text
         {
             if (receiver.is_none() && self.global)

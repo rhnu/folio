@@ -262,6 +262,35 @@ fn array_operations_keep_their_receiver_type_for_hover() {
 }
 
 #[test]
+fn object_array_search_shows_nullable_elements_only_in_reed() {
+    let reed = "script Actor;
+        fn Search(a: Actor[]): Int => a.RFind(none);
+        fn First(a: Actor[]?): Int => a?.Find(none) ?? -1;";
+    let papyrus =
+        "ScriptName Search\nInt Function Run(Actor[] a)\n Return a.Find(None)\nEndFunction\n";
+    let view = project([
+        (reed, SourceLanguage::Reed),
+        (papyrus, SourceLanguage::default()),
+    ]);
+    for (file, source, method, element) in [
+        (FileId(0), reed, "RFind", "Actor? akElement"),
+        (FileId(0), reed, "Find", "Actor? akElement"),
+        (FileId(1), papyrus, "Find", "Actor akElement"),
+    ] {
+        let at = source.find(&format!(".{method}(")).unwrap() + 1;
+        let info = hover(&view, file, at).unwrap();
+        assert!(info.declaration.contains(element), "{info:?}");
+        let help = signature_help(&view, file, at + method.len() + 1).unwrap();
+        assert_eq!(help.parameters[0], element);
+        assert!(help.label.contains(element));
+        let items = completion(&view.analysis, file, at, &|| false).unwrap();
+        let item = items.iter().find(|item| item.label == method).unwrap();
+        let detail = crate::completion_hover(&view, item).unwrap();
+        assert!(detail.declaration.contains(element), "{detail:?}");
+    }
+}
+
+#[test]
 fn module_calls_into_the_sdk_show_the_original_external_parameters() {
     let source = "module Tools; pub fn Read(): Int => Api.Echo(7);";
     let mut host = AnalysisHost::new();

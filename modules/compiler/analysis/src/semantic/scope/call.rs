@@ -70,8 +70,7 @@ impl Scope<'_> {
                 .and_then(|members| members.get(&key(name)))
                 .map(|member| (script, member)),
             Symbol::Intrinsic { name } => {
-                let signature =
-                    crate::intrinsic_signature(name, receiver.map(|owner| &self.nodes[owner].ty))?;
+                let signature = self.intrinsic(name, receiver)?;
                 return Some(self.bind_intrinsic(signature, receiver, dispatch, args, location));
             },
             _ => None,

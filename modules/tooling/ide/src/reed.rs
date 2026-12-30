@@ -218,7 +218,9 @@ pub(crate) fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hov
         let (body, expression) = script.expression_at(file, byte)?;
         let receiver = match expression.kind {
             ExpressionKind::Member { owner, .. }
-            | ExpressionKind::ArrayLength { array: owner, .. } => Some(&body[owner].ty),
+            | ExpressionKind::ArrayLength { array: owner, .. } => {
+                Some((&body[owner].ty, script.language))
+            },
             _ => None,
         };
         crate::presentation::intrinsic_hover(name, receiver)?

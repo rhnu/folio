@@ -24,6 +24,11 @@ enum Access {
 }
 
 impl Scope<'_> {
+    fn intrinsic(&self, name: &str, receiver: Option<ExprId>) -> Option<crate::IntrinsicSignature> {
+        let language = crate::SourceLanguage::Papyrus(self.script.dialect);
+        crate::intrinsic_signature(name, receiver.map(|id| (&self.nodes[id].ty, language)))
+    }
+
     fn issue(&mut self, code: &str, message: impl Into<String>, at: SourceSpan) {
         self.diagnostics.push(diagnostic(code, message, at));
     }
