@@ -22,7 +22,7 @@ enum InvalidConstant {
     Malformed,
 }
 
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ConstantValue {
     None,
     Bool(bool),

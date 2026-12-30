@@ -26,7 +26,7 @@ impl Folded {
 
 pub(super) fn evaluate(
     expr: &ast::Expr,
-    resolve: &mut impl FnMut(Option<&ast::Name>, &ast::Name) -> Option<Folded>,
+    resolve: &mut impl FnMut(Option<&ast::Expr>, &ast::Name) -> Option<Folded>,
 ) -> Option<Folded> {
     use ast::ExprKind as E;
     let result = match &expr.kind {
@@ -36,12 +36,7 @@ pub(super) fn evaluate(
             receiver,
             name,
             safe: false,
-        } => {
-            let E::Name(owner) = &receiver.kind else {
-                return None;
-            };
-            return resolve(Some(owner), name);
-        },
+        } => return resolve(Some(receiver), name),
         E::Unary { op, operand } => {
             if op == "-"
                 && let E::Literal(raw) = &operand.kind
@@ -49,7 +44,11 @@ pub(super) fn evaluate(
                 let value = Constant::from(format!("-{raw}"));
                 return Folded::literal(value);
             }
-            let inner = evaluate(operand, resolve)?.value;
+            let folded = evaluate(operand, resolve)?;
+            if matches!(folded.ty, Type::Enum { .. }) {
+                return None;
+            }
+            let inner = folded.value;
             match (op.as_str(), inner.value()?) {
                 ("!", Value::Bool(v)) => Constant::from((!v).to_string()),
                 ("-", Value::Int(v)) => Constant::from(v.checked_neg()?.to_string()),
@@ -63,6 +62,22 @@ pub(super) fn evaluate(
         } => {
             let left = evaluate(left, resolve)?;
             let right = evaluate(right, resolve)?;
+            if matches!(left.ty, Type::Enum { .. }) || matches!(right.ty, Type::Enum { .. }) {
+                if left.ty != right.ty {
+                    return None;
+                }
+                if matches!(left.ty, Type::Enum { flags: true, .. })
+                    && matches!(op.as_str(), "|" | "&")
+                {
+                    return Some(Folded {
+                        value: combine_flags(&left.value, op, &right.value)?,
+                        ty: left.ty,
+                    });
+                }
+                if !matches!(op.as_str(), "==" | "!=") {
+                    return None;
+                }
+            }
             binary(left.value.value()?, op, right.value.value()?)?
         },
         _ => return None,
@@ -131,15 +146,85 @@ fn binary(left: &Value, op: &str, right: &Value) -> Option<Constant> {
     }
 }
 
+pub(super) fn combine_flags(left: &Constant, op: &str, right: &Constant) -> Option<Constant> {
+    let (Value::Int(a), Value::Int(b)) = (left.value()?, right.value()?) else {
+        return None;
+    };
+    let result = match op {
+        "|" => a | b,
+        "&" => a & b,
+        _ => return None,
+    };
+    Some(Constant::from(result.to_string()))
+}
+
+/// Resolve both an imported type and a fully qualified Owner.Type with the
+/// same visibility and binding rules in constant and executable expressions.
+pub(super) fn enumeration(
+    world: &World,
+    scope: &Scope,
+    facts: &mut Facts,
+    receiver: &ast::Expr,
+) -> Option<Entry> {
+    let (owner, name) = match &receiver.kind {
+        ast::ExprKind::Name(name) => (None, name),
+        ast::ExprKind::Member {
+            receiver,
+            name,
+            safe: false,
+        } => {
+            let ast::ExprKind::Name(owner) = &receiver.kind else {
+                return None;
+            };
+            (Some(owner), name)
+        },
+        _ => return None,
+    };
+    let qualifier = owner.map(|q| match scope.imports.get(&q.text) {
+        Some(Import::Owner(alias)) => alias,
+        _ => &q.text,
+    });
+    let entry = world.value(scope, qualifier.map(String::as_str), &name.text)?;
+    if !matches!(entry.symbol, Symbol::Enum { .. }) {
+        return None;
+    }
+    if let (Some(q), Some(owner)) = (owner, qualifier) {
+        let binding = world.owner(owner)?;
+        facts.record(
+            span(scope.span.file, q.range),
+            binding.symbol,
+            Type::Script(owner.clone()),
+            binding.definition,
+            false,
+        );
+    }
+    facts.reference(span(scope.span.file, name.range), &entry);
+    Some(entry)
+}
+
 pub(super) fn resolve(
     world: &World,
     scope: &Scope,
     facts: &mut Facts,
-    qualifier: Option<&ast::Name>,
+    qualifier: Option<&ast::Expr>,
     name: &ast::Name,
 ) -> Option<Folded> {
     let file = scope.span.file;
-    let owner_name = if let Some(qualifier) = qualifier {
+    let owner_name = if let Some(receiver) = qualifier {
+        if let Some(enumeration) = enumeration(world, scope, facts, receiver) {
+            let variant = world.variants(&enumeration.info.ty)?.get(&name.text)?;
+            if !variant.visible(&scope.owner) {
+                return None;
+            }
+            facts.reference(span(file, name.range), variant);
+            return Some(Folded {
+                value: variant.constant.clone()?,
+                ty: enumeration.info.ty,
+            });
+        }
+        let ast::ExprKind::Name(qualifier) = &receiver.kind else {
+            return None;
+        };
         let owner = match scope.imports.get(&qualifier.text) {
             Some(Import::Owner(owner)) => owner,
             _ => &qualifier.text,

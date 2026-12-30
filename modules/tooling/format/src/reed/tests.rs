@@ -84,6 +84,24 @@ fn array_patterns_preserve_the_distinction_between_rest_and_range() {
 }
 
 #[test]
+fn variants_and_arms_start_lines_and_form_ids_are_separate_from_annotations() {
+    let text = formatted(
+        r#"script X;enum Kind:Int{All=-1,First=0,}flags Tags:Int{A=1,B=2}
+        form Prize:Spell="X.esp"@0x951;@editor property Award:Spell?;
+        fn Run(){match Read(){a|b=>amount+=1,c=>{Reset();}d=>continue,_=>return,}}
+        fn Mask()=>match tags{(Tags.A|Tags.B)=>tags&Tags.A,_=>Tags.B};"#,
+    );
+    assert!(text.contains("enum Kind: Int {\n    All = -1,\n    First = 0,\n}\nflags Tags: Int {"));
+    assert!(
+        text.contains("form Prize: Spell = \"X.esp\" @ 0x951;\n@editor\nproperty Award: Spell?;")
+    );
+    assert!(text.contains("fn Run() {\n    match Read() {\n        a | b => amount += 1,\n        c => { Reset(); }\n        d => continue,\n        _ => return,\n    }\n}"));
+    assert!(
+        text.contains("match tags {\n    (Tags.A | Tags.B) => tags & Tags.A,\n    _ => Tags.B\n};")
+    );
+}
+
+#[test]
 fn multiline_parameters_and_deliberate_blank_lines_remain_readable() {
     let text = formatted(
         "module M;\n\n\nfn F(\n x:Int,\n y:Int\n):Int=>\n x+y;\n\n\nfn G(){/* note */return;}",

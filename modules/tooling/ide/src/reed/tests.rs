@@ -10,6 +10,97 @@ use crate::{
 
 mod language;
 
+#[test]
+fn enum_variants_keep_their_definition_and_type_through_aliases() {
+    let api = "module API; pub enum Mode: Int { Auto = 0, Manual = 1 }";
+    let client = "script Panel; import API.Mode as Setting;
+        fn IsManual(mode: Setting): Bool => match mode {
+            Setting.Auto => false,
+            Setting.Manual => true,
+        };";
+    let view = sources(&[api, client]);
+    let file = FileId(1);
+    let at = client.find("Auto").unwrap();
+    let outline = document_symbols(&view, FileId(0));
+    let group = &outline[0].children[0];
+    assert_eq!(group.name, "Mode");
+    assert_eq!(group.children[0].name, "Auto");
+    assert_eq!(
+        definition(&view, file, at).unwrap().range,
+        group.children[0].selection_range
+    );
+    let token = semantic_tokens(&view, file);
+    for (needle, kind) in [
+        ("Setting)", crate::SemanticTokenKind::Enum),
+        ("Setting.Auto", crate::SemanticTokenKind::Enum),
+        ("Auto", crate::SemanticTokenKind::EnumMember),
+    ] {
+        let start = client.find(needle).unwrap();
+        assert!(
+            token
+                .iter()
+                .any(|t| t.range.start == start && t.kind == kind),
+            "{needle}"
+        );
+    }
+    let options = completion(view.analysis(), file, at, &|| false).unwrap();
+    let auto = options.iter().find(|item| item.label == "Auto").unwrap();
+    let info = hover(&view, file, at).unwrap();
+    assert_eq!(info.declaration, "Auto = 0");
+    assert_eq!(
+        crate::completion_hover(&view, auto).unwrap().declaration,
+        info.declaration
+    );
+    assert_eq!(rename(&view, file, at, "Automatic").unwrap().len(), 2);
+    assert_eq!(
+        rename(&view, FileId(0), api.find("Mode").unwrap(), "Option")
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn typed_form_hover_and_navigation_show_the_record_and_nullable_read() {
+    let sdk = "script Form {} script Spell : Form { pub fn Use() {} }
+        script Game { export global native fn GetFormFromFile(id: Int, plugin: String): Form?; }";
+    let client = r#"script Panel;
+        form Shield: Spell = "Magic.esp" @ 0x801;
+        form Reward: Form = "Magic.esp" @ 0x802;
+        fn Item(): Form? => Reward;
+        fn Test() { Shield?.Use(); }
+        fn Cast(): Spell? => Shield;"#;
+    let view = sources(&[sdk, client]);
+    let file = FileId(1);
+    let at = client.rfind("Shield").unwrap();
+    let declaration = definition(&view, file, at).unwrap();
+    assert_eq!(declaration.range.start, client.find("Shield").unwrap());
+    let info = hover(&view, file, at).unwrap();
+    assert_eq!(
+        info.declaration,
+        r#"form Shield: Spell = "Magic.esp" @ 0x801"#
+    );
+    assert!(info.details.iter().any(|text| text.contains("Spell?")));
+    assert!(
+        semantic_tokens(&view, file)
+            .iter()
+            .any(|t| t.range.start == at && t.readonly)
+    );
+    let items = completion(view.analysis(), file, client.find("Use").unwrap(), &|| {
+        false
+    })
+    .unwrap();
+    assert!(items.iter().any(|item| item.label == "Use"));
+    assert!(signature_help(&view, file, at).is_none());
+    assert!(signature_help(&view, file, client.rfind("Reward").unwrap()).is_none());
+    let range = folio_source::TextRange {
+        start: 0,
+        end: client.len(),
+    };
+    assert_eq!(crate::inlay_hints(view.analysis(), file, range), []);
+    assert_eq!(rename(&view, file, at, "Ward").unwrap().len(), 3);
+}
+
 fn sources(roots: &[&str]) -> IdeSnapshot {
     project(roots.iter().map(|source| (*source, SourceLanguage::Reed)))
 }

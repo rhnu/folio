@@ -91,6 +91,9 @@ impl Binder<'_> {
                 name,
                 safe: false,
             } => {
+                if let Some(value) = self.variant(receiver, name, at, access) {
+                    return value;
+                }
                 let receiver = self.receiver(receiver);
                 self.member(receiver, name, at, access)
             },
@@ -282,7 +285,7 @@ impl Binder<'_> {
         }
     }
 
-    fn value(
+    pub(super) fn value(
         &mut self,
         entry: &Entry,
         receiver: Option<ExprId>,
@@ -318,6 +321,23 @@ impl Binder<'_> {
             definition: entry.info.definition,
         };
         let kind = receiver.map(|id| self.nodes[id].receiver_kind());
+        if matches!(entry.symbol, Symbol::Enum { .. }) {
+            return self.error(
+                here,
+                "reed.variant-required",
+                "select an enumeration member with .",
+            );
+        }
+        if let Symbol::Form { script, name } = &entry.symbol {
+            if kind.is_some_and(|k| k != ReceiverKind::Script) {
+                return self.error(
+                    here,
+                    "reed.form-qualifier",
+                    "qualify a form with its declaring script or module",
+                );
+            }
+            return self.read_form(script, name, &entry.info.ty, at);
+        }
         if let Some(constant) = &entry.constant {
             if matches!(kind, Some(ReceiverKind::Instance | ReceiverKind::SelfRef)) {
                 return self.error(

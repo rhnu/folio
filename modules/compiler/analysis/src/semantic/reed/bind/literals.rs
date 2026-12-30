@@ -137,7 +137,7 @@ impl Binder<'_> {
             let span = self.at(part.range);
             strings.push(if matches!(ty, Type::String | Type::Never) {
                 value
-            } else if super::super::super::castable(self.world, base(&ty), &Type::String) {
+            } else if types::castable(self.world, base(&ty), &Type::String) {
                 self.push(
                     span,
                     Type::String,

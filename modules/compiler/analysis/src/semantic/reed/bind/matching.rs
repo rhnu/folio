@@ -1,0 +1,258 @@
+//! Compile an ordered match to a saved subject and a single conditional.
+//! Tests read only constants and stable frame values. Only the selected body runs.
+use std::collections::{HashMap, hash_map::Entry};
+
+use folio_hir::ConstantValue as Value;
+
+use super::{Binder, E, ExprId, Flow, HashSet, Op, Place, SourceSpan, Type, World, ast, display};
+
+#[derive(PartialEq, Eq, Hash)]
+enum Pattern {
+    Literal(Value),
+    Frame(SourceSpan),
+}
+
+struct Coverage {
+    // Only a closed set of values can be exhausted without a wildcard.
+    remaining: Option<HashSet<Value>>,
+    seen: HashMap<Pattern, SourceSpan>,
+}
+
+impl Coverage {
+    fn new(world: &World, ty: &Type) -> Self {
+        let remaining = match ty {
+            Type::Bool => Some(HashSet::from([Value::Bool(false), Value::Bool(true)])),
+            Type::Enum { flags: false, .. } => world.variants(ty).and_then(|variants| {
+                variants
+                    .values()
+                    .map(|v| v.constant.as_ref()?.value().cloned())
+                    .collect()
+            }),
+            _ => None,
+        };
+        Self {
+            remaining,
+            seen: HashMap::new(),
+        }
+    }
+
+    fn complete(&self) -> bool { self.remaining.as_ref().is_some_and(HashSet::is_empty) }
+
+    fn record(&mut self, pattern: Pattern, at: SourceSpan) -> Option<SourceSpan> {
+        if let (Some(remaining), Pattern::Literal(value)) = (&mut self.remaining, &pattern) {
+            remaining.remove(value);
+        }
+        match self.seen.entry(pattern) {
+            Entry::Occupied(first) => Some(*first.get()),
+            Entry::Vacant(slot) => {
+                slot.insert(at);
+                None
+            },
+        }
+    }
+}
+
+impl Binder<'_> {
+    pub(super) fn matching(
+        &mut self,
+        subject: &ast::Expr,
+        arms: &[ast::MatchArm],
+        at: SourceSpan,
+        expected: Option<&Type>,
+    ) -> ExprId {
+        let value = self.expr(subject);
+        let ty = self.ty(value);
+        if ty == Type::Never {
+            return value;
+        }
+        if matches!(ty, Type::Void | Type::None) {
+            return self.error(
+                self.at(subject.range),
+                "reed.match-subject",
+                "match requires a typed value",
+            );
+        }
+        let local = match (&ty, &self.nodes[value].kind) {
+            (Type::Nullable(_), E::Place(Place::Frame)) => self.nodes[value]
+                .binding
+                .as_ref()
+                .map(|binding| binding.symbol.clone()),
+            _ => None,
+        };
+        let (store, saved) = self.save(value, "match");
+        let mut coverage = Coverage::new(self.world, &ty);
+        let mut next = self.flow.clone();
+        let mut joined: Option<Flow> = None;
+        let mut result = Type::Never;
+        let mut branches = Vec::new();
+        let mut fallback = None;
+        for arm in arms {
+            if self.stopped() {
+                return self.missing(at);
+            }
+            if fallback.is_some() {
+                self.facts.error(
+                    self.at(arm.range),
+                    "reed.unreachable-arm",
+                    "previous match arms cover every value",
+                );
+            }
+            self.flow.clone_from(&next);
+            let mut patterns = Vec::with_capacity(arm.patterns.len());
+            for pattern in &arm.patterns {
+                let id = self.match_pattern(pattern, &ty, &mut coverage);
+                patterns.push(id);
+            }
+            // Only a stable local still names the saved value after the tests.
+            if let Some(local) = &local {
+                if coverage.seen.contains_key(&Pattern::Literal(Value::None)) {
+                    next.present.insert(local.clone());
+                }
+                if !patterns.is_empty()
+                    && patterns
+                        .iter()
+                        .all(|&id| matches!(self.nodes[id].ty, Type::Script(_) | Type::Array(_)))
+                {
+                    self.flow.present.insert(local.clone());
+                }
+            }
+            let body = self.block_expected(&arm.body, expected);
+            if !self.exits(body) {
+                if let Some(joined) = &mut joined {
+                    joined.intersect(&self.flow);
+                } else {
+                    joined = Some(self.flow.clone());
+                }
+                result = self.branch_type(&result, &self.ty(body), self.nodes[body].span);
+            }
+            if patterns.is_empty() || coverage.complete() {
+                fallback = Some(body);
+            } else {
+                branches.push((self.match_test(saved, &patterns), body));
+            }
+        }
+        self.flow = joined.unwrap_or(next);
+        let Some(last) = fallback else {
+            return self.error(
+                at,
+                "reed.non-exhaustive-match",
+                format!(
+                    "match on {} needs the missing patterns or a final _ arm",
+                    display(&ty)
+                ),
+            );
+        };
+        let tail = self.match_branches(at, &result, branches, last);
+        self.push(
+            at,
+            result,
+            E::Block {
+                statements: vec![store],
+                tail: Some(tail),
+            },
+            None,
+        )
+    }
+
+    /// Coerce once the common type of all continuing arms is known. The last
+    /// arm is unconditional even when its patterns prove exhaustiveness.
+    fn match_branches(
+        &mut self,
+        at: SourceSpan,
+        result: &Type,
+        branches: Vec<(ExprId, ExprId)>,
+        last: ExprId,
+    ) -> ExprId {
+        self.coerce(last, result);
+        for &(_, body) in &branches {
+            self.coerce(body, result);
+        }
+        let mut branches = branches.into_iter();
+        let Some((condition, then_branch)) = branches.next() else {
+            return last;
+        };
+        self.push(
+            at,
+            result.clone(),
+            E::If {
+                condition,
+                then_branch,
+                else_if: branches.collect(),
+                else_branch: Some(last),
+            },
+            None,
+        )
+    }
+
+    fn match_pattern(&mut self, pattern: &ast::Expr, ty: &Type, coverage: &mut Coverage) -> ExprId {
+        let id = self.expr(pattern);
+        let fact = &self.nodes[id];
+        let at = self.at(pattern.range);
+        let key = match &fact.kind {
+            E::Literal(value) => value
+                .value()
+                .map(|v| Pattern::Literal(pattern_value(v, ty))),
+            E::Place(Place::Frame) | E::AssumeSome(_) => fact
+                .binding
+                .as_ref()
+                .and_then(|b| b.definition)
+                .map(Pattern::Frame),
+            _ => None,
+        };
+        if let Some(key) = key {
+            if let Some(first) = coverage.record(key, at) {
+                self.facts.conflict(
+                    at,
+                    "reed.duplicate-pattern",
+                    "this value was already matched",
+                    Some(first),
+                );
+            }
+        } else if fact.ty != Type::Error {
+            self.facts.error(
+                at,
+                "reed.match-pattern",
+                "match a literal, constant, enum member or local value",
+            );
+        }
+        self.coerce(id, ty);
+        id
+    }
+
+    /// Balance a long list of alternatives while keeping short-circuit order.
+    fn match_test(&mut self, saved: ExprId, patterns: &[ExprId]) -> ExprId {
+        let at = self.nodes[patterns[0]].span;
+        let (op, left, right) = if let [pattern] = patterns {
+            (Op::Equal, saved, *pattern)
+        } else {
+            let (first, rest) = patterns.split_at(patterns.len() / 2);
+            (
+                Op::Or,
+                self.match_test(saved, first),
+                self.match_test(saved, rest),
+            )
+        };
+        self.push(
+            at,
+            Type::Bool,
+            E::Binary {
+                operator: op.at(at),
+                left,
+                right,
+            },
+            None,
+        )
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "compare after Skyrim's Int to Float conversion"
+)]
+fn pattern_value(value: &Value, subject: &Type) -> Value {
+    match value {
+        Value::Int(n) if *subject == Type::Float => Value::FloatBits((*n as f32).to_bits()),
+        Value::FloatBits(bits) if *bits == (-0f32).to_bits() => Value::FloatBits(0),
+        other => other.clone(),
+    }
+}

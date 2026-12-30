@@ -359,7 +359,7 @@ fn constant_matches_type(text: &folio_hir::Constant, ty: &Type, dialect: Papyrus
     fn spelling(ty: &Type) -> String {
         match ty {
             Type::Void => "void".into(),
-            Type::Int => "int".into(),
+            Type::Int | Type::Enum { .. } => "int".into(),
             Type::Float => "float".into(),
             Type::Bool => "bool".into(),
             Type::String => "string".into(),

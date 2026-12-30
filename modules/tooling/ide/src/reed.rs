@@ -42,6 +42,24 @@ fn members(items: &[Member], module: bool) -> Vec<DocumentSymbol> {
                 MemberKind::Function(_) => (6, "fn", vec![]),
                 MemberKind::Event(_) => (24, "event", vec![]),
                 MemberKind::State(items) => (3, "state", members(items, false)),
+                MemberKind::Enum {
+                    flags, variants, ..
+                } => (
+                    10,
+                    if *flags { "flags" } else { "enum" },
+                    variants
+                        .iter()
+                        .filter(|variant| !variant.name.text.is_empty())
+                        .map(|variant| {
+                            let range = TextRange {
+                                start: variant.name.range.start,
+                                end: variant.value.range.end,
+                            };
+                            item(&variant.name, range, 22, "variant", vec![])
+                        })
+                        .collect(),
+                ),
+                MemberKind::Form { .. } => (13, "form", vec![]),
                 MemberKind::Property(property) => (
                     7,
                     "property",
@@ -123,7 +141,7 @@ pub(crate) fn import_alias(view: &IdeSnapshot, at: SourceSpan, definition: Sourc
         .ok()
         .and_then(|offset| parse.syntax().token_at_offset(offset).right_biased())
         .and_then(|token| token.parent())
-        .is_some_and(|parent| parent.kind() == K::NameExpr);
+        .is_some_and(|parent| matches!(parent.kind(), K::NameExpr | K::TypeRef));
     unqualified
         && crate::symbol_at(view, at.file, alias.range.start)
             .is_some_and(|item| item.definition == Some(definition))
@@ -146,6 +164,9 @@ fn header(parse: &Parse, source: &str, range: TextRange) -> Option<String> {
                 | K::PropertyDecl
                 | K::Accessor
                 | K::StateDecl
+                | K::EnumDecl
+                | K::Variant
+                | K::FormDecl
                 | K::BindingDecl
                 | K::LocalStmt
                 | K::LetCondition
@@ -159,7 +180,8 @@ fn header(parse: &Parse, source: &str, range: TextRange) -> Option<String> {
         .children_with_tokens()
         .find(|child| {
             matches!(child.kind(), K::Block | K::Arrow | K::LBrace | K::Semicolon)
-                || (child.kind() == K::Equals && node.kind() != K::Parameter)
+                || (child.kind() == K::Equals
+                    && !matches!(node.kind(), K::Parameter | K::Variant | K::FormDecl))
         })
         .map_or(node.text_range().end(), |item| item.text_range().start());
     Some(source.get(start..usize::from(end))?.trim().to_owned())
@@ -199,7 +221,10 @@ pub(crate) fn source_hover(
     let mut details = Vec::new();
     if let Some(fact) = definition
         && !matches!(fact.ty, Type::Error | Type::Void | Type::None)
-        && !matches!(symbol, Symbol::Script(_) | Symbol::SelfReceiver { .. })
+        && !matches!(
+            symbol,
+            Symbol::Script(_) | Symbol::SelfReceiver { .. } | Symbol::Enum { .. }
+        )
     {
         details.push(format!("Type: {}", display_type(&fact.ty)));
     }
@@ -284,6 +309,9 @@ fn classify(view: &IdeSnapshot, item: &folio_analysis::ReedOccurrence) -> (Token
             Token::Class
         },
         Symbol::State { .. } => Token::Namespace,
+        Symbol::Enum { .. } => Token::Enum,
+        Symbol::Variant { .. } => return (Token::EnumMember, true),
+        Symbol::Form { .. } => return (Token::Variable, true),
         Symbol::Parameter { .. } => Token::Parameter,
         Symbol::Local { .. }
         | Symbol::Member {
@@ -328,7 +356,11 @@ pub(crate) fn semantic_tokens(
     parse: &Parse,
 ) -> Vec<SemanticToken> {
     let mut tokens = BTreeMap::new();
-    let mut add = |range: TextRange, kind, declaration, readonly| {
+    let mut add = |range: TextRange, kind, declaration: bool, readonly| {
+        // An unresolved type falls back to a class. A resolved enum keeps its own token.
+        if kind == Token::Class && !declaration && tokens.contains_key(&range.start) {
+            return;
+        }
         if range.start < range.end {
             tokens.insert(
                 range.start,
@@ -368,6 +400,13 @@ pub(crate) fn semantic_tokens(
         for member in &fragment.members {
             match &member.kind {
                 MemberKind::State(_) => add(member.name.range, Token::Namespace, true, false),
+                MemberKind::Enum { variants, .. } => {
+                    add(member.name.range, Token::Enum, true, false);
+                    for variant in variants {
+                        add(variant.name.range, Token::EnumMember, true, true);
+                    }
+                },
+                MemberKind::Form { .. } => add(member.name.range, Token::Variable, true, true),
                 MemberKind::Binding(b) => add(
                     member.name.range,
                     Token::Variable,

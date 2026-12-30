@@ -1,7 +1,7 @@
 use super::{K, MAX_NESTING, Parser, SyntaxErrorKind};
 use crate::{
     Accessor, Binding, BindingKind, Body, Fragment, FragmentKind, Function, Import, Member,
-    MemberKind, Modifiers, Parameter, Property, TypeRef,
+    MemberKind, Modifiers, Parameter, Property, TypeRef, Variant,
 };
 
 fn modifier(word: &str) -> bool {
@@ -149,6 +149,8 @@ impl Parser<'_> {
             "event" => K::EventDecl,
             "property" => K::PropertyDecl,
             "state" => K::StateDecl,
+            "enum" | "flags" => K::EnumDecl,
+            "form" => K::FormDecl,
             "var" | "let" | "const" => K::BindingDecl,
             _ => {
                 if self.at(K::RBrace) {
@@ -167,6 +169,8 @@ impl Parser<'_> {
             K::EventDecl => MemberKind::Event(self.function()),
             K::PropertyDecl => MemberKind::Property(self.property()),
             K::StateDecl => MemberKind::State(self.state()),
+            K::EnumDecl => self.enumeration(keyword == "flags"),
+            K::FormDecl => self.form(),
             _ => {
                 let binding = self.binding(keyword, MAX_NESTING);
                 self.expect(K::Semicolon, "expected ';' after binding");
@@ -180,6 +184,45 @@ impl Parser<'_> {
             kind,
             range: self.range(start),
         })
+    }
+
+    fn enumeration(&mut self, flags: bool) -> MemberKind {
+        self.expect(K::Colon, "expected ':' after enumeration name");
+        let base = self.type_ref(true);
+        let mut variants = Vec::new();
+        if self.expect(K::LBrace, "expected '{' before variants") {
+            if self.at(K::RBrace) {
+                self.missing("expected an enumeration variant");
+            }
+            while self.current().is_some() && !self.at(K::RBrace) {
+                self.begin(K::Variant);
+                let name = self.name("expected variant name");
+                self.expect(K::Equals, "expected '=' after variant name");
+                let value = self.expression(MAX_NESTING);
+                self.finish();
+                variants.push(Variant { name, value });
+                if !self.eat(K::Comma) {
+                    break;
+                }
+            }
+            self.expect(K::RBrace, "expected '}' after variants");
+        }
+        MemberKind::Enum {
+            flags,
+            base,
+            variants,
+        }
+    }
+
+    fn form(&mut self) -> MemberKind {
+        self.expect(K::Colon, "expected ':' after form name");
+        let ty = self.type_ref(true);
+        self.expect(K::Equals, "expected '=' before plugin");
+        let plugin = self.expression(MAX_NESTING);
+        self.expect(K::At, "expected '@' before form ID");
+        let id = self.expression(MAX_NESTING);
+        self.expect(K::Semicolon, "expected ';' after form reference");
+        MemberKind::Form { ty, plugin, id }
     }
 
     fn state(&mut self) -> Vec<Member> {

@@ -64,6 +64,9 @@ impl<'a> Collector<'a, '_> {
         self.dispatch_form(member, state, inherited.as_ref(), access);
         if access == Access::Export {
             self.export_parameters(function, &parameters);
+            if let Some(node) = &function.return_type {
+                self.check_external_type(node, &ty);
+            }
         }
         let symbol = runtime_symbol(
             part,

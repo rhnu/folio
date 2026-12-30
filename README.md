@@ -37,6 +37,8 @@ Reed supports [array literals and string interpolation](docs/reed.md#array-liter
 
 Use [`if let` and array patterns](docs/reed.md#conditional-bindings-and-array-patterns) to check a reference or bind selected slots. [`defer`](docs/reed.md#deferred-cleanup) runs cleanup on scope exit. [`nameof` and `stateof`](docs/reed.md#checked-runtime-names) check callback and state names at compile time.
 
+Use [`match` and named enum values](docs/reed.md#match-and-enumerations) for menu choices and [`flags`](docs/reed.md#flags) for integer masks. A [typed `form` reference](docs/reed.md#typed-form-references) looks up a plugin record on each read and returns a nullable value.
+
 ## Commands
 
 | Command                      | Purpose                                                    |

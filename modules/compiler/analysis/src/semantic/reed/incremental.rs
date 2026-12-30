@@ -179,6 +179,9 @@ impl<'a> Reuse<'a> {
         for occurrence in value.facts.occurrences.values().flatten() {
             match &occurrence.symbol {
                 Symbol::Member { script, .. }
+                | Symbol::Enum { script, .. }
+                | Symbol::Variant { script, .. }
+                | Symbol::Form { script, .. }
                 | Symbol::State { script, .. }
                 | Symbol::StateMember { script, .. }
                 | Symbol::SelfReceiver { script }
@@ -191,6 +194,15 @@ impl<'a> Reuse<'a> {
         }
         include_type(&member.ty, &mut names);
         for fact in value.body.nodes.expressions() {
+            // A generated SDK call has no user-written qualifier occurrence.
+            if let folio_hir::ExpressionKind::Call {
+                target: Some(target),
+                ..
+            } = &fact.kind
+                && let folio_hir::Dispatch::Global { script } = &target.dispatch
+            {
+                names.insert(script.clone());
+            }
             include_type(fact.result_type(), &mut names);
         }
         let mut dependencies = BTreeSet::new();
@@ -225,7 +237,7 @@ impl<'a> Reuse<'a> {
 
 fn include_type(ty: &Type, names: &mut BTreeSet<String>) {
     match ty {
-        Type::Script(name) => {
+        Type::Script(name) | Type::Enum { owner: name, .. } => {
             names.insert(name.clone());
         },
         Type::Array(inner) | Type::Nullable(inner) => include_type(inner, names),

@@ -61,6 +61,7 @@ impl Binder<'_> {
             ),
             X::Name(_) | X::Member { .. } | X::Index { .. } => self.place(expr, Access::Read),
             X::Block(block) => self.block_expected(block, expected),
+            X::Match { subject, arms } => self.matching(subject, arms, at, expected),
             X::If {
                 condition,
                 then_branch,
@@ -102,7 +103,7 @@ impl Binder<'_> {
                     return value;
                 }
                 let requested = check_type(self.world, self.scope, self.file, ty, &mut self.facts);
-                if !super::super::super::castable(self.world, base(&actual), base(&requested))
+                if !types::castable(self.world, base(&actual), base(&requested))
                     && requested != Type::Error
                 {
                     return self.error(
@@ -136,6 +137,13 @@ impl Binder<'_> {
 
     fn new_array(&mut self, element: &ast::TypeRef, length: &ast::Expr, at: SourceSpan) -> ExprId {
         let element_type = check_type(self.world, self.scope, self.file, element, &mut self.facts);
+        if !self.world.permits_zero(&element_type) {
+            self.facts.error(
+                self.at(element.range),
+                "reed.enum-initializer",
+                "this enum has no zero member. Use an array literal with explicit values",
+            );
+        }
         if matches!(element_type, Type::Nullable(_) | Type::Array(_)) {
             self.facts.error(
                 self.at(element.range),
@@ -204,6 +212,9 @@ impl Binder<'_> {
         right: &ast::Expr,
         at: SourceSpan,
     ) -> ExprId {
+        if matches!(token, "|" | "&") {
+            return self.flag_operation(left, token, location, right, at);
+        }
         let Some(op) = binary_operator(token) else {
             return self.missing(at);
         };

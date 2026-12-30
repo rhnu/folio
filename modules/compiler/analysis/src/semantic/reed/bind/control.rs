@@ -80,23 +80,25 @@ impl Binder<'_> {
     }
 
     fn join(&mut self, left: ExprId, right: ExprId, at: SourceSpan) -> Type {
-        let a = self.ty(left);
-        let b = self.ty(right);
-        let Some(ty) = types::common(self.world, &a, &b) else {
+        let ty = self.branch_type(&self.ty(left), &self.ty(right), at);
+        self.coerce(left, &ty);
+        self.coerce(right, &ty);
+        ty
+    }
+
+    pub(super) fn branch_type(&mut self, a: &Type, b: &Type, at: SourceSpan) -> Type {
+        types::common(self.world, a, b).unwrap_or_else(|| {
             self.facts.error(
                 at,
                 "reed.branch-type",
                 format!(
                     "incompatible branch results {} and {}",
-                    display(&a),
-                    display(&b)
+                    display(a),
+                    display(b)
                 ),
             );
-            return Type::Error;
-        };
-        self.coerce(left, &ty);
-        self.coerce(right, &ty);
-        ty
+            Type::Error
+        })
     }
 
     /// Thread two independent exits through each short-circuit operand. A

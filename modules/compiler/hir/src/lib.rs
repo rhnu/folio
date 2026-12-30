@@ -44,6 +44,12 @@ pub enum Type {
     /// Nullable references are distinct until presence has been proven.
     Nullable(Box<Self>),
     Int,
+    /// Reed-only nominal type, represented by an Int at the Skyrim boundary.
+    Enum {
+        owner: String,
+        name: String,
+        flags: bool,
+    },
     Float,
     Bool,
     String,
@@ -128,6 +134,20 @@ pub enum Symbol {
         script: String,
         name: String,
     },
+    /// Compile-time names keep their exact spelling and never occupy PEX slots.
+    Enum {
+        script: String,
+        name: String,
+    },
+    Variant {
+        script: String,
+        enumeration: String,
+        name: String,
+    },
+    Form {
+        script: String,
+        name: String,
+    },
     /// A named dispatch state, independent of the methods implemented in it.
     State {
         script: String,
@@ -163,6 +183,7 @@ impl SymbolKey {
     pub fn new(symbol: &Symbol) -> Self {
         fn normalize(symbol: &mut Symbol) {
             match symbol {
+                Symbol::Enum { .. } | Symbol::Variant { .. } | Symbol::Form { .. } => {},
                 Symbol::SelfReceiver { script } => {
                     *symbol = Symbol::Script(script.to_ascii_lowercase());
                 },

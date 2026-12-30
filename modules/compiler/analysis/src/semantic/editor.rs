@@ -476,6 +476,9 @@ fn symbol_name(symbol: &Symbol) -> &str {
         Symbol::Script(name)
         | Symbol::Intrinsic { name }
         | Symbol::Member { name, .. }
+        | Symbol::Enum { name, .. }
+        | Symbol::Variant { name, .. }
+        | Symbol::Form { name, .. }
         | Symbol::StateMember { name, .. }
         | Symbol::State { name, .. }
         | Symbol::PropertyAccessor { name, .. }

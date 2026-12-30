@@ -76,7 +76,11 @@ pub fn prepare_rename(
     }
     match &target.symbol {
         Symbol::Local { .. } => {},
-        Symbol::State { .. } if script.language == SourceLanguage::Reed => {},
+        Symbol::State { .. }
+        | Symbol::Enum { .. }
+        | Symbol::Variant { .. }
+        | Symbol::Form { .. }
+            if script.language == SourceLanguage::Reed => {},
         Symbol::Parameter { owner, .. } => {
             let member = crate::symbols::find_member(&script, owner)
                 .ok_or(RenameError::UnsupportedSymbol)?;
@@ -424,6 +428,9 @@ fn renamed_symbol(symbol: &Symbol, target: &Symbol, new_name: &str) -> Symbol {
         if same(symbol, target) || own_state_method(symbol, target) {
             if let Symbol::Local { name, .. }
             | Symbol::Parameter { name, .. }
+            | Symbol::Enum { name, .. }
+            | Symbol::Variant { name, .. }
+            | Symbol::Form { name, .. }
             | Symbol::State { name, .. }
             | Symbol::StateMember { name, .. }
             | Symbol::Member { name, .. } = symbol
@@ -433,6 +440,14 @@ fn renamed_symbol(symbol: &Symbol, target: &Symbol, new_name: &str) -> Symbol {
             return;
         }
         match symbol {
+            Symbol::Variant {
+                script,
+                enumeration,
+                ..
+            } if matches!(target, Symbol::Enum { script: owner, name } if owner == script && name == enumeration) =>
+            {
+                new_name.clone_into(enumeration);
+            },
             Symbol::StateMember { script, state, .. } if matches!(target, Symbol::State { script: owner, name } if owner == script && name == state) =>
             {
                 new_name.clone_into(state);

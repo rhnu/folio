@@ -29,6 +29,7 @@ pub(super) mod editor;
 mod exports;
 mod incremental;
 mod modules;
+mod named;
 mod signatures;
 mod types;
 pub(super) use modules::attach_modules;
@@ -73,17 +74,23 @@ struct Entry {
 impl Entry {
     fn owner(&self) -> &str {
         match &self.symbol {
-            Symbol::Member { script, .. } | Symbol::StateMember { script, .. } => script,
+            Symbol::Member { script, .. }
+            | Symbol::StateMember { script, .. }
+            | Symbol::Enum { script, .. }
+            | Symbol::Variant { script, .. }
+            | Symbol::Form { script, .. } => script,
             _ => unreachable!("only members enter the namespace"),
         }
     }
 
-    fn runtime(&self) -> &str {
+    fn runtime_name(&self) -> Option<&str> {
         match &self.symbol {
-            Symbol::Member { name, .. } | Symbol::StateMember { name, .. } => name,
-            _ => unreachable!("only members enter the namespace"),
+            Symbol::Member { name, .. } | Symbol::StateMember { name, .. } => Some(name),
+            _ => None,
         }
     }
+
+    fn runtime(&self) -> &str { self.runtime_name().expect("callable or property") }
 
     fn callable(&self) -> bool { self.info.kind.namespace() == MemberNamespace::Callable }
 
@@ -139,6 +146,8 @@ struct Names {
     // must shadow an import even if its value has not been evaluated yet.
     declared: BTreeMap<String, Access>,
     members: BTreeMap<String, Entry>,
+    enums: BTreeMap<String, BTreeMap<String, Entry>>,
+    forms: BTreeMap<String, named::FormLookup>,
     /// Empty states also have a dispatch name. All fragments share the first definition.
     state_declarations: BTreeMap<String, SourceSpan>,
     states: BTreeMap<(String, String), Entry>,

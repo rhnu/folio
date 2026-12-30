@@ -1,6 +1,12 @@
 use super::{K, Parser, declarations::fragment_keyword};
 use crate::{ArrayPattern, Block, Expr, ExprKind, Stmt, StmtKind};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Context {
+    Block,
+    MatchArm,
+}
+
 impl Parser<'_> {
     pub(super) fn block(&mut self, remaining: usize) -> Block {
         let start = self.start();
@@ -30,7 +36,7 @@ impl Parser<'_> {
                     break;
                 }
                 let before = self.cursor;
-                let stmt = self.statement(remaining, &mut tail);
+                let stmt = self.statement(remaining, &mut tail, Context::Block);
                 if let Some(stmt) = stmt {
                     statements.push(stmt);
                 }
@@ -48,21 +54,44 @@ impl Parser<'_> {
         }
     }
 
-    fn statement(&mut self, remaining: usize, tail: &mut Option<Box<Expr>>) -> Option<Stmt> {
+    /// An unbraced arm admits one expression, assignment or transfer. Its
+    /// separator belongs to the enclosing match, outside the body's range.
+    pub(super) fn arm_body(&mut self, remaining: usize) -> Block {
+        let start = self.start();
+        let mut tail = None;
+        let statement = self.statement(remaining, &mut tail, Context::MatchArm);
+        Block {
+            statements: statement.into_iter().collect(),
+            tail,
+            range: self.range(start),
+        }
+    }
+
+    fn statement(
+        &mut self,
+        remaining: usize,
+        tail: &mut Option<Box<Expr>>,
+        context: Context,
+    ) -> Option<Stmt> {
         let start = self.start();
         let kind = match self.text() {
             "return" => {
                 self.begin(K::ReturnStmt);
                 self.bump();
-                let value = if self.at(K::Semicolon) || self.at(K::RBrace) {
+                let value = if self.at(K::Semicolon)
+                    || self.at(K::RBrace)
+                    || (context == Context::MatchArm && self.at(K::Comma))
+                {
                     None
                 } else {
                     Some(self.expression(remaining))
                 };
-                self.expect(K::Semicolon, "expected ';' after return");
+                if context == Context::Block {
+                    self.expect(K::Semicolon, "expected ';' after return");
+                }
                 StmtKind::Return(value)
             },
-            "let" | "const" | "var" => self.local(remaining),
+            "let" | "const" | "var" if context == Context::Block => self.local(remaining),
             "break" | "continue" => {
                 let (node, transfer) = if self.text() == "break" {
                     (K::BreakStmt, StmtKind::Break)
@@ -71,10 +100,12 @@ impl Parser<'_> {
                 };
                 self.begin(node);
                 self.bump();
-                self.expect(K::Semicolon, "expected ';' after loop transfer");
+                if context == Context::Block {
+                    self.expect(K::Semicolon, "expected ';' after loop transfer");
+                }
                 transfer
             },
-            "while" | "for" | "defer" => {
+            "while" | "for" | "defer" if context == Context::Block => {
                 if remaining == 0 {
                     self.nesting_error();
                     return None;
@@ -96,7 +127,7 @@ impl Parser<'_> {
                 self.height = siblings.max(self.height + 1);
                 statement
             },
-            _ => self.value_statement(remaining, tail)?,
+            _ => self.value_statement(remaining, tail, context)?,
         };
         self.finish();
         Some(Stmt {
@@ -211,6 +242,7 @@ impl Parser<'_> {
         &mut self,
         remaining: usize,
         tail: &mut Option<Box<Expr>>,
+        context: Context,
     ) -> Option<StmtKind> {
         let checkpoint = self.mark();
         let expr = self.expression(remaining);
@@ -219,14 +251,16 @@ impl Parser<'_> {
             let token = self.current().expect("assignment operator");
             self.bump();
             let value = self.expression(remaining);
-            self.expect(K::Semicolon, "expected ';' after assignment");
+            if context == Context::Block {
+                self.expect(K::Semicolon, "expected ';' after assignment");
+            }
             Some(StmtKind::Assign {
                 target: expr,
                 op: token.text(self.source).into(),
                 op_range: token.range,
                 value,
             })
-        } else if self.at(K::RBrace) {
+        } else if self.at(K::RBrace) || context == Context::MatchArm {
             self.wrap(checkpoint, K::TailExpr);
             *tail = Some(Box::new(expr));
             self.finish();
@@ -234,7 +268,10 @@ impl Parser<'_> {
         } else {
             self.wrap(checkpoint, K::ExprStmt);
             if !self.eat(K::Semicolon)
-                && !matches!(expr.kind, ExprKind::If { .. } | ExprKind::Block(_))
+                && !matches!(
+                    expr.kind,
+                    ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_)
+                )
             {
                 self.missing("expected ';' after expression");
             }

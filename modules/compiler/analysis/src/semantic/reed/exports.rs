@@ -173,7 +173,7 @@ pub(super) fn check_abi(world: &World, facts: &mut super::Facts) {
             .names
             .members
             .values()
-            .filter(|entry| entry.runtime() == entry.info.name)
+            .filter(|entry| entry.runtime_name() == Some(&entry.info.name))
         {
             let at = entry.info.definition.expect("source entry");
             let spelling = entry.runtime();
@@ -207,7 +207,9 @@ pub(super) fn check_abi(world: &World, facts: &mut super::Facts) {
                         .values()
                         .find(|candidate| {
                             candidate.info.kind.namespace() == entry.info.kind.namespace()
-                                && candidate.runtime().eq_ignore_ascii_case(spelling)
+                                && candidate
+                                    .runtime_name()
+                                    .is_some_and(|n| n.eq_ignore_ascii_case(spelling))
                         })
                         .map(|member| (&member.info, member.access == Access::Private))
                 } else {

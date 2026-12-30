@@ -100,7 +100,7 @@ The same file-scoped form works for `script Example;` and `module Helpers;`. It 
 | `pub` | Yes | Yes | No |
 | `export` | Yes | Yes | Yes |
 
-The table applies to functions and properties. Fields are private. Constants may be private or `pub`. Use `global fn` for a function that needs no script instance. A native declaration needs an external implementation and ends with a semicolon.
+The table applies to functions and properties. Fields are private. Constants, enumerations and form references may be private or `pub`. Use `global fn` for a function that needs no script instance. A native declaration needs an external implementation and ends with a semicolon.
 
 A property has automatic storage by default. A declaration such as `private set;` narrows one accessor while retaining writable storage. A `=>` property computes a value on each read. With manual accessors, implement each available accessor and keep any storage in the primary declaration.
 
@@ -193,6 +193,89 @@ fn Fill(values: Int[], limit: Int) {
 - `for i in start..end` evaluates both `Int` bounds once, from left to right. It includes `start`, excludes `end`, and skips the body if `start >= end`.
 - Use `items.rev()` or `(start..end).rev()` as the loop source to visit the same indices in reverse order. This preserves array indices and allocates no reversed copy. Ranges and this use of `.rev()` are confined to a `for` header.
 - Inside a `for` or `while` body, `break;` leaves the innermost loop and `continue;` starts its next iteration. Either can exit a `let ... else` guard. The words `for`, `in`, `break` and `continue` are reserved.
+
+### Match and enumerations
+
+```text
+script Menu;
+
+pub enum Choice: Int {
+    Cancel = -1,
+    Add = 0,
+    Remove = 1,
+}
+
+fn Delta(action: Choice): Int => match action {
+    Choice.Cancel => 0,
+    Choice.Add => 1,
+    Choice.Remove => -1,
+};
+
+fn IsEdit(id: Int): Bool => match id {
+    Choice.Add | Choice.Remove => true,
+    _ => false,
+};
+
+fn Apply(id: Int, add: Int, remove: Int, count: Int): Int {
+    var next = count;
+    match id {
+        add => next += 1,
+        remove => { if next > 0 { next -= 1; } }
+        _ => return count,
+    }
+    next
+}
+```
+
+A `match` evaluates its subject once and takes the first matching arm. Each pattern compares the saved value with a literal, constant, enum member, parameter or initialized local. Use a local for a menu ID obtained at runtime. Use `|` between alternatives and a final `_` for all remaining values. Duplicate patterns and arms after complete coverage are errors. Every match must cover its subject. A `Bool` or an ordinary enum can omit `_` when all values are listed. An arbitrary `Int` still needs a fallback even if its known values come from an enum.
+
+An arm accepts an expression, a block, an assignment or a direct `return`, `break` or `continue`. Separate arms with commas. The comma after a braced body is optional. Continuing arms must have compatible results. A block with statements and no tail supplies no value. A loop transfer targets the enclosing loop. Matching a nullable local against `none` excludes that case from later arms.
+
+Each `enum` declares a distinct type. Specify `Int` and a unique value for each member using integer literals or constant arithmetic on them. A field without an initializer or an array created by `new` needs a zero member. Otherwise initialize it explicitly. Declare an enum, flags type or form in a `script`, `impl` or `module`. Use `pub` to share it. A caller can use `Menu.Choice.Add` or `import Menu.Choice;` to use `Choice` in types and expressions.
+
+Enums and flags use integers in PEX. Keep Papyrus interfaces and editor properties typed as `Int`. A named value converts to `Int` when required. Separate enum types cannot be interchanged. To handle an external integer, match it against named values and decide how to handle the fallback. A cast from `Int` to a closed enum is invalid.
+
+### Flags
+
+```text
+script AccessCheck;
+
+flags Access: Int {
+    Empty = 0,
+    Read = 1,
+    Write = 2,
+}
+
+const Both = Access.Read | Access.Write;
+
+fn CanRead(bits: Int): Bool {
+    let mask = bits as Access;
+    (mask & Access.Read) == Access.Read
+}
+
+fn GrantWrite(mask: Access): Access => mask | Access.Write;
+```
+
+A flag is zero or a single bit. Combine or intersect masks of the same type with `|` or `&`. Intersection binds more tightly. An explicit cast from `Int` keeps all bits, including unknown bits. A match on a mask requires a fallback. In a pattern write `(Access.Read | Access.Write)` to match the combined constant, or `Access.Read | Access.Write` to match either individual value.
+
+Folio folds constant masks at compile time. Runtime union and intersection require the corresponding SKSE `Math.LogicalOr` and `Math.LogicalAnd` declarations and implementations.
+
+### Typed form references
+
+```text
+script Rewards;
+
+form Ward: Spell = "Rewards.esp" @ 0x801;
+
+fn Give(player: Actor) {
+    let spell = Ward else { return; };
+    player.AddSpell(spell);
+}
+```
+
+Declare the target as `Form` or a script derived from it. Supply a constant plugin filename ending in `.esp`, `.esm` or `.esl` and a plugin-local integer FormID from 1 through `0xFFFFFF`. Omit load-order bits. The project must provide `Game.GetFormFromFile(Int, String)` returning `Form`.
+
+Each read calls the lookup and casts the result to the declared type when needed. Reading `Ward` therefore yields `Spell?`. A missing plugin, missing record or failed cast can produce `none`. Folio checks the declaration and SDK signature. It does not read plugin records or establish load order. Use a local to share one lookup across several operations. The declaration itself creates no saved field.
 
 ### Nullable references
 
@@ -304,7 +387,7 @@ Both expressions compile to the exact runtime `String`. They never invoke a call
 
 ## Modules and inline calls
 
-A module contains constants and functions. Use `pub` to make them available outside that module. Its functions run in the consuming script. Small calls normally expand in place. A larger or recursive helper can remain as one generated global function shared within that script.
+A module can contain constants, enumerations, form references and functions. Use `pub` to make them available outside that module. Its functions run in the consuming script. Small calls normally expand in place. A larger or recursive helper can remain as one generated global function shared within that script.
 
 Use `inline` to require expansion. Mandatory expansion must have a statically known target and fit the compiler budget. Recursive mandatory calls, dynamic dispatch and state replacements are errors. On a script, this feature is restricted to private functions with bodies. Arguments are evaluated once, and a return in an expanded function returns to its caller.
 

@@ -19,6 +19,8 @@ mod expression;
 mod inference;
 mod literals;
 mod loops;
+mod matching;
+mod named;
 mod patterns;
 mod places;
 mod statements;

@@ -1,15 +1,19 @@
 use super::{K, Parser};
-use crate::{Argument, Expr, ExprKind, IfCondition, LexToken, Pattern, is_keyword};
+use crate::{Argument, Expr, ExprKind, IfCondition, LexToken, MatchArm, Pattern, is_keyword};
+
+const FLAG_UNION_POWER: u8 = 11;
 
 /// High binding powers attach first. Null coalescing associates to the right.
 fn extension(word: &str) -> Option<(K, u8)> {
     Some(match word {
-        "." | "?." => (K::MemberExpr, 19),
-        "(" => (K::CallExpr, 19),
-        "[" => (K::IndexExpr, 19),
-        "as" => (K::CastExpr, 17),
-        "*" | "/" | "%" => (K::BinaryExpr, 13),
-        "+" | "-" => (K::BinaryExpr, 11),
+        "." | "?." => (K::MemberExpr, 23),
+        "(" => (K::CallExpr, 23),
+        "[" => (K::IndexExpr, 23),
+        "as" => (K::CastExpr, 21),
+        "*" | "/" | "%" => (K::BinaryExpr, 17),
+        "+" | "-" => (K::BinaryExpr, 15),
+        "&" => (K::BinaryExpr, 13),
+        "|" => (K::BinaryExpr, FLAG_UNION_POWER),
         "<" | "<=" | ">" | ">=" => (K::BinaryExpr, 9),
         "==" | "!=" => (K::BinaryExpr, 7),
         "&&" => (K::BinaryExpr, 5),
@@ -138,6 +142,7 @@ impl Parser<'_> {
         let word = self.text();
         let node = match word {
             "if" => K::IfExpr,
+            "match" => K::MatchExpr,
             "new" => K::NewArrayExpr,
             "[" => K::ArrayExpr,
             _ if self.at(K::InterpolationStart) => K::InterpolatedExpr,
@@ -220,15 +225,75 @@ impl Parser<'_> {
             },
             K::UnaryExpr => ExprKind::Unary {
                 op: word.into(),
-                operand: Box::new(self.subexpression(15, remaining)),
+                operand: Box::new(self.subexpression(19, remaining)),
             },
             K::IfExpr => self.conditional(remaining),
+            K::MatchExpr => self.match_expression(remaining),
             _ => {
                 let inner = self.expression(remaining);
                 self.expect(K::RParen, "expected closing ')'");
                 inner.kind
             },
         }
+    }
+
+    fn match_expression(&mut self, remaining: usize) -> ExprKind {
+        let subject = Box::new(self.expression(remaining));
+        let mut arms = Vec::new();
+        if self.expect(K::LBrace, "expected '{' before match arms") {
+            if self.at(K::RBrace) {
+                self.missing("expected a match arm");
+            }
+            while self.current().is_some() && !self.at(K::RBrace) {
+                let start = self.start();
+                self.begin(K::MatchArm);
+                let patterns = self.match_patterns(remaining);
+                self.expect(K::Arrow, "expected '=>' after match pattern");
+                let braced = self.at(K::LBrace);
+                let body = if braced {
+                    self.block(remaining)
+                } else {
+                    self.arm_body(remaining)
+                };
+                self.finish();
+                arms.push(MatchArm {
+                    patterns,
+                    body,
+                    range: self.range(start),
+                });
+                if !self.eat(K::Comma) && !braced && !self.at(K::RBrace) {
+                    self.missing("expected ',' between match arms");
+                    break;
+                }
+            }
+            self.expect(K::RBrace, "expected '}' after match arms");
+        }
+        ExprKind::Match { subject, arms }
+    }
+
+    fn match_patterns(&mut self, remaining: usize) -> Vec<Expr> {
+        self.begin(K::MatchPattern);
+        let mut patterns = Vec::new();
+        loop {
+            if self.text() == "_" {
+                if !patterns.is_empty()
+                    || self.significant().nth(1).is_some_and(|t| t.kind == K::Pipe)
+                {
+                    self.unexpected("the wildcard must be the only pattern in its arm");
+                } else {
+                    self.bump();
+                }
+            } else {
+                // Parentheses re-enter normal expression parsing, so (A | B)
+                // denotes a single combined mask rather than two alternatives.
+                patterns.push(self.subexpression(FLAG_UNION_POWER + 1, remaining));
+            }
+            if !self.eat(K::Pipe) {
+                break;
+            }
+        }
+        self.finish();
+        patterns
     }
 
     fn interpolated(&mut self, remaining: usize) -> ExprKind {

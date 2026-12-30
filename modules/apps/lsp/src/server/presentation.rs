@@ -134,9 +134,15 @@ pub(super) fn hover_text(
                 },
                 (SourceLanguage::Papyrus(_), None) => "Papyrus".into(),
             });
-    if let Some(Symbol::StateMember { state, .. }) = &item.symbol {
+    if let Some(
+        Symbol::StateMember { state: group, .. }
+        | Symbol::Variant {
+            enumeration: group, ..
+        },
+    ) = &item.symbol
+    {
         context.push_str(" · ");
-        context.push_str(state);
+        context.push_str(group);
     }
     if settings.hover.details
         && let Some(origin) = origin

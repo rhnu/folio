@@ -382,3 +382,101 @@ fn cached_target_issues_follow_edited_and_restored_sources() {
         "target.array-size"
     );
 }
+
+#[test]
+fn match_evaluates_the_subject_once_across_alternatives_and_early_exits() {
+    use folio_skyrim_ir::Op;
+    let source = "script S;
+        export native fn Choice(): Int;
+        enum Decision: Int { Unknown = 0, Go = 1, Quit = -1 }
+        export fn Run(first: Int, second: Int): Float {
+            let kind = match Choice() {
+                first | second => Decision.Go,
+                Decision.Quit => Decision.Quit,
+                _ => Decision.Unknown,
+            };
+            match kind {
+                Decision.Go => 1,
+                Decision.Quit => return 0.0,
+                Decision.Unknown => 2.5,
+            }
+        }";
+    let project = crate::tests::with_reed_sources(&[("S", source)]);
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let mut calls = 0;
+    let (_, issues) = analyze(&snapshot, &|| false, |_, _, script| {
+        calls += script
+            .functions
+            .iter()
+            .filter(|f| f.name == "Run")
+            .flat_map(|f| &f.blocks)
+            .flat_map(|b| &b.instructions)
+            .filter(|item| matches!(&item.op, Op::CallMethod { name, .. } if name == "Choice"))
+            .count();
+    })
+    .unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn reed_named_values_keep_int_operands_and_resolve_forms_on_each_read() {
+    use folio_skyrim_ir::{Op, Value};
+    let source = r#"script Form {}
+        script Spell : Form {}
+        script Game { export global native fn GetFormFromFile(id: Int, plugin: String): Form?; }
+        script Math { export global native fn LogicalOr(a: Int, b: Int): Int; }
+        script Catalog {
+            form Ward: Spell = "Pack.esp" @ 0xA20;
+            enum Phase: Int { Start = 0, Stop = 1 }
+            flags Bits: Int { First = 1, Second = 2 }
+            export global native fn Send(value: Int);
+            export global fn Run(n: Int) {
+                let active = (n as Bits) | Bits.Second;
+                Send(active);
+                Send(Bits.First | Bits.Second);
+                Send(Phase.Stop);
+                let pair = [Ward, Ward];
+            }
+        }"#;
+    let project = crate::tests::with_reed_sources(&[("Catalog", source)]);
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let mut calls = Vec::new();
+    let (_, issues) = analyze(&snapshot, &|| false, |_, _, script| {
+        for function in script.functions.iter().filter(|f| f.name == "Run") {
+            for block in &function.blocks {
+                for instruction in &block.instructions {
+                    if let Op::CallStatic {
+                        script, name, args, ..
+                    } = &instruction.op
+                    {
+                        calls.push((format!("{script}.{name}"), args.clone()));
+                    }
+                }
+            }
+        }
+    })
+    .unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    let names = calls
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "Math.LogicalOr",
+            "Catalog.Send",
+            "Catalog.Send",
+            "Catalog.Send",
+            "Game.GetFormFromFile",
+            "Game.GetFormFromFile"
+        ]
+    );
+    assert_eq!(calls[0].1[1], Value::Int(2));
+    assert_eq!(calls[2].1, [Value::Int(3)]);
+    assert_eq!(calls[3].1, [Value::Int(1)]);
+    for (_, args) in &calls[4..] {
+        assert_eq!(*args, [Value::Int(0xA20), Value::String("Pack.esp".into())]);
+    }
+}

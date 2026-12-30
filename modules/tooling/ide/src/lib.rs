@@ -566,7 +566,7 @@ pub(crate) fn display_type(ty: &Type) -> String {
         Type::Float => "Float".into(),
         Type::Bool => "Bool".into(),
         Type::String => "String".into(),
-        Type::Script(name) => name.clone(),
+        Type::Script(name) | Type::Enum { name, .. } => name.clone(),
         Type::Array(item) => format!("{}[]", display_type(item)),
         Type::Error => "<unknown>".into(),
     }

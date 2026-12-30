@@ -29,7 +29,7 @@ fn select(abi: TargetAbi, feature: Feature, source: SourceSpan) -> Result<Decisi
 fn target_type(ty: &Type) -> Option<MirType> {
     Some(match ty {
         Type::Void | Type::None => MirType::None,
-        Type::Int => MirType::Int,
+        Type::Int | Type::Enum { .. } => MirType::Int,
         Type::Float => MirType::Float,
         Type::Bool => MirType::Bool,
         Type::String => MirType::String,
@@ -59,7 +59,7 @@ fn constant(literal: &folio_hir::Constant, ty: &Type) -> Option<Value> {
     use folio_hir::ConstantValue;
     match (literal.value()?, ty) {
         (ConstantValue::Bool(v), Type::Bool) => Some(Value::Bool(*v)),
-        (ConstantValue::Int(v), Type::Int) => Some(Value::Int(*v)),
+        (ConstantValue::Int(v), Type::Int | Type::Enum { .. }) => Some(Value::Int(*v)),
         (ConstantValue::Int(v), Type::Float) => Some(Value::Float(papyrus_float(*v))),
         (ConstantValue::FloatBits(bits), Type::Float) => Some(Value::Float(f32::from_bits(*bits))),
         (ConstantValue::String(v), Type::String) => Some(Value::String(std::sync::Arc::clone(v))),
@@ -73,7 +73,7 @@ fn constant(literal: &folio_hir::Constant, ty: &Type) -> Option<Value> {
 
 fn default_value(ty: &Type) -> Value {
     match ty {
-        Type::Int => Value::Int(0),
+        Type::Int | Type::Enum { .. } => Value::Int(0),
         Type::Float => Value::Float(0.0),
         Type::Bool => Value::Bool(false),
         Type::String => Value::String("".into()),

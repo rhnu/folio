@@ -254,7 +254,7 @@ fn diagnostic(code: &str, message: impl Into<String>, at: SourceSpan) -> Diagnos
 fn missing_argument_literal(ty: &Type) -> Option<&'static str> {
     match ty {
         Type::Bool => Some("false"),
-        Type::Int => Some("0"),
+        Type::Int | Type::Enum { .. } => Some("0"),
         Type::Float => Some("0.0"),
         Type::String => Some("\"\""),
         Type::Script(_) | Type::Array(_) | Type::Nullable(_) => Some("None"),

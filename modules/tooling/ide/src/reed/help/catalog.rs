@@ -35,7 +35,7 @@ fn declaration(text: &str) -> Option<Entry> {
         ),
         "module" => entry(
             "module",
-            "Groups constants and functions that run in the consuming script. A module has no instance or separate PEX.",
+            "Groups constants, enums, flags, form references and functions for use in other code. A module has no instance or separate PEX.",
             "module Limits {\n    pub const Max: Int = 10;\n}",
         ),
         "import" => entry(
@@ -108,6 +108,27 @@ fn declaration(text: &str) -> Option<Entry> {
             "Selects the initial named state of a script.",
             "auto state Ready {}",
         ),
+        _ => return named_declaration(text),
+    })
+}
+
+fn named_declaration(text: &str) -> Option<Entry> {
+    Some(match text {
+        "enum" => entry(
+            "enum",
+            "Declares a distinct set of named Int values. Use a qualified variant such as Mode.Auto. A match can cover every variant without a wildcard.",
+            "enum Mode: Int { Manual = 0, Auto = 1 }\nfn DefaultMode(): Mode => Mode.Auto;",
+        ),
+        "flags" => entry(
+            "flags",
+            "Declares an Int mask. Each name represents zero or one bit. Combine flags of the same type with | and intersect them with &. Convert an Int mask explicitly with as.",
+            "flags Access: Int { Read = 1, Write = 2 }\nconst Both = Access.Read | Access.Write;",
+        ),
+        "form" => entry(
+            "form",
+            "Names a plugin record by file, local FormID and target type. Each read calls Game.GetFormFromFile and yields a nullable reference. The record can be missing or have the wrong type.",
+            "form Shield: Spell = \"Magic.esp\" @ 0x801;\nfn Resolve(): Spell? => Shield;",
+        ),
         _ => return None,
     })
 }
@@ -143,6 +164,16 @@ fn control(text: &str) -> Option<Entry> {
             "if",
             "Checks a Bool or matches an if let binding. A value-producing if needs compatible branch results.",
             "let cost = if active { 2 } else { 1 };",
+        ),
+        "match" => entry(
+            "match",
+            "Evaluates the subject once and runs the first matching arm. Patterns can use literals, constants and local values. Cover all possibilities with a final _ or by listing every Bool or enum value.",
+            "let cost = match level {\n    0 => 0,\n    1 | 2 => 10,\n    _ => 20,\n};",
+        ),
+        "_" => entry(
+            "_",
+            "Matches every remaining value. Use it alone in the last arm.",
+            "match choice { start => Start(), _ => return, }",
         ),
         "else" => entry(
             "else",
@@ -328,6 +359,31 @@ pub(super) fn operator(kind: K, parent: K) -> Option<Entry> {
             "Uses the left value when present. Only evaluates the fallback if the reference is absent.",
             "let actor = target ?? player;",
         ),
+        K::At if parent == K::FormDecl => entry(
+            "@",
+            "Separates the .esp, .esm or .esl filename from a local FormID between 1 and 0xFFFFFF. Omit the load-order prefix.",
+            r#"form Shield: Spell = "Magic.esp" @ 0x801;"#,
+        ),
+        K::Arrow if parent == K::MatchArm => entry(
+            "=>",
+            "Separates the patterns from the expression, block or statement to run when an arm matches.",
+            "match choice { add => count += 1, _ => return, }",
+        ),
+        K::Pipe if parent == K::MatchPattern => entry(
+            "|",
+            "Separates alternatives in a single match arm. Any one of them selects this arm.",
+            "let free = match cost { 0 | 1 => true, _ => false };",
+        ),
+        K::Pipe => entry(
+            "|",
+            "Combines the set bits of two masks of the same flags type. Runtime operands require Math.LogicalOr.",
+            "let both = Access.Read | Access.Write;",
+        ),
+        K::Amp => entry(
+            "&",
+            "Keeps the bits set in both masks of the same flags type. Runtime operands require Math.LogicalAnd.",
+            "let canRead = (permissions & Access.Read) == Access.Read;",
+        ),
         K::Arrow => entry(
             "=>",
             "Introduces an expression body whose value becomes the result.",
@@ -496,6 +552,12 @@ fn punctuation(kind: K, parent: K) -> Option<Entry> {
             "Introduces the parent script.",
             "script Tracker : Quest {}",
         ),
+        K::Colon if parent == K::EnumDecl => entry(
+            ":",
+            "Specifies the underlying Int representation of an enum or flags type.",
+            "enum Mode: Int { Manual = 0, Auto = 1 }",
+        ),
+        K::Colon if parent == K::FormDecl => word("form")?,
         K::Colon => entry(
             ":",
             "Introduces the declared type of a binding, parameter, property or function result.",
@@ -511,6 +573,12 @@ fn punctuation(kind: K, parent: K) -> Option<Entry> {
             "()",
             "Groups an expression, declares parameters or supplies call arguments.",
             "let result = Twice(n + 1);",
+        ),
+        K::LBrace | K::RBrace if parent == K::MatchExpr => word("match")?,
+        K::LBrace | K::RBrace if parent == K::EnumDecl => entry(
+            "{}",
+            "Lists named variants and their Int values. Separate the variants with commas.",
+            "enum Mode: Int { Manual = 0, Auto = 1 }",
         ),
         K::LBrace | K::RBrace => entry(
             "{}",

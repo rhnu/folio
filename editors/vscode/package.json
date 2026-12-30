@@ -2,7 +2,7 @@
   "name": "folio-vscode",
   "displayName": "Folio",
   "description": "Language support for Papyrus and the experimental Reed language",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "folio-local",
   "private": true,
   "extensionKind": [
@@ -75,6 +75,8 @@
         "scopes": {
           "class": ["entity.name.type.class.reed"],
           "type": ["storage.type.reed"],
+          "enum": ["entity.name.type.enum.reed"],
+          "enumMember": ["variable.other.enummember.reed"],
           "namespace": ["entity.name.namespace.reed"],
           "function": ["entity.name.function.reed"],
           "method": ["entity.name.function.reed"],

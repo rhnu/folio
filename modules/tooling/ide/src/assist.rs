@@ -203,7 +203,10 @@ fn reed_completion(
             receiver: None,
         });
     } else if receiver_end.is_none() && parse.name_argument(replacement.start).is_none() {
-        for &word in folio_reed::KEYWORDS {
+        for &word in folio_reed::KEYWORDS
+            .iter()
+            .chain(crate::reed::help::MEMBER_KEYWORDS)
+        {
             if word.starts_with(prefix) && !result.iter().any(|item| item.label == word) {
                 result.push(CompletionItem {
                     label: word.into(),
@@ -273,6 +276,9 @@ fn present_candidates(
             cancellation.check()?;
             let detail = match (&candidate.symbol, &candidate.spelling, &candidate.ty) {
                 (Symbol::State { .. }, ..) => "State".into(),
+                (Symbol::Enum { .. }, _, Type::Enum { flags, .. }) => {
+                    if *flags { "flags" } else { "enum" }.into()
+                },
                 (_, Some(_), Type::None) => "none".into(),
                 (_, Some(_), Type::Void) => "No return value".into(),
                 _ => crate::display_type(&candidate.ty),
@@ -282,10 +288,13 @@ fn present_candidates(
                 .unwrap_or_else(|| name(&candidate.symbol).to_owned());
             let kind = match &candidate.symbol {
                 Symbol::State { .. } => 9,
+                Symbol::Enum { .. } => 13,
+                Symbol::Variant { .. } => 20,
                 Symbol::Script(_) | Symbol::SelfReceiver { .. } | Symbol::ParentReceiver { .. } => {
                     7
                 },
-                Symbol::Parameter { .. }
+                Symbol::Form { .. }
+                | Symbol::Parameter { .. }
                 | Symbol::Local { .. }
                 | Symbol::Member {
                     namespace: MemberNamespace::Variable,
@@ -446,7 +455,10 @@ pub fn inlay_hints(view: &AnalysisView, file: FileId, range: TextRange) -> Vec<I
     for script in view.owners_in_file(file) {
         let index = symbols::MemberIndex::new(&script);
         for (body, expression) in script.expressions() {
-            if expression.span.file != file || script.module_helpers.contains(&body.member) {
+            if expression.span.file != file
+                || script.module_helpers.contains(&body.member)
+                || !symbols::source_call(body, expression)
+            {
                 continue;
             }
             let Some((member, arguments)) = index.call(view, body, expression) else {

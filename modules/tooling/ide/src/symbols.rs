@@ -38,6 +38,9 @@ pub(crate) fn owner_script(symbol: &Symbol) -> Option<String> {
         | Symbol::SelfReceiver { script: name }
         | Symbol::ParentReceiver { script: name } => Some(name.clone()),
         Symbol::Member { script, .. }
+        | Symbol::Enum { script, .. }
+        | Symbol::Variant { script, .. }
+        | Symbol::Form { script, .. }
         | Symbol::State { script, .. }
         | Symbol::StateMember { script, .. }
         | Symbol::PropertyAccessor { script, .. } => Some(script.clone()),
@@ -294,6 +297,8 @@ pub enum SemanticTokenKind {
     Variable,
     Parameter,
     Keyword,
+    Enum,
+    EnumMember,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -310,6 +315,9 @@ fn classify(index: &MemberIndex<'_>, symbol: &Symbol) -> (SemanticTokenKind, boo
             SemanticTokenKind::Class
         },
         Symbol::State { .. } => SemanticTokenKind::Namespace,
+        Symbol::Enum { .. } => SemanticTokenKind::Enum,
+        Symbol::Variant { .. } => return (SemanticTokenKind::EnumMember, true),
+        Symbol::Form { .. } => return (SemanticTokenKind::Variable, true),
         Symbol::Intrinsic { .. } => SemanticTokenKind::Method,
         Symbol::Member { .. } | Symbol::StateMember { .. } | Symbol::PropertyAccessor { .. } => {
             match index.get(symbol).map(|item| &item.kind) {
@@ -523,16 +531,26 @@ pub struct SignatureInfo {
     pub symbol: Option<Symbol>,
 }
 
+/// Compiler-inserted SDK calls have a zero-length callee span.
+/// Only calls with a spelled callee have arguments the user can edit.
+pub(crate) fn source_call(body: &Body, fact: &ExpressionFact) -> bool {
+    let ExpressionKind::Call { callee, .. } = fact.kind else {
+        return false;
+    };
+    let range = body[callee].span.range;
+    range.start < range.end
+}
+
 /// Uses the innermost typed call and its declaration-order argument map.
 pub fn signature_help(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<SignatureInfo> {
     let script = view.analysis.script_at(file, byte)?;
     let (body, call) = script
         .expressions()
-        .filter(|(_, fact)| {
+        .filter(|(body, fact)| {
             fact.span.file == file
                 && fact.span.range.start <= byte
                 && byte <= fact.span.range.end
-                && matches!(fact.kind, ExpressionKind::Call { .. })
+                && source_call(body, fact)
         })
         .min_by_key(|(_, fact)| fact.span.range.end - fact.span.range.start)?;
     let (member, arguments) = MemberIndex::new(&script).call(&view.analysis, body, call)?;

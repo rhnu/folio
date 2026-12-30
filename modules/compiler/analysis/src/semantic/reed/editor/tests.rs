@@ -91,3 +91,25 @@ fn globals_hide_instance_members_and_include_accessible_constants() {
         ["Fetch", "Field", "Fixed", "Foo"]
     );
 }
+
+#[test]
+fn enum_completion_respects_qualifiers_and_distinguishes_values_from_types() {
+    let api = "module Kinds; pub enum Tone: Int { Soft = 1, Loud = 2 }";
+    let code = "script Panel; import Kinds.Tone as Volume;
+        fn Show() { let level = Volume.Soft; let other = Kinds.Tone.Loud; level.";
+    let facts = view(&[api, code]);
+    let file = FileId(1);
+    assert_eq!(
+        names(&facts, file, code.find("Soft").unwrap(), ""),
+        ["Loud", "Soft"]
+    );
+    assert_eq!(
+        names(&facts, file, code.find("Loud").unwrap() + 1, "L"),
+        ["Loud"]
+    );
+    assert_eq!(names(&facts, file, code.len(), ""), [] as [String; 0]);
+
+    let incomplete = "script Panel; import Kinds.Tone as Volume; fn Show() { let level = Volume.";
+    let facts = view(&[api, incomplete]);
+    assert_eq!(names(&facts, file, incomplete.len(), ""), ["Loud", "Soft"]);
+}

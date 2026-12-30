@@ -25,21 +25,33 @@ impl Builder<'_> {
             return None;
         }
         if let Some(target) = &expr.conversion {
-            self.check_presence(&expr.ty, target, expr.span);
-            Some(self.compute(
-                target,
-                Rvalue::Cast {
-                    value,
-                    implicit: true,
-                },
-                expr.span,
-            ))
+            Some(self.convert(value, &expr.ty, target, expr.span, true))
         } else if expr.ty == Type::Void {
             // A backend call still needs a result sink. No caller may read it.
             Some(Operand::Unit)
         } else {
             Some(value)
         }
+    }
+
+    fn convert(
+        &mut self,
+        value: Operand,
+        source: &Type,
+        target: &Type,
+        at: folio_source::SourceSpan,
+        implicit: bool,
+    ) -> Operand {
+        self.check_presence(source, target, at);
+        // Enum values and masks already use the same Int slots and literals
+        // as their Papyrus callers. Only the source type changes here.
+        if matches!(
+            (source, target),
+            (Type::Enum { .. }, Type::Int) | (Type::Int, Type::Enum { flags: true, .. })
+        ) {
+            return value;
+        }
+        self.compute(target, Rvalue::Cast { value, implicit }, at)
     }
 
     /// Evaluate the expression before applying its contextual conversion.
@@ -92,16 +104,9 @@ impl Builder<'_> {
                 right,
             } => self.binary(expr, *operator, *left, *right)?,
             ExpressionKind::Cast { value, target } => {
-                self.check_presence(self.body[*value].result_type(), target, expr.span);
+                let source = self.body[*value].result_type();
                 let value = self.expr(*value)?;
-                self.compute(
-                    target,
-                    Rvalue::Cast {
-                        value,
-                        implicit: false,
-                    },
-                    expr.span,
-                )
+                self.convert(value, source, target, expr.span, false)
             },
             ExpressionKind::ArrayLength { array, .. } => {
                 self.check_receiver(*array);

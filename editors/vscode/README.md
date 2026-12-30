@@ -13,7 +13,7 @@ The extension requires VS Code 1.150.0 or later. To build the VSIX, use Node.js 
 ```powershell
 npm ci
 npm run package
-code --install-extension .\folio-vscode-0.5.0.vsix
+code --install-extension .\folio-vscode-0.6.0.vsix
 ```
 
 Packaging compiles TypeScript and generates `folio-vscode-<version>.vsix`, with the version taken from `package.json`. Use that filename if the package version differs from the example. VS Code also supports **Install from VSIX** in the Extensions view. Repackage and install a new VSIX after changes.
@@ -64,6 +64,8 @@ The outline shows each `script`, `impl` and `module` in its own file. Use **Go t
 Enabled Reed files support diagnostics, declaration and language hover, references, signature help, semantic highlighting, parameter hints, CodeLens and verified rename. Renaming a member preserves its import aliases. To rename the member, start from its declaration or an unaliased use.
 
 Reed highlights loop headers, array patterns, interpolated expressions, `defer`, `nameof` and `stateof`. Hover over a keyword, annotation, built-in type, literal or operator for a Reed explanation and relevant examples. For example, hovering over `..` in a loop explains the range bounds. Inside an array pattern it explains how to skip slots. Hovering over a name in `nameof(OnStart)` or `stateof(Ready)` shows its declaration. Keyword completion also includes short explanations.
+
+The outline lists `enum` and `flags` types with their variants. Type the name followed by a dot to complete a variant. Hover over `|` in a `match` arm to see how alternatives work, or over the same operator in a mask expression to see how it combines bits. Hovering over a `form` reference shows the plugin filename, local FormID and nullable result type.
 
 Use **Format Document** or enable **Editor: Format On Save** to format `.reed` files. The formatter uses four spaces per level, preserves comments, strings and line endings, and leaves incomplete syntax untouched. The same rules apply to `folio fmt --check` and `folio fmt --write` in a project with Reed enabled.
 

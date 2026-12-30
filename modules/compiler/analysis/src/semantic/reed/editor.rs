@@ -185,7 +185,7 @@ impl Collector<'_> {
             self.cancel.check()?;
             if fact.span.range.end == source.len() {
                 let kind = match fact.symbol {
-                    Symbol::Script(_) => ReceiverKind::Script,
+                    Symbol::Script(_) | Symbol::Enum { .. } => ReceiverKind::Script,
                     Symbol::SelfReceiver { .. } => ReceiverKind::SelfRef,
                     Symbol::ParentReceiver { .. } => ReceiverKind::Parent,
                     _ => ReceiverKind::Instance,
@@ -204,12 +204,17 @@ impl Collector<'_> {
                 return Ok(Some((local.ty.clone(), ReceiverKind::Instance)));
             }
         }
-        if let Some(entry) = self.world.entry(owner, name, false)
+        if let Some(entry) = self.world.value(self.scope, None, name)
             && entry.visible(owner)
             && entry.readable(owner)
-            && (!global || entry.constant.is_some())
+            && (!global || entry.info.global || entry.constant.is_some())
         {
-            return Ok(Some((entry.info.ty, ReceiverKind::Instance)));
+            let kind = if matches!(entry.symbol, Symbol::Enum { .. }) {
+                ReceiverKind::Script
+            } else {
+                ReceiverKind::Instance
+            };
+            return Ok(Some((entry.info.ty, kind)));
         }
         let resolved = match self.scope.imports.get(name) {
             Some(Import::Owner(alias)) => alias,
@@ -223,6 +228,15 @@ impl Collector<'_> {
 
     fn qualified(&mut self, ty: &Type, kind: ReceiverKind) -> Result<(), AnalysisCancelled> {
         let ty = base(ty);
+        // Only a type qualifier selects variants. A local of this enum type is a value.
+        if kind == ReceiverKind::Script
+            && let Some(variants) = self.world.variants(ty)
+        {
+            for (name, variant) in prefix_entries(variants, self.prefix) {
+                self.cancel.check()?;
+                self.member(name, variant, Some(kind), true);
+            }
+        }
         if let Type::Script(name) = ty {
             self.members(name, None, Some(kind), kind == ReceiverKind::Script)?;
         }

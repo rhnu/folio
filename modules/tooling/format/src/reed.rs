@@ -168,7 +168,7 @@ fn compact_block(open: &SyntaxToken, source: &str) -> bool {
         && !block
             .descendants()
             .skip(1)
-            .any(|node| node.kind() == K::Block)
+            .any(|node| matches!(node.kind(), K::Block | K::MatchExpr))
         && (block.children().next().is_none()
             || !block.children_with_tokens().any(|t| t.kind() == K::Comment))
 }
@@ -181,6 +181,8 @@ fn start_of_item(token: &SyntaxToken) -> Option<K> {
         .parent()?
         .ancestors()
         .take_while(|node| node.text_range().start() == at)
+        // A direct arm body shares the line with its pattern and arrow.
+        .filter(|node| node.parent().is_none_or(|owner| owner.kind() != K::MatchArm))
         .map(|node| node.kind())
         .find(|kind| {
             matches!(
@@ -193,6 +195,10 @@ fn start_of_item(token: &SyntaxToken) -> Option<K> {
                     | K::EventDecl
                     | K::PropertyDecl
                     | K::BindingDecl
+                    | K::EnumDecl
+                    | K::Variant
+                    | K::FormDecl
+                    | K::MatchArm
                     | K::StateDecl
                     | K::Accessor
                     | K::LocalStmt
@@ -265,7 +271,8 @@ fn space(left: &SyntaxToken, right: &SyntaxToken) -> bool {
     ) {
         return false;
     }
-    if matches!(a, K::LParen | K::LBracket | K::Dot | K::SafeDot | K::At)
+    if matches!(a, K::LParen | K::LBracket | K::Dot | K::SafeDot)
+        || (a == K::At && parent(left) == Some(K::Annotation))
         || (matches!(a, K::Plus | K::Minus | K::Bang) && parent(left) == Some(K::UnaryExpr))
     {
         return false;

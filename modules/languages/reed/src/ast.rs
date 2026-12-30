@@ -74,6 +74,22 @@ pub enum MemberKind {
     Property(Property),
     Binding(Binding),
     State(Vec<Member>),
+    Enum {
+        flags: bool,
+        base: TypeRef,
+        variants: Vec<Variant>,
+    },
+    Form {
+        ty: TypeRef,
+        plugin: Expr,
+        id: Expr,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Variant {
+    pub name: Name,
+    pub value: Expr,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -215,6 +231,15 @@ pub struct IfCondition {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MatchArm {
+    /// A standalone wildcard has no tests. Other alternatives retain source order.
+    pub patterns: Vec<Expr>,
+    /// An unbraced expression is the tail of a single-expression block.
+    pub body: Block,
+    pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExprKind {
     Error,
     Name(Name),
@@ -260,6 +285,10 @@ pub enum ExprKind {
         length: Box<Expr>,
     },
     Block(Block),
+    Match {
+        subject: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
     If {
         condition: Box<IfCondition>,
         then_branch: Block,

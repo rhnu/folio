@@ -2,6 +2,50 @@ use super::{FileId, SourceLanguage, completion, hover, semantic_tokens, sources}
 use crate::SemanticTokenKind;
 
 #[test]
+fn match_and_mask_operators_explain_their_own_syntactic_role() {
+    let source = r#"script Panel;
+        enum Mode: Int { Auto = 0, Manual = 1 }
+        flags Access: Int { Read = 1, Write = 2 }
+        form Shield: Spell = "Magic.esp" @ 0x801;
+        fn Run(choice: Int) {
+            let flags = Access.Read | Access.Write;
+            let form = flags & Access.Read;
+            let ok = match choice { Mode.Auto | Mode.Manual => true, _ => false };
+        }"#;
+    let view = sources(&[source]);
+    let file = FileId(0);
+    let tokens = semantic_tokens(&view, file);
+    let at = |word: &str| source.find(word).unwrap();
+    let inspect = |word| hover(&view, file, at(word)).unwrap();
+    for word in ["enum", "flags", "form", "match", "_"] {
+        let token = tokens.iter().find(|t| t.range.start == at(word)).unwrap();
+        assert_eq!(token.kind, SemanticTokenKind::Keyword, "{word}");
+        let help = inspect(word);
+        assert_eq!(help.span.unwrap().range, token.range);
+        assert_eq!(help.declaration, word);
+        assert!(help.language.unwrap().example.is_some());
+        if word != "_" {
+            let items = completion(view.analysis(), file, at(word) + 2, &|| false).unwrap();
+            let keyword = items.iter().find(|item| item.label == word).unwrap();
+            assert_eq!(keyword.documentation, help.documentation);
+        }
+    }
+    for word in ["flags =", "form ="] {
+        assert_eq!(inspect(word).language, None);
+    }
+    for word in ["| Access", "| Mode", "& Access", "=> true", "@ 0x"] {
+        let help = inspect(word);
+        assert!(help.language.unwrap().example.is_some());
+        assert!(help.documentation.is_some());
+    }
+    assert_ne!(
+        inspect("| Access").documentation,
+        inspect("| Mode").documentation
+    );
+    assert_eq!(inspect("0x801").details, ["Value of literal: 2049"]);
+}
+
+#[test]
 fn signed_literal_previews_preserve_spelling_ranges_and_skip_trivia() {
     let source = r#"script Sample;
         fn Test(items: Int[]?) {

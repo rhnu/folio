@@ -37,6 +37,8 @@ Reed 支持[数组字面量和字符串插值](docs/reed.md#array-literals-and-i
 
 用 [`if let` 和数组解构](docs/reed.md#conditional-bindings-and-array-patterns)检查可空引用或绑定指定位置的元素。[`defer`](docs/reed.md#deferred-cleanup) 在退出作用域时执行清理。[`nameof` 和 `stateof`](docs/reed.md#checked-runtime-names) 在编译时检查回调和状态名称。
 
+用 [`match` 和枚举](docs/reed.md#match-and-enumerations)处理菜单选项，用 [`flags`](docs/reed.md#flags)组合和检查整数掩码。[有类型的 `form` 引用](docs/reed.md#typed-form-references)在每次读取时查询插件记录，结果可以为 `none`。
+
 ## 常用命令
 
 | 命令                         | 用途                                      |

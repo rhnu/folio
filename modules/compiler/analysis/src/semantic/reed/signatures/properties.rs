@@ -31,6 +31,8 @@ impl<'a> Collector<'a, '_> {
         // Uninitialized automatic storage already requires a nullable type.
         if write == Some(Access::Export) && (!auto || property.initializer.is_some()) {
             self.exported_input(&property.ty, &ty);
+        } else if editor || access == Access::Export {
+            self.check_external_type(&property.ty, &ty);
         }
         let initial_literal = if auto {
             self.storage(at, &ty, property.initializer.as_ref())

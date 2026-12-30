@@ -359,6 +359,111 @@ fn pattern_bindings_keep_rest_position_and_source_ranges() {
 }
 
 #[test]
+fn typed_declarations_keep_variant_values_and_form_operands_located() {
+    let text = r#"module Shared;
+        pub enum Channel: Int { All = -1, First = 0, }
+        flags Mode: Int { Read = 1, Write = 2 }
+        form Reward: Spell = "奖品.esp" /* local */ @ 0x951;
+        fn Has(flags: Mode, form: Form?) => flags & Mode.Read | Mode.Write == flags;
+    "#;
+    let parsed = checked(text);
+    let members = &parsed.fragments[0].members;
+    let MemberKind::Enum {
+        flags: false,
+        base,
+        variants,
+    } = &members[0].kind
+    else {
+        panic!()
+    };
+    assert_eq!(base.name.text, "Int");
+    assert_eq!(variants[0].name.text, "All");
+    let range = variants[0].value.range;
+    assert_eq!(&text[range.start..range.end], "-1");
+    assert!(matches!(
+        &members[1].kind,
+        MemberKind::Enum { flags: true, .. }
+    ));
+    let MemberKind::Form { ty, plugin, id } = &members[2].kind else {
+        panic!()
+    };
+    assert_eq!(ty.name.text, "Spell");
+    assert_eq!(&text[plugin.range.start..plugin.range.end], r#""奖品.esp""#);
+    assert_eq!(&text[id.range.start..id.range.end], "0x951");
+    let MemberKind::Function(function) = &members[3].kind else {
+        panic!()
+    };
+    let Body::Expr(expr) = &function.body else {
+        panic!()
+    };
+    let ExprKind::Binary { op, left, .. } = &expr.kind else {
+        panic!()
+    };
+    assert_eq!(op, "==");
+    let ExprKind::Binary { op, left, .. } = &left.kind else {
+        panic!()
+    };
+    assert_eq!(op, "|");
+    assert!(matches!(&left.kind, ExprKind::Binary { op, .. } if op == "&"));
+}
+
+#[test]
+fn match_keeps_alternatives_distinct_from_combined_masks_and_preserves_exits() {
+    let source = r"script Menu;
+        fn Select() {
+            match Read() {
+                a | b => total += 1,
+                c => { Reset(); }
+                d => break,
+                e => continue,
+                _ => return,
+            }
+            match flags { (Bits.A | Bits.B) => 3, _ => { 0 } }
+        }";
+    let parsed = checked(source);
+    let MemberKind::Function(function) = &parsed.fragments[0].members[0].kind else {
+        panic!()
+    };
+    let Body::Block(block) = &function.body else {
+        panic!()
+    };
+    let StmtKind::Expr(statement) = &block.statements[0].kind else {
+        panic!()
+    };
+    let ExprKind::Match { subject, arms } = &statement.kind else {
+        panic!()
+    };
+    assert!(matches!(subject.kind, ExprKind::Call { .. }));
+    assert_eq!(arms[0].patterns.len(), 2);
+    assert!(matches!(&arms[0].body.statements[0].kind, StmtKind::Assign { op, .. } if op == "+="));
+    assert!(matches!(
+        &arms[1].body.statements[0].kind,
+        StmtKind::Expr(_)
+    ));
+    assert!(matches!(&arms[2].body.statements[0].kind, StmtKind::Break));
+    assert!(matches!(
+        &arms[3].body.statements[0].kind,
+        StmtKind::Continue
+    ));
+    assert_eq!(arms[4].patterns, []);
+    assert!(matches!(
+        &arms[4].body.statements[0].kind,
+        StmtKind::Return(None)
+    ));
+    let ExprKind::Match { arms, .. } = &block.tail.as_ref().unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(arms[0].patterns.len(), 1);
+    assert!(matches!(&arms[0].patterns[0].kind, ExprKind::Binary { op, .. } if op == "|"));
+    for arm in arms {
+        assert!(matches!(
+            &arm.body.tail.as_ref().unwrap().kind,
+            ExprKind::Literal(_)
+        ));
+    }
+}
+
+#[test]
 fn malformed_input_retains_later_members_and_fragments() {
     let text = "script A { fn F() { let i = ; } fn G() {} }\nscript B { } /*";
     let parsed = parse(text);
@@ -399,6 +504,15 @@ fn malformed_input_retains_later_members_and_fragments() {
         "script X; fn F() { if let [a,, b] = items {} }",
         "script X; fn F() { if let x items {} }",
         "script X; fn F() { var [x] = items else { return; }; }",
+        "script X; enum X: Int { A, B = 1 }",
+        "script X; flags Bits { A = 1 }",
+        r#"script X; form X: Spell = "File.esp" 0x800;"#,
+        "script X; fn F() => match x { a | _ => 1 };",
+        "script X; fn F() => match x { _ | a => 1 };",
+        "script X; fn F() => match x { a | => 1, };",
+        "script X; fn F() => match x { a => 1 b => 2 };",
+        "script X; fn F() => match x { a => , };",
+        "script X; fn F() => match x { a, b => 1 };",
         r#"script X; fn F() => $"{}";"#,
         r#"script X; fn F() => $"oops }";"#,
         r#"script X; fn F() => $"{x";"#,
@@ -420,6 +534,11 @@ fn nesting_recovery_is_local_to_the_offending_expression() {
         format!("x{}", ".y".repeat(levels)),
         format!("{}1{}", "{".repeat(levels), "}".repeat(levels)),
         format!("{}1{}", "if x {".repeat(levels), "}".repeat(levels)),
+        format!(
+            "{}1{}",
+            "match x { _ => ".repeat(levels),
+            "}".repeat(levels)
+        ),
         format!("{}1{}", "[".repeat(levels), "]".repeat(levels)),
         format!("{}1{}", "$\"{".repeat(levels), "}\"".repeat(levels)),
     ] {

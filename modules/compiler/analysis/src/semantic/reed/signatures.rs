@@ -28,6 +28,7 @@ impl Program<'_> {
             checkpoint(cancelled)?;
             prepare_part(world, part, &mut facts);
         }
+        self.enumerations(world, &mut facts, cancelled)?;
         self.constants(world, &mut facts, cancelled)?;
         // Ancestor signatures and the empty state must be available before
         // checking override and state contracts. A cycle is diagnosed by the
@@ -75,6 +76,7 @@ impl Program<'_> {
                 }
             }
         }
+        self.forms(world, &mut facts, cancelled)?;
         for &part in &self.parts {
             check_imports(world, part, &mut facts);
         }
@@ -193,7 +195,7 @@ fn check_imports(world: &World, part: Part<'_>, facts: &mut Facts) {
             facts.conflict(
                 part.at(member),
                 "reed.inaccessible-import",
-                "only accessible constants and global functions can be imported",
+                "only accessible global functions, constants, enums and forms can be imported",
                 entry.info.definition,
             );
         }
@@ -279,8 +281,12 @@ pub(super) fn insert(
         );
         return false;
     }
-    if entry.runtime() == name {
-        let collides = |other: &&Entry| other.runtime().eq_ignore_ascii_case(name);
+    if entry.runtime_name() == Some(name) {
+        let collides = |other: &&Entry| {
+            other
+                .runtime_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        };
         let previous = if let Some(state) = state {
             names
                 .states
@@ -336,7 +342,9 @@ impl<'a> Collector<'a, '_> {
                 self.field(member, binding);
             },
             ast::MemberKind::State(_) => self.state(member),
-            ast::MemberKind::Binding(_) => {},
+            ast::MemberKind::Binding(_)
+            | ast::MemberKind::Enum { .. }
+            | ast::MemberKind::Form { .. } => {},
         }
         if start == self.facts.diagnostics.len() {
             return;
@@ -363,8 +371,27 @@ impl<'a> Collector<'a, '_> {
         )
     }
 
+    /// The VM has no enum tag. Keep unchecked external integers out of the
+    /// closed domain used to prove match exhaustiveness.
+    fn check_external_type(&mut self, node: &ast::TypeRef, ty: &Type) {
+        let ty = super::base(ty);
+        let element = if let Type::Array(inner) = ty {
+            inner.as_ref()
+        } else {
+            ty
+        };
+        if matches!(element, Type::Enum { .. }) {
+            self.facts.error(
+                span(self.part.file, node.range),
+                "reed.enum-abi",
+                "use Int for enum or flags values at a Papyrus interface",
+            );
+        }
+    }
+
     /// A Papyrus caller may supply None even when all Reed callers pass a value.
     fn exported_input(&mut self, node: &ast::TypeRef, ty: &Type) {
+        self.check_external_type(node, ty);
         if matches!(ty, Type::Script(_) | Type::Array(_)) {
             self.facts.error(
                 span(self.part.file, node.range),
@@ -415,6 +442,13 @@ impl<'a> Collector<'a, '_> {
                 at,
                 "reed.storage-outside-script",
                 "only a script declaration can add instance storage",
+            );
+        }
+        if initializer.is_none() && !self.world.permits_zero(ty) {
+            self.facts.error(
+                at,
+                "reed.enum-initializer",
+                "this enum has no zero member. Provide an explicit initializer",
             );
         }
         if initializer.is_none() && matches!(ty, Type::Script(_) | Type::Array(_)) {

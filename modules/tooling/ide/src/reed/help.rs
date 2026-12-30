@@ -16,22 +16,29 @@ pub(crate) fn completion(word: &str) -> Option<String> {
     Some(entry.description.into())
 }
 
-/// Only the first get/set in an accessor introduces it. The parameter in
-/// set(get) is an ordinary identifier, even though both tokens share a parent.
-fn accessor(token: &SyntaxToken, parent: &SyntaxNode) -> bool {
-    parent.kind() == K::Accessor
-        && matches!(token.text(), "get" | "set")
+pub(crate) const MEMBER_KEYWORDS: &[&str] = &["enum", "flags", "form"];
+
+/// A declaration name can itself be a contextual word, as in form form or set(get).
+fn introducer(token: &SyntaxToken, parent: &SyntaxNode) -> bool {
+    let words: &[&str] = match parent.kind() {
+        K::Accessor => &["get", "set"],
+        K::FormDecl | K::EnumDecl => MEMBER_KEYWORDS,
+        _ => return false,
+    };
+    words.contains(&token.text())
         && parent
             .children_with_tokens()
             .filter_map(SyntaxElement::into_token)
-            .find(|t| matches!(t.text(), "get" | "set"))
+            .find(|t| words.contains(&t.text()))
             .is_some_and(|name| name == *token)
 }
 
 pub(super) fn keyword(token: &SyntaxToken, parent: &SyntaxNode) -> bool {
     parent.kind() != K::Annotation
         && !matches!(token.text(), "none" | "true" | "false")
-        && (folio_reed::is_keyword(token.text()) || accessor(token, parent))
+        && (folio_reed::is_keyword(token.text())
+            || introducer(token, parent)
+            || (token.text() == "_" && parent.kind() == K::MatchPattern))
 }
 
 /// A nullable guard, array pattern and plain local all start with let.
@@ -55,9 +62,11 @@ fn identifier(token: &SyntaxToken, parent: &SyntaxNode) -> Option<catalog::Entry
         },
         ("as", K::ImportDecl) => Some(catalog::alias()),
         ("rev", K::MemberExpr) if super::loop_source(parent) => Some(catalog::reverse()),
-        ("Int" | "Float" | "Bool" | "String", K::TypeRef) => catalog::word(text),
-        _ if accessor(token, parent) => catalog::accessor(text),
-        _ if folio_reed::is_keyword(text) => catalog::word(text),
+        ("Int" | "Float" | "Bool" | "String", K::TypeRef) | ("true" | "false" | "none", _) => {
+            catalog::word(text)
+        },
+        ("get" | "set", K::Accessor) if introducer(token, parent) => catalog::accessor(text),
+        _ if keyword(token, parent) => catalog::word(text),
         _ => None,
     }
 }

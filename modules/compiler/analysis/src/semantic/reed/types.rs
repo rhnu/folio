@@ -13,7 +13,7 @@ pub(super) fn foreign(ty: &Type) -> Type { nullable(ty.clone()) }
 pub(super) fn display(ty: &Type) -> String {
     match ty {
         Type::Nullable(inner) => format!("{}?", display(inner)),
-        Type::Script(name) => name.clone(),
+        Type::Script(name) | Type::Enum { name, .. } => name.clone(),
         Type::Array(element) => format!("{}[]", display(element)),
         Type::None => "none".into(),
         Type::Error => "<unresolved>".into(),
@@ -35,27 +35,43 @@ pub(super) fn check_type(
         "Float" => Type::Float,
         "String" => Type::String,
         text => {
-            let name = match scope.imports.get(text) {
-                Some(Import::Owner(owner)) => owner,
-                _ => text,
-            };
-            let Some(script) = world.exact_script(name) else {
-                facts.error(
+            if let Some(entry) = world
+                .value(scope, None, text)
+                .filter(|e| matches!(e.symbol, Symbol::Enum { .. }))
+            {
+                if !entry.visible(&scope.owner) {
+                    facts.conflict(
+                        at,
+                        "reed.inaccessible-member",
+                        "this enumeration is private",
+                        entry.info.definition,
+                    );
+                }
+                facts.reference(at, &entry);
+                entry.info.ty
+            } else {
+                let name = match scope.imports.get(text) {
+                    Some(Import::Owner(owner)) => owner,
+                    _ => text,
+                };
+                let Some(script) = world.exact_script(name) else {
+                    facts.error(
+                        at,
+                        "reed.unknown-type",
+                        format!("unknown type {name} (spelling is case-sensitive)"),
+                    );
+                    return Type::Error;
+                };
+                let ty = Type::Script(script.name.clone());
+                facts.record(
                     at,
-                    "reed.unknown-type",
-                    format!("unknown type {name} (spelling is case-sensitive)"),
+                    Symbol::Script(script.name.clone()),
+                    ty.clone(),
+                    script.definition,
+                    false,
                 );
-                return Type::Error;
-            };
-            let ty = Type::Script(script.name.clone());
-            facts.record(
-                at,
-                Symbol::Script(script.name.clone()),
-                ty.clone(),
-                script.definition,
-                false,
-            );
-            ty
+                ty
+            }
         },
     };
     if node.array {
@@ -77,7 +93,10 @@ pub(super) fn check_type(
 
 pub(super) fn assignable(world: &World, from: &Type, to: &Type) -> bool {
     match (from, to) {
-        (Type::Error | Type::Never, _) | (_, Type::Error) | (Type::None, Type::Nullable(_)) => true,
+        (Type::Error | Type::Never, _)
+        | (_, Type::Error)
+        | (Type::None, Type::Nullable(_))
+        | (Type::Enum { .. }, Type::Int) => true,
         (Type::Nullable(inner), Type::Nullable(expected)) => {
             super::super::assignable(world, inner, expected)
         },
@@ -85,6 +104,13 @@ pub(super) fn assignable(world: &World, from: &Type, to: &Type) -> bool {
         (_, Type::Nullable(inner)) => super::super::assignable(world, from, inner),
         _ => super::super::assignable(world, from, to),
     }
+}
+
+pub(super) fn castable(world: &World, from: &Type, to: &Type) -> bool {
+    matches!(
+        (from, to),
+        (Type::Enum { .. }, Type::Int | Type::String) | (Type::Int, Type::Enum { flags: true, .. })
+    ) || super::super::castable(world, from, to)
 }
 
 /// Choose a join type independently of which branch was written first.
