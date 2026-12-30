@@ -117,6 +117,21 @@ script Meter {
 
 Use `@editor` on a writable automatic property to preserve its name and make it configurable in the Creation Kit. This annotation is independent of source visibility. The runtime property name stays reserved in descendants of either language, even with different capitalization or a private parent property. Other properties are hidden from the editor. The compiler enforces access using project declarations. A PEX file alone cannot describe all three access levels or prevent name-based calls in the game.
 
+### Preserving field names
+
+Reed normally generates an internal name for each private field. When porting a Papyrus variable such as `Bool isBusy`, use `@unmangled` to keep the exact field name in PEX so existing saves can still refer to it.
+
+```text
+script Station : Quest {
+    @unmangled
+    var isBusy: Bool;
+}
+```
+
+The annotation applies to instance `var` and `let` declarations in a primary `script`. The field stays private. Its name must be a valid Papyrus identifier and pass Skyrim's case-insensitive name checks. For example, two unmangled fields named `isBusy` and `IsBusy` in one script conflict.
+
+Keep the owning script, field spelling and type consistent with the old PEX. Adding or removing the annotation changes the storage name. Renaming an annotated field also changes it. See [saved variables and running functions](papyrus/runtime.md#instance-and-member-changes) for the limits of save compatibility.
+
 ## Expressions and types
 
 ```text

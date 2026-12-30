@@ -216,7 +216,10 @@ fn runtime_symbol(
     let name = &member.name.text;
     let runtime = if let Some(parent) = inherited {
         parent.runtime().to_owned()
-    } else if access == Access::Export || member.modifiers.annotated("editor") {
+    } else if access == Access::Export
+        || member.modifiers.annotated("editor")
+        || (namespace == MemberNamespace::Variable && member.modifiers.annotated("unmangled"))
+    {
         name.clone()
     } else {
         internal(owner, name)
@@ -427,7 +430,14 @@ impl<'a> Collector<'a, '_> {
 
     fn field(&mut self, member: &ast::Member, binding: &ast::Binding) {
         let at = self.part.at(&member.name);
-        modifiers(self.part, &member.modifiers, &["private"], &[], self.facts);
+        // Saved instances refer to the storage name independently of source access.
+        modifiers(
+            self.part,
+            &member.modifiers,
+            &["private"],
+            &["unmangled"],
+            self.facts,
+        );
         let Some(node) = &binding.ty else {
             self.facts.error(
                 at,

@@ -31,7 +31,7 @@ To use [Reed syntax](docs/reed.md) alongside Papyrus, add the following table to
 reed = true
 ```
 
-A `.reed` file can declare multiple scripts. Each `script` produces one PEX and owns its storage. An `impl` can add methods in another file. A `module` supplies helpers to its callers. Reed uses braces, case-sensitive names, expression blocks and nullable references. Only exported interfaces are visible to Papyrus. The experimental language may change incompatibly.
+A `.reed` file can declare multiple scripts. Each `script` produces one PEX and owns its storage. An `impl` can add methods in another file. A `module` supplies helpers to its callers. Reed uses braces, case-sensitive names, expression blocks and nullable references. Only exported interfaces are visible to Papyrus. When porting a Papyrus field, use [`@unmangled`](docs/reed.md#preserving-field-names) to keep its storage name in PEX. The experimental language may change incompatibly.
 
 ## Commands
 

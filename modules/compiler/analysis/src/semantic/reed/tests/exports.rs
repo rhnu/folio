@@ -1,3 +1,5 @@
+use folio_hir::{MemberNamespace, Symbol};
+
 use super::{FileId, codes, edit, host, valid};
 
 #[test]
@@ -35,12 +37,84 @@ fn editor_exposure_and_source_access_are_independent() {
     let view = host(&[api]).view();
     valid(&view);
     let hir = view.script("Keeper").unwrap();
-    assert!(matches!(&hir.members[0].symbol,folio_hir::Symbol::Member {name,..} if name=="Owner"));
+    assert!(matches!(&hir.members[0].symbol, Symbol::Member { name, .. } if name == "Owner"));
     assert!(!hir.members[0].flags.iter().any(|f| f == "Hidden"));
     assert!(hir.members[1].flags.iter().any(|f| f == "Hidden"));
     assert_eq!(view.reed_exports()[0].members[0].name, "Quota");
     let bad = host(&["script A; @editor property X: Int => 2;"]).view();
     assert_eq!(codes(&bad, 0), ["reed.editor-property"]);
+}
+
+#[test]
+fn toggling_unmangled_rebinds_private_field_reads_and_writes_in_an_unchanged_impl() {
+    let fields = "script Meter; var isBusy: Bool; let initialValue: Int = 1;";
+    let methods = "impl Meter; fn Reset() { isBusy = initialValue > 0; }";
+    let mut project = host(&[fields, methods]);
+    let original = project.view();
+    valid(&original);
+    let names = |view: &crate::AnalysisView| {
+        view.reed_occurrences(FileId(1))
+            .iter()
+            .filter_map(|usage| match &usage.symbol {
+                Symbol::Member {
+                    namespace: MemberNamespace::Variable,
+                    name,
+                    ..
+                } => Some(name.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let generated = names(&original);
+    assert_eq!(generated.len(), 2);
+    assert!(
+        generated
+            .iter()
+            .all(|n| n != "isBusy" && n != "initialValue")
+    );
+
+    let saved = "script Meter; @unmangled var isBusy: Bool; @unmangled let initialValue: Int = 1;";
+    project.apply_batch([edit(0, 2, saved)]).unwrap();
+    let view = project.view();
+    valid(&view);
+    assert_eq!(names(&view), ["isBusy", "initialValue"]);
+    assert_eq!(view.reed_exports()[0].members, []);
+    project.apply_batch([edit(0, 3, fields)]).unwrap();
+    assert_eq!(names(&project.view()), generated);
+}
+
+#[test]
+fn unmangled_is_limited_to_fields_with_valid_distinct_runtime_names() {
+    for (member, expected) in [
+        ("@unmangled property Value: Int;", "reed.annotation"),
+        ("@unmangled fn Reset() {}", "reed.annotation"),
+        ("@unmangled const Max = 1;", "reed.annotation"),
+        ("@unmangled @unmangled var Count: Int;", "reed.annotation"),
+        ("@unmangled pub var Count: Int;", "reed.modifier"),
+        ("@unmangled var __reed_slot: Int;", "reed.reserved-name"),
+        ("@unmangled var EndIf: Bool;", "reed.export-name"),
+        (
+            "@unmangled var Count: Int; @unmangled var count: Int;",
+            "reed.abi-collision",
+        ),
+    ] {
+        let view = host(&[&format!("script Meter; {member}")]).view();
+        assert_eq!(codes(&view, 0), [expected], "{member}");
+    }
+}
+
+#[test]
+fn unmangled_fields_remain_private_to_their_script() {
+    let view = host(&[
+        "script Meter; @unmangled var Count: Int;",
+        "script Reader; fn Read(m: Meter): Int => m.Count;",
+    ])
+    .view();
+    assert!(
+        codes(&view, 1)
+            .iter()
+            .any(|code| code == "reed.inaccessible-member")
+    );
 }
 
 #[test]
