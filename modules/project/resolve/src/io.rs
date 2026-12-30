@@ -107,16 +107,19 @@ pub struct RootSources {
 
 /// The syntax tools and compiler share one manifest reader, including BOM handling.
 fn read_manifest(
-    path: &Path,
+    start: &Path,
+    explicit: Option<&Path>,
     snapshots: &mut Snapshots,
-) -> Result<folio_project_model::Manifest, LoadError> {
-    let bytes = read_bytes(path, snapshots)?;
+) -> Result<(PathBuf, folio_project_model::Manifest), LoadError> {
+    let path = discover(start, explicit)?;
+    let bytes = read_bytes(&path, snapshots)?;
     let text = std::str::from_utf8(&bytes).map_err(|cause| LoadError::SourceDeclarations {
-        path: path.to_owned(),
+        path: path.clone(),
         reason: format!("manifest is not UTF-8: {cause}"),
     })?;
-    manifest::parse(MANIFEST_FILE, text.strip_prefix('\u{feff}').unwrap_or(text))
-        .map_err(LoadError::Manifest)
+    let manifest = manifest::parse(MANIFEST_FILE, text.strip_prefix('\u{feff}').unwrap_or(text))
+        .map_err(LoadError::Manifest)?;
+    Ok((path, manifest))
 }
 
 /// Read an explicit project's syntax settings without loading SDKs or scanning source files.
@@ -124,16 +127,19 @@ fn read_manifest(
 /// # Errors
 /// Reports an invalid manifest or a missing explicit project.
 pub fn manifest_dialect(path: &Path) -> Result<PapyrusDialect, LoadError> {
-    Ok(editor_manifest(path)?.compilation.dialect)
+    let (_, manifest) = load_manifest(Path::new("."), Some(path))?;
+    Ok(manifest.compilation.dialect)
 }
 
-/// Read a candidate's source root, extensions and dialect without loading its inputs.
+/// Discover and parse one manifest without loading sources or dependencies.
 ///
 /// # Errors
-/// Reports a missing, unreadable or invalid explicit manifest.
-pub fn editor_manifest(path: &Path) -> Result<folio_project_model::Manifest, LoadError> {
-    let path = discover(Path::new("."), Some(path))?;
-    read_manifest(&path, &mut Snapshots::default())
+/// Reports a missing, unreadable or invalid manifest.
+pub fn load_manifest(
+    start: &Path,
+    explicit: Option<&Path>,
+) -> Result<(PathBuf, folio_project_model::Manifest), LoadError> {
+    read_manifest(start, explicit, &mut Snapshots::default())
 }
 
 /// Load only editable sources for tools that do not require dependency APIs.
@@ -145,10 +151,9 @@ pub fn editor_manifest(path: &Path) -> Result<folio_project_model::Manifest, Loa
 /// Panics if a canonical manifest path has no parent directory.
 #[instrument(name = "project.load_root_sources", skip_all, fields(phase = "load"))]
 pub fn load_root_sources(start: &Path, explicit: Option<&Path>) -> Result<RootSources, LoadError> {
-    let path = discover(start, explicit)?;
+    let (path, manifest) = load_manifest(start, explicit)?;
     let base = path.parent().expect("canonical manifest has parent");
     let key = path_key(&path)?;
-    let manifest = read_manifest(&path, &mut Snapshots::default())?;
     validate_workspace_directory(base, &manifest.source_path.value, true)?;
     let mut snapshots = Snapshots::default();
     let inputs = collect_sources(
@@ -460,11 +465,7 @@ fn load_inputs(
     progress: &mut dyn FnMut(LoadProgress<'_>) -> bool,
 ) -> Result<LoadedProject, LoadError> {
     let mut snapshots = Snapshots::default();
-    let manifest = discover(start, explicit).and_then(|path| {
-        let manifest = read_manifest(&path, &mut snapshots)?;
-        Ok((path, manifest))
-    });
-    let (path, manifest) = manifest.inspect_err(|_| {
+    let (path, manifest) = read_manifest(start, explicit, &mut snapshots).inspect_err(|_| {
         let plan = watch::unavailable(start, explicit);
         progress(LoadProgress::Watches {
             plan: &plan,

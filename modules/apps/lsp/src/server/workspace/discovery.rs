@@ -6,7 +6,7 @@ use std::{
 
 use folio_profiles::SourceLanguage;
 use folio_project_model::{DependencyKind, Manifest};
-use folio_project_resolve::io::{MANIFEST_FILE, editor_manifest};
+use folio_project_resolve::io::{MANIFEST_FILE, load_manifest};
 use serde_json::Value;
 
 use crate::{
@@ -41,7 +41,7 @@ struct Layout {
 impl Layout {
     fn read(path: &Path) -> Option<Self> {
         let base = path.parent()?;
-        let manifest = editor_manifest(path)
+        let (_, manifest) = load_manifest(base, Some(path))
             .map_err(|error| {
                 tracing::debug!(?error, ?path, "manifest unavailable for editor discovery");
             })

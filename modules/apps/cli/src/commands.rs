@@ -21,7 +21,7 @@ use folio_papyrus::PapyrusDialect;
 use folio_profiles::SourceLanguage;
 use folio_project_resolve::{
     ResolvedProject,
-    io::{discover, editor_manifest, load_root_sources, manifest_dialect},
+    io::{load_manifest, load_root_sources, manifest_dialect},
     load_and_resolve,
 };
 use tracing::info;
@@ -224,8 +224,7 @@ fn run_command(
         },
         Some(ProjectCommand::Verify { format }) => {
             let cwd = std::env::current_dir().map_err(CliError::CurrentDirectory)?;
-            let path = discover(&cwd, manifest).map_err(CliError::Project)?;
-            editor_manifest(&path).map_err(CliError::Project)?;
+            let (path, _) = load_manifest(&cwd, manifest).map_err(CliError::Project)?;
             let root = path.parent().ok_or_else(|| {
                 CliError::ProjectCreation("manifest has no parent directory".into())
             })?;
