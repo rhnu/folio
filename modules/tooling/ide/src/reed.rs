@@ -283,6 +283,14 @@ fn classify(view: &IdeSnapshot, item: &folio_analysis::ReedOccurrence) -> (Token
     (kind, false)
 }
 
+fn token_range(token: &folio_reed::SyntaxToken) -> TextRange {
+    let range = token.text_range();
+    TextRange {
+        start: usize::from(range.start()),
+        end: usize::from(range.end()),
+    }
+}
+
 pub(crate) fn semantic_tokens(
     view: &IdeSnapshot,
     file: FileId,
@@ -345,7 +353,7 @@ pub(crate) fn semantic_tokens(
     for node in parse
         .syntax()
         .descendants()
-        .filter(|n| matches!(n.kind(), K::TypeRef | K::LocalStmt))
+        .filter(|n| matches!(n.kind(), K::TypeRef | K::LocalStmt | K::ForStmt))
     {
         if view.is_cancelled() {
             return Vec::new();
@@ -357,29 +365,23 @@ pub(crate) fn semantic_tokens(
         let Some(first) = identifiers.next() else {
             continue;
         };
-        let (name, kind, declaration, readonly) = if node.kind() == K::LocalStmt {
-            let Some(name) = identifiers.next() else {
-                continue;
-            };
-            (name, Token::Variable, true, first.text() != "var")
-        } else {
+        if node.kind() == K::TypeRef {
             let kind = if matches!(first.text(), "Int" | "Bool" | "Float" | "String") {
                 Token::Type
             } else {
                 Token::Class
             };
-            (first, kind, false, false)
-        };
-        let range = name.text_range();
-        add(
-            TextRange {
-                start: usize::from(range.start()),
-                end: usize::from(range.end()),
-            },
-            kind,
-            declaration,
-            readonly,
-        );
+            add(token_range(&first), kind, false, false);
+        } else {
+            for name in identifiers.take_while(|t| !matches!(t.text(), "in" | "else")) {
+                add(
+                    token_range(&name),
+                    Token::Variable,
+                    true,
+                    first.text() != "var",
+                );
+            }
+        }
     }
     tokens.into_values().collect()
 }

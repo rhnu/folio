@@ -5,7 +5,7 @@ use folio_hir::{
 };
 use folio_source::SourceSpan;
 
-use super::{Builder, Effect};
+use super::{Builder, Effect, LoopTargets};
 use crate::{BlockId, Local, Op, Operand, Place, Rvalue, Storage, Terminator};
 
 impl Builder<'_> {
@@ -127,17 +127,22 @@ impl Builder<'_> {
                 span,
                 condition,
                 body,
-            } => {
-                let header = self.flow.loop_header(*span);
-                let Some((selected, end)) = self.fork(*condition) else {
+            } => self.while_loop(*span, *condition, body),
+            Statement::Break(span) | Statement::Continue(span) => {
+                let Some(targets) = &self.loop_targets else {
+                    self.issue(
+                        "lowering.invalid-loop-transfer",
+                        "loop transfer outside a loop body",
+                        *span,
+                    );
                     return;
                 };
-                self.flow.enter(selected);
-                self.statements(body);
-                if self.flow.is_open() {
-                    self.flow.terminate(Terminator::Goto(header), *span);
-                }
-                self.flow.enter(end);
+                let target = if matches!(statement, Statement::Break(_)) {
+                    targets.end
+                } else {
+                    targets.header
+                };
+                self.flow.terminate(Terminator::Goto(target), *span);
             },
             Statement::Error(span) => self.issue(
                 "lowering.invalid-statement",
@@ -145,6 +150,21 @@ impl Builder<'_> {
                 *span,
             ),
         }
+    }
+
+    fn while_loop(&mut self, span: SourceSpan, condition: ExprId, body: &[StmtId]) {
+        let header = self.flow.loop_header(span);
+        let Some((selected, end)) = self.fork(condition) else {
+            return;
+        };
+        self.flow.enter(selected);
+        let outer = self.loop_targets.replace(LoopTargets { header, end });
+        self.statements(body);
+        self.loop_targets = outer;
+        if self.flow.is_open() {
+            self.flow.terminate(Terminator::Goto(header), span);
+        }
+        self.flow.enter(end);
     }
 
     fn assignment(

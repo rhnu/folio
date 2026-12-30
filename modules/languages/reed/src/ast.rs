@@ -164,6 +164,14 @@ pub enum StmtKind {
         condition: Expr,
         body: Block,
     },
+    For {
+        index: Option<Name>,
+        item: Name,
+        iterable: Expr,
+        body: Block,
+    },
+    Break,
+    Continue,
     Expr(Expr),
 }
 
@@ -186,6 +194,14 @@ pub enum ExprKind {
     Name(Name),
     /// Raw text, including quotes, numeric prefixes or the keywords true, false and none.
     Literal(String),
+    /// Literal chunks have ordinary string spelling after decoding doubled braces.
+    /// Each expression keeps its original byte range, excluding the delimiters.
+    Interpolated(Vec<Expr>),
+    Array(Vec<Expr>),
+    Range {
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
     Unary {
         op: String,
         operand: Box<Expr>,

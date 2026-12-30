@@ -33,6 +33,8 @@ reed = true
 
 一个 `.reed` 文件可以声明多个脚本。每个 `script` 对应一份 PEX，并声明该脚本的实例存储。`impl` 可以从其他文件补充方法，`module` 为调用方提供工具函数。Reed 使用大括号，名称区分大小写，支持块表达式和可空引用。Papyrus 只能访问显式导出的接口。迁移 Papyrus 实例字段时，可以用 [`@unmangled`](docs/reed.md#preserving-field-names) 保留它在 PEX 中的存储名。Reed 仍处于实验阶段，后续版本可能引入不兼容的改动。
 
+Reed 支持[数组字面量和字符串插值](docs/reed.md#array-literals-and-interpolation)。用 [`for` 循环](docs/reed.md#iteration)可以正序或逆序遍历数组和整数范围。`for` 和 `while` 都支持 `break` 和 `continue`。
+
 ## 常用命令
 
 | 命令                         | 用途                                      |

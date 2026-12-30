@@ -16,6 +16,8 @@ mod calls;
 mod control;
 mod expression;
 mod inference;
+mod literals;
+mod loops;
 mod places;
 mod statements;
 
@@ -54,6 +56,8 @@ struct Binder<'a> {
     locals: BTreeMap<String, Local>,
     declarations: Vec<DeclarationFact>,
     flow: Flow,
+    /// Facts common to the condition's false edge and every break in this loop.
+    loop_exit: Option<Flow>,
     temporary: usize,
     cancelled: &'a dyn Fn() -> bool,
     interrupted: bool,
@@ -177,6 +181,7 @@ impl<'a> Binder<'a> {
             locals: BTreeMap::new(),
             declarations: Vec::new(),
             flow: Flow::default(),
+            loop_exit: None,
             temporary: 0,
             cancelled,
             interrupted: false,
@@ -243,8 +248,8 @@ impl<'a> Binder<'a> {
 
     fn implementation(&mut self, source: Implementation<'_>) -> ExprId {
         match source {
-            Implementation::Expression(expr) => self.expr(expr),
-            Implementation::Block(block) => self.block(block),
+            Implementation::Expression(expr) => self.expr_expected(expr, Some(&self.member.ty)),
+            Implementation::Block(block) => self.block_expected(block, Some(&self.member.ty)),
         }
     }
 

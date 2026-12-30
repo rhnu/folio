@@ -57,6 +57,62 @@ fn target_checks_reject_an_out_of_range_size_at_its_literal_even_with_an_invalid
 }
 
 #[test]
+fn reed_literal_length_uses_the_target_allocation_limit() {
+    for n in [128, 129] {
+        let items = vec!["1"; n].join(",");
+        let source = format!("script S; fn Items(): Int[] => [{items}];");
+        let project = crate::tests::with_reed_sources(&[("S", &source)]);
+        let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+        let issues = check_target(&snapshot, &|| false).unwrap();
+        if n == 128 {
+            assert!(issues.is_empty(), "{issues:?}");
+        } else {
+            assert!(
+                issues.iter().any(|issue| issue.code == "target.array-size"),
+                "{issues:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reed_iteration_and_literal_inputs_run_once_in_written_order() {
+    use folio_skyrim_ir::Op;
+    let source = r#"script S;
+        export native fn Read(id: Int): Int;
+        export fn Run() {
+            let label = $"{Read(1)} / {Read(2)}";
+            for (i, value) in [Read(3), Read(4)].rev() {
+                if value == i { continue; }
+                break;
+            }
+            for k in (Read(5)..Read(6)).rev() { if k == 0 { break; } }
+        }"#;
+    let project = crate::tests::with_reed_sources(&[("S", source)]);
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let mut calls = Vec::new();
+    let (_, issues) = analyze(&snapshot, &|| false, |_, _, script| {
+        for function in script.functions.iter().filter(|f| f.name == "Run") {
+            for block in &function.blocks {
+                for instruction in &block.instructions {
+                    if let Op::CallMethod { name, args, .. } = &instruction.op
+                        && name == "Read"
+                    {
+                        calls.extend_from_slice(args);
+                    }
+                }
+            }
+        }
+    })
+    .unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(
+        calls,
+        (1..=6).map(folio_skyrim_ir::Value::Int).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn one_primary_file_can_emit_two_independent_scripts_and_include_a_separate_impl() {
     let project = crate::tests::with_reed_sources(&[
         (

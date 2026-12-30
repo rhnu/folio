@@ -76,7 +76,7 @@ A complete recovery can still need declarations, a compatible dependency set and
 
 [Formatter selection](../../modules/tooling/format/src/lib.rs) uses the language of each source. Both formatters operate on lossless syntax without requiring complete dependency APIs or a successful semantic build. Papyrus style uses four-space indentation, basic token spacing, and a final newline. It preserves existing blank lines, each line's existing newline style, comments, string contents, and keyword and identifier spelling.
 
-The [Reed formatter](../../modules/tooling/format/src/reed.rs) uses brace and expression context to indent blocks and space operators. It respects comment and string contents and uses the source's newline convention when inserting breaks. A syntax error in either language stops formatting.
+The [Reed formatter](../../modules/tooling/format/src/reed.rs) uses brace and expression context to indent blocks and space operators. It preserves comments and literal text, formats expressions inside interpolated strings and follows the source's newline convention when inserting breaks. A syntax error in either language stops formatting.
 
 Each candidate is parsed again and checked against the original non-whitespace tokens. The CLI checks all candidates and their original bytes before writing. It preserves the UTF-8 BOM, stages each complete file beside its destination, checks the displaced original and uses a hard link to install only if the destination is still vacant. A conflict stops the batch. If the original cannot be restored safely, the error identifies its recovery path. Earlier successful writes are retained.
 

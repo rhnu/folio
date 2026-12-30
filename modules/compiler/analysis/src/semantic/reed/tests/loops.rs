@@ -1,0 +1,106 @@
+use super::{FileId, Type, codes, host, valid};
+
+#[test]
+fn iteration_preserves_nullable_slots_and_scopes_bindings_to_the_body() {
+    let source = "script Actor;
+        fn Seen(index: Int, found: Actor) {}
+        fn Scan(input: Actor[]?) {
+            let actors = input else { return; };
+            for (i, slot) in actors.rev() {
+                let found = slot else { continue; };
+                Seen(i, found);
+            }
+            for slot in actors {
+                if slot == none { break; }
+                Seen(0, slot);
+            }
+            for offset in (1..actors.Length).rev() {
+                for i in 0..offset {
+                    if i == 2 { break; }
+                }
+                continue;
+            }
+        }";
+    let view = host(&[source]).view();
+    valid(&view);
+    let file = FileId(0);
+    assert_eq!(
+        view.type_at(file, source.find("i, slot").unwrap()),
+        Some(Type::Int)
+    );
+    assert_eq!(
+        view.type_at(file, source.find("slot)").unwrap()),
+        Some(Type::Nullable(Box::new(Type::Script("Actor".into()))))
+    );
+    assert_eq!(
+        view.definition(file, source.rfind("slot").unwrap())
+            .unwrap()
+            .range
+            .start,
+        source.find("slot in actors").unwrap()
+    );
+}
+
+#[test]
+fn invalid_loop_sources_and_transfers_are_rejected() {
+    for (body, diagnostic) in [
+        ("break;", "reed.loop-required"),
+        ("continue;", "reed.loop-required"),
+        ("for i in 1..3 {} break;", "reed.loop-required"),
+        ("for i in 1 {}", "reed.not-iterable"),
+        ("for i in maybe {}", "reed.nullable-receiver"),
+        ("for i in 0..1.5 {}", "reed.type-mismatch"),
+        ("let r = 0..3;", "reed.range-context"),
+        ("for (k, i) in 1..2 {}", "reed.range-index"),
+        ("for (i, i) in [1] {}", "reed.duplicate-loop-binding"),
+        ("for i in [1] { i = 2; }", "reed.immutable"),
+        ("for i in 1..2 {} let y = i;", "reed.unknown-name"),
+        (
+            "var y: Int; for i in 0..n { y = i; } let z = y;",
+            "reed.uninitialized",
+        ),
+        ("for a in [self] { a.Use(); }", "reed.nullable-receiver"),
+    ] {
+        let text = format!("script S; fn Use() {{}} fn F(n: Int, maybe: Int[]?) {{ {body} }}");
+        let issues = codes(&host(&[&text]).view(), 0);
+        assert!(
+            issues.iter().any(|code| code == diagnostic),
+            "{text}: {issues:?}"
+        );
+    }
+}
+
+#[test]
+fn breaks_join_the_condition_exit_and_inner_transfers_stay_local() {
+    let source = "script S; fn Use() {}
+        fn Run(item: S?) {
+            while item == none {
+                for i in 0..5 { break; }
+                continue;
+            }
+            item.Use();
+        }";
+    valid(&host(&[source]).view());
+    let interrupted = source.replace("continue;", "break;");
+    assert!(
+        codes(&host(&[&interrupted]).view(), 0)
+            .iter()
+            .any(|code| code == "reed.nullable-receiver")
+    );
+}
+
+#[test]
+fn a_script_method_named_rev_is_an_ordinary_array_producer() {
+    let source = "script Source;
+        fn rev(): Int[] => [1, 2];
+        fn Run() { for item in self.rev() {} }";
+    let view = host(&[source]).view();
+    valid(&view);
+    assert_eq!(
+        view.definition(FileId(0), source.rfind("rev").unwrap())
+            .unwrap()
+            .range
+            .start,
+        source.find("rev").unwrap()
+    );
+}

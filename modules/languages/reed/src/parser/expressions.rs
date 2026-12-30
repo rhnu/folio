@@ -15,6 +15,7 @@ fn extension(word: &str) -> Option<(K, u8)> {
         "&&" => (K::BinaryExpr, 5),
         "||" => (K::BinaryExpr, 3),
         "??" => (K::BinaryExpr, 1),
+        ".." => (K::RangeExpr, 0),
         _ => return None,
     })
 }
@@ -87,6 +88,10 @@ impl Parser<'_> {
                 value: left,
                 ty: self.type_ref(true),
             },
+            K::RangeExpr => ExprKind::Range {
+                start: left,
+                end: Box::new(self.subexpression(power + 1, remaining)),
+            },
             _ => ExprKind::Binary {
                 left,
                 op: op.into(),
@@ -134,6 +139,8 @@ impl Parser<'_> {
         let node = match word {
             "if" => K::IfExpr,
             "new" => K::NewArrayExpr,
+            "[" => K::ArrayExpr,
+            _ if self.at(K::InterpolationStart) => K::InterpolatedExpr,
             "!" | "+" | "-" => K::UnaryExpr,
             "(" => K::ParenExpr,
             "{" => K::BlockExpr,
@@ -189,6 +196,18 @@ impl Parser<'_> {
         let word = self.text();
         self.bump();
         match node {
+            K::ArrayExpr => {
+                let mut elements = Vec::new();
+                while self.current().is_some() && !self.at(K::RBracket) {
+                    elements.push(self.expression(remaining));
+                    if !self.eat(K::Comma) {
+                        break;
+                    }
+                }
+                self.expect(K::RBracket, "expected ']' after array elements");
+                ExprKind::Array(elements)
+            },
+            K::InterpolatedExpr => self.interpolated(remaining),
             K::NewArrayExpr => {
                 let element = self.type_ref(false);
                 self.expect(K::LBracket, "expected '[' before array length");
@@ -210,6 +229,44 @@ impl Parser<'_> {
                 inner.kind
             },
         }
+    }
+
+    fn interpolated(&mut self, remaining: usize) -> ExprKind {
+        let mut parts = Vec::new();
+        while let Some(token) = self.current() {
+            match token.kind {
+                K::StringChunk => {
+                    let text = token
+                        .text(self.source)
+                        .replace("{{", "{")
+                        .replace("}}", "}");
+                    parts.push(Expr {
+                        kind: ExprKind::Literal(format!("\"{text}\"")),
+                        range: token.range,
+                    });
+                    self.bump();
+                },
+                K::InterpolationOpen => {
+                    self.bump();
+                    parts.push(self.expression(remaining));
+                    if !self.expect(
+                        K::InterpolationClose,
+                        "expected '}' after interpolation expression",
+                    ) {
+                        break;
+                    }
+                },
+                K::Unknown if self.text() == "}" => {
+                    self.unexpected("use '}}' for a literal '}' in an interpolated string");
+                },
+                _ => break,
+            }
+        }
+        self.expect(
+            K::InterpolationEnd,
+            "expected closing quote after interpolated string",
+        );
+        ExprKind::Interpolated(parts)
     }
 
     fn conditional(&mut self, remaining: usize) -> ExprKind {

@@ -5,7 +5,9 @@ use folio_diagnostics::Diagnostic;
 use folio_hir::{ExprId, MemberFact, Symbol, Type};
 use folio_source::SourceSpan;
 
-use crate::{Body, Error, Local, LocalId, Op, Operand, Place, Rvalue, Storage, Terminator, issue};
+use crate::{
+    BlockId, Body, Error, Local, LocalId, Op, Operand, Place, Rvalue, Storage, Terminator, issue,
+};
 
 mod call;
 mod expression;
@@ -28,6 +30,7 @@ pub(super) fn lower(
         slots: HashMap::new(),
         locals: Vec::new(),
         flow: Flow::default(),
+        loop_targets: None,
         interrupted: false,
         errors: Vec::new(),
     };
@@ -75,6 +78,11 @@ pub(super) fn lower(
     })
 }
 
+struct LoopTargets {
+    header: BlockId,
+    end: BlockId,
+}
+
 struct Builder<'a> {
     member: &'a MemberFact,
     body: &'a folio_hir::Body,
@@ -83,6 +91,7 @@ struct Builder<'a> {
     slots: HashMap<Symbol, Storage>,
     locals: Vec<Local>,
     flow: Flow,
+    loop_targets: Option<LoopTargets>,
     interrupted: bool,
     errors: Vec<Diagnostic>,
 }

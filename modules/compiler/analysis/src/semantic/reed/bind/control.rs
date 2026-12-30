@@ -47,12 +47,13 @@ impl Binder<'_> {
         yes: &ast::Block,
         no: Option<&ast::Expr>,
         at: SourceSpan,
+        expected: Option<&Type>,
     ) -> ExprId {
         let test = self.condition(condition);
         self.flow = test.yes;
-        let then_branch = self.block(yes);
+        let then_branch = self.block_expected(yes, expected);
         let yes_flow = std::mem::replace(&mut self.flow, test.no);
-        let else_branch = no.map(|expr| self.expr(expr));
+        let else_branch = no.map(|expr| self.expr_expected(expr, expected));
         let yes_ty = self.ty(then_branch);
         let no_ty = else_branch.map_or(Type::Void, |id| self.ty(id));
         if no_ty == Type::Never {
@@ -227,7 +228,27 @@ impl Binder<'_> {
             }
             return None;
         }
-        let name = format!("__reed_guard_{}", self.temporary);
+        let (store, saved) = self.save(value, "guard");
+        let none = self.literal(at, "none".into());
+        let test = self.push(
+            at,
+            Type::Bool,
+            E::Binary {
+                operator: Op::NotEqual.at(at),
+                left: saved,
+                right: none,
+            },
+            None,
+        );
+        let present = self.push(at, base(&ty).clone(), E::AssumeSome(saved), None);
+        Some((store, test, present))
+    }
+
+    /// Emit the initializer once and reuse a frame-local read in generated HIR.
+    pub(super) fn save(&mut self, value: ExprId, purpose: &str) -> (StmtId, ExprId) {
+        let at = self.nodes[value].span;
+        let ty = self.ty(value);
+        let name = format!("__reed_{purpose}_{}", self.temporary);
         self.temporary += 1;
         let symbol = Symbol::Local {
             owner: Box::new(self.member.symbol.clone()),
@@ -245,7 +266,7 @@ impl Binder<'_> {
         });
         let saved = self.push(
             at,
-            ty.clone(),
+            ty,
             E::Place(Place::Frame),
             Some(Binding {
                 symbol,
@@ -256,19 +277,7 @@ impl Binder<'_> {
                 },
             }),
         );
-        let none = self.literal(at, "none".into());
-        let test = self.push(
-            at,
-            Type::Bool,
-            E::Binary {
-                operator: Op::NotEqual.at(at),
-                left: saved,
-                right: none,
-            },
-            None,
-        );
-        let present = self.push(at, base(&ty).clone(), E::AssumeSome(saved), None);
-        Some((store, test, present))
+        (store, saved)
     }
 
     fn guarded(
@@ -335,7 +344,7 @@ impl Binder<'_> {
         }
         let snapshot = self.snapshot(value);
         let before = self.flow.clone();
-        let other = self.expr(fallback);
+        let other = self.expr_expected(fallback, Some(&self.ty(value)));
         if self.exits(other) {
             self.flow = before;
         } else {
@@ -373,7 +382,7 @@ impl Binder<'_> {
         if let Some(other) = fallback
             && !matches!(yes_ty, Type::Nullable(_))
         {
-            let no = self.expr(other);
+            let no = self.expr_expected(other, Some(&yes_ty));
             if self.exits(no) {
                 self.flow = yes_flow;
             } else if !self.exits(success) {

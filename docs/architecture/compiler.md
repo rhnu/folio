@@ -61,6 +61,10 @@ Analysis checks declaration default values independently of call sites, property
 
 ## Shared control flow
 
+[Reed iteration](../../modules/compiler/analysis/src/semantic/reed/bind/loops.rs) saves the source and bounds in frame locals and constructs a typed HIR loop. Both directions compare the remaining lower and upper bounds before stepping. Forward traversal binds the visible values before incrementing the cursor. Reverse traversal decrements the upper bound before binding. Both advance before entering user code, so a `continue` can always jump to the condition. The binder intersects the normal exit facts with each `break` path. MIR restores the enclosing loop's targets after each nested body.
+
+[Reed literal binding](../../modules/compiler/analysis/src/semantic/reed/bind/literals.rs) reuses array allocation and ordered element stores. An expected array type supplies the slot type when available. Interpolation binds each expression and builds a balanced tree of string additions with explicit conversions. This bounds recursion for long messages and keeps evaluation in source order.
+
 [Shared MIR](../../modules/compiler/mir/src/lib.rs) builds a graph for each non-native callable in a checked script.
 Both languages use the same [expression](../../modules/compiler/mir/src/build/expression.rs)
 and [statement](../../modules/compiler/mir/src/build/statement.rs) rules.

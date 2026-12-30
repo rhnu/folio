@@ -151,6 +151,49 @@ Use `let` for a binding that cannot be reassigned, `var` for a mutable binding a
 - Conditions require `Bool`. The two continuing arms of a value-producing `if` must have a common type. A `return` inside an expression exits the function. Use named arguments such as `Allowed(available = Remaining, amount = 1)`. Arguments run in written order.
 - Use `Int`, `Float`, `Bool`, `String`, script names and one-dimensional arrays such as `Int[]`. Allocate with `new Int[8]`. Skyrim's array length and storage limits still apply. Object array slots may contain `none`.
 
+### Array literals and interpolation
+
+```text
+script Roster;
+
+fn Pair(first: Actor?, second: Actor?): Actor[] => [first, second];
+
+fn Describe(slot: Int, name: String): String =>
+    $"Slot {slot + 1} holds {{ {name} }}";
+```
+
+An array literal allocates a fresh one-dimensional array on each evaluation. Initializers run once, left to right. The Skyrim target accepts 1 through 128 elements, just like `new T[n]`. A destination type can supply the element type, as in `let slots: Actor[] = [none, none];`. Otherwise the elements must have a common type. For example, `[1, 2.5]` infers `Float[]`. Empty literals, nested arrays and untyped lists containing only `none` are invalid.
+
+An interpolated string starts with `$"`. Write an expression inside each pair of braces. Use `{{` and `}}` for literal braces. Expressions run once in written order and follow the same conversion rules as `as String`. A bare `none` and a call with no result cannot be interpolated. Ordinary `+` still requires compatible operands. Array literals and interpolation are runtime expressions for use inside callable bodies.
+
+### Iteration
+
+```text
+script RosterReader;
+
+fn Inspect(input: Actor[]?) {
+    let actors = input else { return; };
+    for (index, slot) in actors.rev() {
+        let actor = slot else { continue; };
+        if actor.IsDead() { break; }
+        Debug.Trace($"Actor {index} is {actor.GetDisplayName()}");
+    }
+}
+
+fn Fill(values: Int[], limit: Int) {
+    for i in 0..values.Length {
+        if i >= limit { break; }
+        values[i] = i;
+    }
+}
+```
+
+- Use `for value in items` for elements or `for (index, value) in items` for zero-based indices and elements. Loop bindings are immutable and visible only inside the body. Object slots remain nullable. Check an absent array before iteration.
+- Reed evaluates the array expression and length once. Each iteration reads the current slot of that array. Writes through aliases to later slots are visible. Reassigning the original variable does not redirect the loop.
+- `for i in start..end` evaluates both `Int` bounds once, from left to right. It includes `start`, excludes `end`, and skips the body if `start >= end`.
+- Use `items.rev()` or `(start..end).rev()` as the loop source to visit the same indices in reverse order. This preserves array indices and allocates no reversed copy. Ranges and this use of `.rev()` are confined to a `for` header.
+- Inside a `for` or `while` body, `break;` leaves the innermost loop and `continue;` starts its next iteration. Either can exit a `let ... else` guard. The words `for`, `in`, `break` and `continue` are reserved.
+
 ### Nullable references
 
 An `Actor[]` holds `Actor?` slots. Both `actors.Find(none)` and `actors.RFind(none)` can locate an empty slot. They also accept an `Actor` or `Actor?` as the search value. The start index is always an `Int`, and arrays of `Int`, `Float`, `Bool` or `String` require a non-null search value. If the array itself can be absent (`Actor[]?`), check it first or use `actors?.Find(none) ?? -1`.

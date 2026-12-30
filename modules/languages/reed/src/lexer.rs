@@ -15,9 +15,10 @@ impl LexToken {
 /// Reserved words are shared by parsing, rename and editor completion.
 /// Accessor names remain contextual within a property.
 pub const KEYWORDS: &[&str] = &[
-    "as", "auto", "const", "else", "event", "export", "false", "fn", "global", "if", "impl",
-    "import", "inline", "let", "module", "native", "new", "none", "override", "parent", "private",
-    "property", "pub", "return", "script", "self", "state", "true", "var", "while",
+    "as", "auto", "break", "const", "continue", "else", "event", "export", "false", "fn", "for",
+    "global", "if", "impl", "import", "in", "inline", "let", "module", "native", "new", "none",
+    "override", "parent", "private", "property", "pub", "return", "script", "self", "state",
+    "true", "var", "while",
 ];
 
 pub fn is_keyword(text: &str) -> bool { KEYWORDS.contains(&text) }
@@ -34,9 +35,33 @@ fn identifier_part(byte: u8) -> bool { byte.is_ascii_alphanumeric() || byte == b
 /// Preserve all original bytes. A line break has no grammatical significance.
 pub fn lex(source: &str) -> Vec<LexToken> {
     let mut result = Vec::new();
+    // One depth per nested interpolated string. Zero reads literal text, one
+    // reads the hole, deeper braces belong to blocks inside the expression.
+    let mut interpolations = Vec::new();
     let mut start = 0;
     while start < source.len() {
-        let (kind, length) = token(&source[start..]);
+        let tail = &source[start..];
+        let (kind, length) = if interpolations.last() == Some(&0) {
+            string_part(tail, &mut interpolations)
+        } else if tail.starts_with("$\"") {
+            interpolations.push(0);
+            (K::InterpolationStart, 2)
+        } else {
+            let (mut kind, length) = token(tail);
+            if let Some(depth) = interpolations.last_mut() {
+                match kind {
+                    K::LBrace => *depth += 1,
+                    K::RBrace => {
+                        *depth -= 1;
+                        if *depth == 0 {
+                            kind = K::InterpolationClose;
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            (kind, length)
+        };
         let end = start + length;
         result.push(LexToken {
             kind,
@@ -45,6 +70,35 @@ pub fn lex(source: &str) -> Vec<LexToken> {
         start = end;
     }
     result
+}
+
+fn string_part(source: &str, depths: &mut Vec<usize>) -> (K, usize) {
+    let mut chars = source.char_indices().peekable();
+    while let Some((offset, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next_if(|(_, next)| !matches!(next, '\n' | '\r'));
+            },
+            '{' | '}' if chars.next_if(|(_, next)| *next == ch).is_some() => {},
+            '"' | '\r' | '\n' | '{' | '}' if offset != 0 => return (K::StringChunk, offset),
+            '"' => {
+                depths.pop();
+                return (K::InterpolationEnd, 1);
+            },
+            '\r' | '\n' => {
+                // Let the parser report the missing quote and recover on the next line.
+                depths.pop();
+                return token(source);
+            },
+            '{' => {
+                *depths.last_mut().expect("inside an interpolated string") = 1;
+                return (K::InterpolationOpen, 1);
+            },
+            '}' => return (K::Unknown, 1),
+            _ => {},
+        }
+    }
+    (K::StringChunk, source.len())
 }
 
 fn token(source: &str) -> (K, usize) {
@@ -74,6 +128,7 @@ fn token(source: &str) -> (K, usize) {
         _ => {},
     }
     let pair = match bytes.get(..2) {
+        Some(b"..") => K::DotDot,
         Some(b"?.") => K::SafeDot,
         Some(b"??") => K::Coalesce,
         Some(b"=>") => K::Arrow,

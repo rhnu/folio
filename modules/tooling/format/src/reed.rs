@@ -199,6 +199,9 @@ fn start_of_item(token: &SyntaxToken) -> Option<K> {
                     | K::AssignStmt
                     | K::ReturnStmt
                     | K::WhileStmt
+                    | K::ForStmt
+                    | K::BreakStmt
+                    | K::ContinueStmt
                     | K::ExprStmt
                     | K::TailExpr
             )
@@ -237,9 +240,20 @@ fn space(left: &SyntaxToken, right: &SyntaxToken) -> bool {
     if b == K::Colon {
         return parent(right) == Some(K::ScriptDecl);
     }
-    if a == K::Question && matches!(b, K::Dot | K::SafeDot) {
-        // A nullable cast followed by an ordinary dot must not become `?.`.
+    if a == K::Question && matches!(b, K::Dot | K::SafeDot | K::DotDot) {
+        // A nullable cast followed by a dot must not become `?.`.
         return true;
+    }
+    if a == K::InterpolationOpen || b == K::InterpolationClose {
+        // Adjacent opening braces in literal text are an escape.
+        return b == K::LBrace || a == K::RBrace;
+    }
+    if matches!(
+        a,
+        K::InterpolationStart | K::StringChunk | K::InterpolationClose | K::DotDot
+    ) || matches!(b, K::InterpolationEnd | K::DotDot)
+    {
+        return false;
     }
     if matches!(
         b,
@@ -253,9 +267,9 @@ fn space(left: &SyntaxToken, right: &SyntaxToken) -> bool {
         return false;
     }
     if b == K::LParen {
-        return parent(right) == Some(K::ParenExpr);
+        return matches!(parent(right), Some(K::ParenExpr | K::ForStmt));
     }
-    b != K::LBracket
+    b != K::LBracket || parent(right) == Some(K::ArrayExpr)
 }
 
 #[cfg(test)]

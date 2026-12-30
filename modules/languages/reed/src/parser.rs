@@ -211,9 +211,18 @@ impl<'a> Parser<'a> {
         let mut open = 0usize;
         while let Some(token) = self.current() {
             match token.kind {
-                K::RBrace | K::RParen | K::RBracket | K::Comma | K::Semicolon if open == 0 => break,
-                K::LBrace | K::LParen | K::LBracket => open += 1,
-                K::RBrace | K::RParen | K::RBracket => open -= 1,
+                K::RBrace
+                | K::RParen
+                | K::RBracket
+                | K::InterpolationClose
+                | K::Comma
+                | K::Semicolon
+                    if open == 0 =>
+                {
+                    break;
+                },
+                K::LBrace | K::LParen | K::LBracket | K::InterpolationOpen => open += 1,
+                K::RBrace | K::RParen | K::RBracket | K::InterpolationClose => open -= 1,
                 _ => {},
             }
             self.bump();

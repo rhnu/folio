@@ -63,18 +63,34 @@ impl Parser<'_> {
                 StmtKind::Return(value)
             },
             "let" | "const" | "var" => self.local(remaining),
-            "while" => {
+            "break" | "continue" => {
+                let (node, transfer) = if self.text() == "break" {
+                    (K::BreakStmt, StmtKind::Break)
+                } else {
+                    (K::ContinueStmt, StmtKind::Continue)
+                };
+                self.begin(node);
+                self.bump();
+                self.expect(K::Semicolon, "expected ';' after loop transfer");
+                transfer
+            },
+            "while" | "for" => {
                 if remaining == 0 {
                     self.nesting_error();
                     return None;
                 }
-                self.begin(K::WhileStmt);
-                self.bump();
                 let siblings = std::mem::take(&mut self.height);
-                let condition = self.expression(remaining - 1);
-                let body = self.block(remaining - 1);
+                let statement = if self.text() == "for" {
+                    self.for_statement(remaining - 1)
+                } else {
+                    self.begin(K::WhileStmt);
+                    self.bump();
+                    let condition = self.expression(remaining - 1);
+                    let body = self.block(remaining - 1);
+                    StmtKind::While { condition, body }
+                };
                 self.height = siblings.max(self.height + 1);
-                StmtKind::While { condition, body }
+                statement
             },
             _ => self.value_statement(remaining, tail)?,
         };
@@ -83,6 +99,31 @@ impl Parser<'_> {
             kind,
             range: self.range(start),
         })
+    }
+
+    fn for_statement(&mut self, remaining: usize) -> StmtKind {
+        self.begin(K::ForStmt);
+        self.bump();
+        let (index, item) = if self.eat(K::LParen) {
+            let index = self.name("expected loop index name");
+            self.expect(K::Comma, "expected ',' between loop bindings");
+            let item = self.name("expected loop item name");
+            self.expect(K::RParen, "expected ')' after loop bindings");
+            (Some(index), item)
+        } else {
+            (None, self.name("expected loop binding"))
+        };
+        if !self.eat_word("in") {
+            self.missing("expected 'in' after loop binding");
+        }
+        let iterable = self.expression(remaining);
+        let body = self.block(remaining);
+        StmtKind::For {
+            index,
+            item,
+            iterable,
+            body,
+        }
     }
 
     fn local(&mut self, remaining: usize) -> StmtKind {

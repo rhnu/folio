@@ -7,6 +7,10 @@ use super::{
 
 impl Binder<'_> {
     pub(super) fn block(&mut self, block: &ast::Block) -> ExprId {
+        self.block_expected(block, None)
+    }
+
+    pub(super) fn block_expected(&mut self, block: &ast::Block, expected: Option<&Type>) -> ExprId {
         let outer = self.locals.clone();
         let end = std::mem::replace(&mut self.block_end, block.range.end);
         let mut statements = Block::new();
@@ -18,7 +22,10 @@ impl Binder<'_> {
             let transfer = self.statement(stmt, &mut statements);
             exits |= transfer;
         }
-        let tail = block.tail.as_ref().map(|expr| self.expr(expr));
+        let tail = block
+            .tail
+            .as_ref()
+            .map(|expr| self.expr_expected(expr, expected));
         let ty = if exits {
             Type::Never
         } else {
@@ -46,7 +53,9 @@ impl Binder<'_> {
                 Statement::Expression(value)
             },
             ast::StmtKind::Return(expr) => {
-                let value = expr.as_ref().map(|e| self.expr(e));
+                let value = expr
+                    .as_ref()
+                    .map(|e| self.expr_expected(e, Some(&self.member.ty)));
                 match (&self.member.ty, value) {
                     (Type::Void, Some(_)) => self.facts.error(
                         at,
@@ -76,26 +85,21 @@ impl Binder<'_> {
                 op_range,
                 value,
             } => self.assignment(stmt, target, op, self.at(*op_range), value),
-            ast::StmtKind::While { condition, body } => {
-                // A second trip through a loop may see a different mutable value.
-                // Stable declarations remain narrowed across the back edge.
-                for local in self.locals.values().filter(|l| l.mutable) {
-                    self.flow.present.remove(&local.declaration.symbol);
-                }
-                let test = self.condition(condition);
-                self.flow = test.yes;
-                let inner = self.block(body);
-                let body = vec![self.nodes.push_stmt(Statement::Expression(inner))];
-                self.flow = test.no;
-                Statement::While {
-                    span: at,
-                    condition: test.value,
-                    body,
-                }
+            ast::StmtKind::While { condition, body } => self.while_loop(at, condition, body),
+            ast::StmtKind::For {
+                index,
+                item,
+                iterable,
+                body,
+            } => {
+                return self.for_loop(at, index.as_ref(), item, iterable, body, statements);
+            },
+            ast::StmtKind::Break | ast::StmtKind::Continue => {
+                self.loop_transfer(at, matches!(stmt.kind, ast::StmtKind::Break))
             },
         };
         let exits = match &value {
-            Statement::Return { .. } => true,
+            Statement::Return { .. } | Statement::Break(_) | Statement::Continue(_) => true,
             Statement::Assignment { target, value, .. } => {
                 self.exits(*target) || self.exits(*value)
             },
@@ -159,7 +163,7 @@ impl Binder<'_> {
                     );
                 }
             } else {
-                let initial = self.expr(expr);
+                let initial = self.expr_expected(expr, declared.as_ref());
                 let id = if let Some(block) = otherwise {
                     self.unwrap_or_exit(initial, block)
                 } else {
@@ -247,7 +251,7 @@ impl Binder<'_> {
             },
         );
         let ty = self.ty(place);
-        let value = self.expr(expr);
+        let value = self.expr_expected(expr, Some(&ty));
         // A diverging receiver has no address. Its evaluation still happens
         // before the index and the right hand side.
         if self.exits(place) && !matches!(self.nodes[place].kind, E::Place(_)) {

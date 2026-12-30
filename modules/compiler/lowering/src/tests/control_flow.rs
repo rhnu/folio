@@ -112,6 +112,62 @@ fn a_loop_retests_its_condition_without_repeating_the_prelude() {
 }
 
 #[test]
+fn nested_transfers_resume_their_own_loop() {
+    // The outer loop ticks once on either side of the inner loop. The inner
+    // loop continues on tick two, then breaks on tick three.
+    let mut body = TestBody::default();
+    let mut tick = || body.method("Tick", Type::Int, vec![], &[]);
+    let before = tick();
+    let probe = tick();
+    let after = tick();
+    let result = tick();
+    let two = body.literal(Type::Int, 2);
+    let again = body.expr(
+        Type::Bool,
+        ExpressionKind::Binary {
+            operator: BinaryOperator::Equal.at(span()),
+            left: probe,
+            right: two,
+        },
+    );
+    let skip = body.nodes.push_stmt(Statement::Continue(span()));
+    let check = body.conditional(again, skip, None);
+    let check = body.nodes.push_stmt(check);
+    let leave = body.nodes.push_stmt(Statement::Break(span()));
+    let condition = body.literal(Type::Bool, true);
+    let outer = Statement::While {
+        span: span(),
+        condition,
+        body: vec![
+            body.nodes.push_stmt(Statement::Expression(before)),
+            body.nodes.push_stmt(Statement::While {
+                span: span(),
+                condition,
+                body: vec![check, leave],
+            }),
+            body.nodes.push_stmt(Statement::Expression(after)),
+            body.nodes.push_stmt(Statement::Break(span())),
+        ],
+    };
+    let mut input = body.program(
+        vec![
+            outer,
+            Statement::Return {
+                span: span(),
+                value: Some(result),
+            },
+        ],
+        Type::Int,
+    );
+    input.language = folio_hir::SourceLanguage::Reed;
+    input.members_mut().push(callable("Tick", Type::Int, true));
+    assert_eq!(
+        support::Machine::run(&support::lower(&input)).0,
+        Value::Int(5)
+    );
+}
+
+#[test]
 fn cancellation_during_lowering_never_returns_partial_mir_or_diagnostics() {
     let mut body = TestBody::default();
     let value = body.literal(Type::Int, 5);

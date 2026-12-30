@@ -36,7 +36,11 @@ pub(super) fn arithmetic(op: Op, ty: &Type) -> bool {
 }
 
 impl Binder<'_> {
-    pub(super) fn expr(&mut self, expr: &ast::Expr) -> ExprId {
+    pub(super) fn expr(&mut self, expr: &ast::Expr) -> ExprId { self.expr_expected(expr, None) }
+
+    /// A destination can supply an array literal's element type. All conversions
+    /// on ordinary expressions still run at the enclosing assignment or join.
+    pub(super) fn expr_expected(&mut self, expr: &ast::Expr, expected: Option<&Type>) -> ExprId {
         use ast::ExprKind as X;
         let at = self.at(expr.range);
         if self.stopped() {
@@ -48,13 +52,20 @@ impl Binder<'_> {
         match &expr.kind {
             X::Error => self.missing(at),
             X::Literal(raw) => self.literal(at, Constant::from(raw.as_str())),
+            X::Array(items) => self.array_literal(items, expected, at),
+            X::Interpolated(parts) => self.interpolate(parts, at),
+            X::Range { .. } => self.error(
+                at,
+                "reed.range-context",
+                "an integer range is only valid as a for loop source",
+            ),
             X::Name(_) | X::Member { .. } | X::Index { .. } => self.place(expr, Access::Read),
-            X::Block(block) => self.block(block),
+            X::Block(block) => self.block_expected(block, expected),
             X::If {
                 condition,
                 then_branch,
                 else_branch,
-            } => self.conditional(condition, then_branch, else_branch.as_deref(), at),
+            } => self.conditional(condition, then_branch, else_branch.as_deref(), at, expected),
             X::Unary { op, operand } => self.unary(expr, op, operand, at),
             X::Binary {
                 left, op, right, ..
@@ -119,25 +130,30 @@ impl Binder<'_> {
                 };
                 self.push(at, target.clone(), E::Cast { value, target }, None)
             },
-            X::NewArray { element, length } => {
-                let element_type =
-                    check_type(self.world, self.scope, self.file, element, &mut self.facts);
-                if matches!(element_type, Type::Nullable(_) | Type::Array(_)) {
-                    self.facts.error(self.at(element.range),"reed.array-element","specify a scalar or script element type. Object array reads already allow none");
-                }
-                let length = self.expr(length);
-                self.coerce(length, &Type::Int);
-                self.push(
-                    at,
-                    Type::Array(Box::new(element_type.clone())),
-                    E::NewArray {
-                        element_type,
-                        length,
-                    },
-                    None,
-                )
-            },
+            X::NewArray { element, length } => self.new_array(element, length, at),
         }
+    }
+
+    fn new_array(&mut self, element: &ast::TypeRef, length: &ast::Expr, at: SourceSpan) -> ExprId {
+        let element_type = check_type(self.world, self.scope, self.file, element, &mut self.facts);
+        if matches!(element_type, Type::Nullable(_) | Type::Array(_)) {
+            self.facts.error(
+                self.at(element.range),
+                "reed.array-element",
+                "specify a scalar or script element type. Object array reads already allow none",
+            );
+        }
+        let length = self.expr(length);
+        self.coerce(length, &Type::Int);
+        self.push(
+            at,
+            Type::Array(Box::new(element_type.clone())),
+            E::NewArray {
+                element_type,
+                length,
+            },
+            None,
+        )
     }
 
     fn unary(&mut self, expr: &ast::Expr, op: &str, operand: &ast::Expr, at: SourceSpan) -> ExprId {

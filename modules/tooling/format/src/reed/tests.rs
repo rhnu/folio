@@ -55,6 +55,18 @@ fn unary_and_binary_operators_brackets_and_parentheses_follow_syntax_roles() {
 }
 
 #[test]
+fn loops_arrays_and_interpolations_use_distinct_delimiters() {
+    let source = r#"script X;fn F(){let xs=[1,2];for(i,x)in xs.rev(){if x==0{continue;}Trace($"{{{i}}}  值={xs[ i ]+1}");break;}for j in ( 0 .. xs.Length ).rev(){xs[j]=j;}}"#;
+    let text = formatted(source);
+    assert!(text.contains("let xs = [1, 2];\n    for (i, x) in xs.rev() {"));
+    assert!(text.contains("if x == 0 { continue; }"));
+    assert!(text.contains("Trace($\"{{{i}}}  值={xs[i] + 1}\");\n        break;"));
+    assert!(text.contains("for j in (0..xs.Length).rev() { xs[j] = j; }"));
+    let nested = formatted(r#"script X;fn G()=>$"{ { 2 } } {if ok{ $"n={i}" }else{"-"}}";"#);
+    assert!(nested.contains(r#"$"{ { 2 } } {if ok { $"n={i}" } else { "-" } }""#));
+}
+
+#[test]
 fn multiline_parameters_and_deliberate_blank_lines_remain_readable() {
     let text = formatted(
         "module M;\n\n\nfn F(\n x:Int,\n y:Int\n):Int=>\n x+y;\n\n\nfn G(){/* note */return;}",

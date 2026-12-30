@@ -73,7 +73,7 @@ pub(in super::super) fn completion_candidates(
         .trim_end();
     let qualifier = before
         .strip_suffix("?.")
-        .or_else(|| before.strip_suffix('.'));
+        .or_else(|| before.strip_suffix('.').filter(|s| !s.ends_with('.')));
     if let Some(fact) = receiver {
         collector.qualified(&fact.ty, fact.receiver_kind())?;
     } else if let Some(source) = qualifier {

@@ -121,7 +121,6 @@ impl Binder<'_> {
         let mut named = false;
         let mut arguments = Vec::with_capacity(args.len());
         for (ordinal, arg) in args.iter().enumerate() {
-            let value = self.expr(&arg.value);
             let location = self.at(arg.range);
             let parameter = if let Some(label) = &arg.label {
                 named = true;
@@ -153,6 +152,8 @@ impl Binder<'_> {
                     None
                 }
             };
+            let expected = parameter.map(|index| &target.parameters[index].1);
+            let value = self.expr_expected(&arg.value, expected);
             if let Some(index) = parameter {
                 let (parameter_name, ty, _) = &target.parameters[index];
                 if std::mem::replace(&mut seen[index], true) {

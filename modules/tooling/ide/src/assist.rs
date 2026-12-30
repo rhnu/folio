@@ -141,7 +141,12 @@ fn reed_completion(
     if let Some(token) = parse.syntax().token_at_offset(offset).right_biased()
         && matches!(
             token.kind(),
-            K::String | K::UnclosedString | K::Comment | K::UnclosedComment
+            K::String
+                | K::StringChunk
+                | K::InterpolationEnd
+                | K::UnclosedString
+                | K::Comment
+                | K::UnclosedComment
         )
     {
         return Ok(Vec::new());
@@ -153,7 +158,7 @@ fn reed_completion(
     let before = text[..replacement.start].trim_end();
     let receiver_end = before
         .strip_suffix("?.")
-        .or_else(|| before.strip_suffix('.'))
+        .or_else(|| before.strip_suffix('.').filter(|s| !s.ends_with('.')))
         .map(|source| source.trim_end().len());
     let script = view.script_at(file, byte);
     let receiver = receiver_end.and_then(|end| {
@@ -176,7 +181,28 @@ fn reed_completion(
         replacement,
         &mut cancellation,
     )?;
-    if receiver_end.is_none() {
+    if receiver_end.is_some()
+        && "rev".starts_with(prefix)
+        && let Ok(end) = before.len().try_into()
+        && let Some(dot) = parse.syntax().token_at_offset(end).left_biased()
+        && can_reverse(&dot, receiver)
+    {
+        result.push(CompletionItem {
+            label: "rev".into(),
+            detail: "Iterate in reverse order".into(),
+            insert_text: if text[replacement.end..].trim_start().starts_with('(') {
+                "rev"
+            } else {
+                "rev()"
+            }
+            .into(),
+            kind: 2,
+            replacement,
+            symbol: None,
+            documentation: None,
+            receiver: None,
+        });
+    } else if receiver_end.is_none() {
         for &word in folio_reed::KEYWORDS {
             if word.starts_with(prefix) && !result.iter().any(|item| item.label == word) {
                 result.push(CompletionItem {
@@ -191,10 +217,33 @@ fn reed_completion(
                 });
             }
         }
-        result.sort_by(|a, b| a.label.cmp(&b.label));
     }
+    result.sort_by(|a, b| a.label.cmp(&b.label));
     checkpoint(cancelled)?;
     Ok(result)
+}
+
+/// A reverse traversal belongs to the loop source. Other array expressions
+/// and receivers inside the loop body have only the ordinary intrinsics.
+fn can_reverse(dot: &folio_reed::SyntaxToken, receiver: Option<&Type>) -> bool {
+    use folio_reed::SyntaxKind as K;
+    let Some(access) = dot.parent().filter(|_| dot.kind() == K::Dot) else {
+        return false;
+    };
+    let parent = access
+        .ancestors()
+        .skip(1)
+        .find(|node| node.kind() != K::CallExpr);
+    if parent.is_none_or(|node| node.kind() != K::ForStmt) {
+        return false;
+    }
+    matches!(receiver, Some(Type::Array(_)))
+        || access.first_child().is_some_and(|node| {
+            node.kind() == K::ParenExpr
+                && node
+                    .first_child()
+                    .is_some_and(|inner| inner.kind() == K::RangeExpr)
+        })
 }
 
 /// Replace the whole ASCII identifier around a valid UTF-8 cursor position.

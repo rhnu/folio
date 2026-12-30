@@ -6,6 +6,8 @@ use crate::{AnalysisHost, AnalysisView, InputEdit, SourceContent, SourceLanguage
 
 mod exports;
 mod inference;
+mod literals;
+mod loops;
 
 fn edit(file: u32, revision: u64, text: &str) -> InputEdit {
     let language = if text.starts_with("ScriptName ") {

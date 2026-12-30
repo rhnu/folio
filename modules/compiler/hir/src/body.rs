@@ -283,5 +283,9 @@ pub enum Statement {
         condition: ExprId,
         body: Block,
     },
+    /// Leave the nearest enclosing loop body.
+    Break(SourceSpan),
+    /// Resume at the nearest enclosing loop's condition.
+    Continue(SourceSpan),
     Error(SourceSpan),
 }

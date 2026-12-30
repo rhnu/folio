@@ -12,6 +12,51 @@ fn sources(roots: &[&str]) -> IdeSnapshot {
     project(roots.iter().map(|source| (*source, SourceLanguage::Reed)))
 }
 
+#[test]
+fn iteration_completion_and_interpolation_references_follow_the_source_scope() {
+    let source = r#"script S; fn Run(values: Int[], count: Int) {
+        for (i, value) in values.rev() { let msg = $"item {i}: {value}"; }
+        for k in 0..count { let size = values.Length; }
+        for j in (0..count).rev() {}
+    }"#;
+    let view = sources(&[source]);
+    let file = FileId(0);
+    let labels = |at| {
+        completion(view.analysis(), file, at, &|| false)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.label)
+            .collect::<Vec<_>>()
+    };
+    for (at, expected) in [
+        (source.find("rev").unwrap(), "rev"),
+        (source.rfind("rev").unwrap(), "rev"),
+        (source.find("..count").unwrap() + 4, "count"),
+        (source.find("{value}").unwrap() + 4, "value"),
+    ] {
+        assert!(
+            labels(at).iter().any(|label| label == expected),
+            "{expected} at {at}"
+        );
+    }
+    assert_eq!(
+        labels(source.find("item").unwrap() + 1),
+        Vec::<String>::new()
+    );
+    let outside = labels(source.find("Length").unwrap());
+    assert!(!outside.iter().any(|label| label == "rev"));
+    let use_site = source.find("{value}").unwrap() + 1;
+    let edits = rename(&view, file, use_site, "amount").unwrap();
+    assert_eq!(edits.len(), 2);
+    assert!(
+        semantic_tokens(&view, file)
+            .iter()
+            .any(|token| token.readonly
+                && token.declaration
+                && token.range.start == source.find("value)").unwrap())
+    );
+}
+
 fn project<'a>(sources: impl IntoIterator<Item = (&'a str, SourceLanguage)>) -> IdeSnapshot {
     let mut host = AnalysisHost::new();
     host.apply_batch(

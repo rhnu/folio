@@ -245,6 +245,86 @@ fn preserve_labels_safe_receivers_and_expression_precedence() {
 }
 
 #[test]
+fn for_bindings_ranges_and_transfers_preserve_source_order() {
+    let parsed = checked(
+        "script X; fn Run() {
+            for (i, item) in [1, 2, 3,].rev() { continue; }
+            for n in -1..size + 2 { break; }
+            for j in (0..size).rev() {}
+        }",
+    );
+    let MemberKind::Function(function) = &parsed.fragments[0].members[0].kind else {
+        panic!()
+    };
+    let Body::Block(block) = &function.body else {
+        panic!()
+    };
+    let StmtKind::For {
+        index: Some(index),
+        item,
+        iterable,
+        body,
+    } = &block.statements[0].kind
+    else {
+        panic!()
+    };
+    assert_eq!((&*index.text, &*item.text), ("i", "item"));
+    assert!(matches!(body.statements[0].kind, StmtKind::Continue));
+    let ExprKind::Call { callee, .. } = &iterable.kind else {
+        panic!()
+    };
+    let ExprKind::Member { receiver, name, .. } = &callee.kind else {
+        panic!()
+    };
+    assert_eq!(name.text, "rev");
+    assert!(matches!(&receiver.kind, ExprKind::Array(items) if items.len() == 3));
+    let StmtKind::For {
+        index: None,
+        iterable,
+        body,
+        ..
+    } = &block.statements[1].kind
+    else {
+        panic!()
+    };
+    let ExprKind::Range { start, end } = &iterable.kind else {
+        panic!()
+    };
+    assert!(matches!(start.kind, ExprKind::Unary { .. }));
+    assert!(matches!(end.kind, ExprKind::Binary { .. }));
+    assert!(matches!(body.statements[0].kind, StmtKind::Break));
+}
+
+#[test]
+fn interpolations_recover_quoted_chunks_and_locate_nested_expressions() {
+    let source = r#"script X; fn F() => $"雪 {{\"{xs[0]}\"}} {if ok { $"{n}" } else { "}" }}";"#;
+    let parsed = checked(source);
+    let MemberKind::Function(function) = &parsed.fragments[0].members[0].kind else {
+        panic!()
+    };
+    let Body::Expr(expr) = &function.body else {
+        panic!()
+    };
+    let ExprKind::Interpolated(parts) = &expr.kind else {
+        panic!()
+    };
+    let [head, value, middle, branch] = parts.as_slice() else {
+        panic!()
+    };
+    assert!(matches!(&head.kind, ExprKind::Literal(raw) if raw == r#""雪 {\"""#));
+    assert_eq!(&source[value.range.start..value.range.end], "xs[0]");
+    assert!(matches!(&middle.kind, ExprKind::Literal(raw) if raw == r#""\"} ""#));
+    let ExprKind::If { then_branch, .. } = &branch.kind else {
+        panic!()
+    };
+    assert!(matches!(
+        then_branch.tail.as_ref().unwrap().kind,
+        ExprKind::Interpolated(_)
+    ));
+    checked(r#"script X; fn F() => $""; fn G() => $"{a /* } */}{b}";"#);
+}
+
+#[test]
 fn malformed_input_retains_later_members_and_fragments() {
     let text = "script A { fn F() { let i = ; } fn G() {} }\nscript B { } /*";
     let parsed = parse(text);
@@ -275,6 +355,15 @@ fn malformed_input_retains_later_members_and_fragments() {
         "script X { fn F() { return 0 } }",
         "script X; @ fn F() { , @ }",
         "impl X { property P: Int { set(next { value = next; }",
+        "script X; fn F() { for (item) in items {} }",
+        "script X; fn F() { for item items {} }",
+        "script X; fn F() { while true { continue } }",
+        "script X; fn F() => [1,,2];",
+        "script X; fn F() => 1..;",
+        r#"script X; fn F() => $"{}";"#,
+        r#"script X; fn F() => $"oops }";"#,
+        r#"script X; fn F() => $"{x";"#,
+        r#"script X; fn F() => $"oops"#,
     ] {
         let result = parse(invalid);
         assert_eq!(result.syntax().text().to_string(), invalid);
@@ -292,6 +381,8 @@ fn nesting_recovery_is_local_to_the_offending_expression() {
         format!("x{}", ".y".repeat(levels)),
         format!("{}1{}", "{".repeat(levels), "}".repeat(levels)),
         format!("{}1{}", "if x {".repeat(levels), "}".repeat(levels)),
+        format!("{}1{}", "[".repeat(levels), "]".repeat(levels)),
+        format!("{}1{}", "$\"{".repeat(levels), "}\"".repeat(levels)),
     ] {
         let text = format!("script A; fn Test() => {deep}; fn After() {{}}");
         let result = parse(&text);
