@@ -58,13 +58,8 @@ impl Scope<'_> {
                 symbol: symbol.clone(),
                 definition,
             };
-            if !self.bind_local(name, local) {
-                self.issue(
-                    "semantic.duplicate-parameter",
-                    format!("duplicate parameter {name}"),
-                    definition,
-                );
-            }
+            // Signature collection already diagnosed duplicate names.
+            self.bind_local(name, local);
             self.declarations.push(DeclarationFact {
                 symbol,
                 ty: parameter.ty.clone(),

@@ -227,7 +227,7 @@ pub(super) fn collect_source_members(
                         property,
                         name: member.name,
                     };
-                    file_analysis.push_member(&node, accessor);
+                    file_analysis.push_member(&node, accessor, &mut world.signature_owners);
                     continue;
                 }
                 register_source_member(
@@ -305,6 +305,7 @@ fn register_source_member(
     file_analysis.push_member(
         node,
         source_member_fact(node, declaration, &script.name, &member),
+        signature_owners,
     );
     if let Some(state) = state {
         script
@@ -355,7 +356,35 @@ impl UnitAnalysis {
         name_span
     }
 
-    fn push_member(&mut self, node: &SyntaxNode, member: MemberFact) {
+    fn push_member(
+        &mut self,
+        node: &SyntaxNode,
+        member: MemberFact,
+        signature_owners: &mut super::HashMap<SourceSpan, SourceSpan>,
+    ) {
+        // Named arguments are part of the signature even when the consumer
+        // compiles a patch without binding the declaring member's body.
+        if member.parameters.len() > 1 {
+            let mut parameters = BTreeMap::new();
+            for parameter in &member.parameters {
+                let first = parameters
+                    .entry(key(&parameter.name))
+                    .or_insert(parameter.span);
+                if *first != parameter.span {
+                    let mut error = diagnostic(
+                        "semantic.duplicate-parameter",
+                        format!("duplicate parameter {}", parameter.name),
+                        parameter.span,
+                    );
+                    error.related.push(RelatedLocation {
+                        span: *first,
+                        message: "previous parameter".into(),
+                    });
+                    signature_owners.insert(parameter.span, member.span);
+                    self.diagnostics.push(error);
+                }
+            }
+        }
         if let Some(text) = folio_papyrus::declaration_documentation(node) {
             Arc::make_mut(&mut self.script.member_documentation)
                 .insert((member.span, member.kind.namespace()), text);

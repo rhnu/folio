@@ -364,6 +364,31 @@ fn papyrus_defaults_from_conflicting_declarations_cannot_enter_a_patch() {
 }
 
 #[test]
+fn named_calls_cannot_use_a_signature_with_duplicate_parameter_names() {
+    let file = host();
+    let project = support::resolve(&support::fixture(
+        "ScriptName Helpers\nFunction F(Int n = 1, Int N = 2) Global\nEndFunction\n",
+        "Helpers",
+    ));
+    let source = "Event OnUpdate()\nHelpers.F(n = 7)\nEndEvent";
+    let issues = replace_member(&project, &file, method(1, 0), source).unwrap_err();
+    let issue = issues
+        .iter()
+        .find(|issue| issue.code == "semantic.duplicate-parameter")
+        .unwrap();
+    let at = issue.primary.unwrap().range;
+    assert_eq!(&source[at.start..at.end], "F");
+    assert_eq!(issue.message.matches("src/Helpers.psc:2:").count(), 2);
+    replace_member(
+        &project,
+        &file,
+        method(1, 0),
+        "Event OnUpdate()\nCount = 1\nEndEvent",
+    )
+    .unwrap();
+}
+
+#[test]
 fn matched_project_declarations_supply_defaults_but_do_not_override_the_host() {
     let file = host();
     let source = "Event OnUpdate()\nAdd()\nEndEvent";
