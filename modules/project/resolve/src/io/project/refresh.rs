@@ -115,6 +115,7 @@ impl ResolvedProject {
             return Ok(Some(self.clone()));
         }
         let mut loaded = self.loaded().clone();
+        let mut syntax = self.syntax.clone();
         for (index, path, bytes) in changed {
             let Some((source_index, source)) = loaded
                 .source_inputs
@@ -138,7 +139,7 @@ impl ResolvedProject {
             else {
                 return Ok(None);
             };
-            *entry = source.source_file(loaded.root.manifest.compilation.dialect);
+            *entry = syntax.disk_file(source, loaded.root.manifest.compilation.dialect);
             loaded.input_snapshots[index] = InputSnapshot::File {
                 path: path.clone(),
                 bytes,
@@ -159,6 +160,7 @@ impl ResolvedProject {
         Ok(Some(Self {
             current: Arc::clone(&disk),
             disk,
+            syntax,
             overlays: Arc::clone(&self.editor.initial),
             editor: Arc::clone(&self.editor),
         }))

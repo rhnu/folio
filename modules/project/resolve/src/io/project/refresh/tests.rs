@@ -62,10 +62,19 @@ fn primary_edits_reselect_dependencies_for_both_open_and_saved_folio_files() {
     assert_eq!(closed.metadata(), disk.metadata());
     assert_eq!(disk.metadata().scripts[0].selected.package.name, "demo");
     let saved = disk
-        .with_source_bytes(BTreeMap::from([(path, Arc::from(edited.as_bytes()))]))
+        .with_source_bytes(BTreeMap::from([(
+            path.clone(),
+            Arc::from(edited.as_bytes()),
+        )]))
         .unwrap()
         .unwrap();
     assert_eq!(saved.metadata(), live.metadata());
+    assert_eq!(saved.folio_source(&path).unwrap().text().as_ref(), edited);
+    assert_eq!(closed.folio_source(&path).unwrap().text().as_ref(), text);
+    assert!(Arc::ptr_eq(
+        disk.folio_source(&path).unwrap().tree(),
+        closed.folio_source(&path).unwrap().tree()
+    ));
     assert_eq!(saved.loaded().source_inputs[0].text.as_ref(), edited);
 }
 

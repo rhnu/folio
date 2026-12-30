@@ -47,9 +47,30 @@ pub struct AnalysisCancelled;
 #[salsa::input]
 struct SourceInput {
     #[returns(clone)]
-    text: Arc<str>,
-    #[returns(copy)]
-    language: SourceLanguage,
+    source: SourceContent,
+}
+
+/// An editor can supply raw text or the exact Folio revision used in selection.
+#[derive(Clone, Debug)]
+pub enum SourceContent {
+    Text(Arc<str>, SourceLanguage),
+    ParsedFolio(folio_dialect::ParsedSource),
+}
+
+impl SourceContent {
+    fn text(&self) -> &Arc<str> {
+        match self {
+            Self::Text(text, _) => text,
+            Self::ParsedFolio(source) => source.text(),
+        }
+    }
+
+    fn language(&self) -> SourceLanguage {
+        match self {
+            Self::Text(_, language) => *language,
+            Self::ParsedFolio(_) => SourceLanguage::Folio,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,7 +99,10 @@ impl Syntax {
 
 #[salsa::tracked]
 fn parsed(db: &dyn salsa::Database, input: SourceInput) -> Syntax {
-    Syntax::new(&input.text(db), input.language(db))
+    match input.source(db) {
+        SourceContent::Text(text, language) => Syntax::new(&text, language),
+        SourceContent::ParsedFolio(source) => Syntax::Folio(Arc::clone(source.tree())),
+    }
 }
 
 #[salsa::tracked]
@@ -103,8 +127,7 @@ pub enum InputEdit {
     Upsert {
         file: FileId,
         revision: Revision,
-        text: Arc<str>,
-        language: SourceLanguage,
+        source: SourceContent,
     },
     Remove {
         file: FileId,
@@ -214,8 +237,7 @@ impl AnalysisHost {
         self.apply_batch([InputEdit::Upsert {
             file,
             revision,
-            text,
-            language: SourceLanguage::Papyrus(dialect),
+            source: SourceContent::Text(text, SourceLanguage::Papyrus(dialect)),
         }])
     }
 
@@ -256,7 +278,7 @@ impl AnalysisHost {
                 InputEdit::Remove { .. } if !self.active.contains_key(&file) => {
                     return Err(InputError::UnknownFile(file));
                 },
-                InputEdit::Upsert { text, .. } if text.len() > u32::MAX as usize => {
+                InputEdit::Upsert { source, .. } if source.text().len() > u32::MAX as usize => {
                     return Err(InputError::TextTooLarge(file));
                 },
                 _ => {},
@@ -271,8 +293,7 @@ impl AnalysisHost {
             let InputEdit::Upsert {
                 file,
                 revision,
-                text,
-                language,
+                source,
             } = edit
             else {
                 continue;
@@ -283,15 +304,13 @@ impl AnalysisHost {
                 .map(|item| item.input)
                 .or_else(|| self.vacant_inputs.pop())
             {
-                if input.text(&self.db).as_ref() != text.as_ref() {
-                    input.set_text(&mut self.db).to(text);
-                }
-                if input.language(&self.db) != language {
-                    input.set_language(&mut self.db).to(language);
+                let old = input.source(&self.db);
+                if old.language() != source.language() || old.text() != source.text() {
+                    input.set_source(&mut self.db).to(source);
                 }
                 input
             } else {
-                SourceInput::new(&self.db, text, language)
+                SourceInput::new(&self.db, source)
             };
             self.active.insert(
                 file,
@@ -344,7 +363,10 @@ impl AnalysisHost {
         } else {
             let empty: Arc<str> = Arc::from("");
             for &input in &self.vacant_inputs[first..] {
-                input.set_text(&mut self.db).to(Arc::clone(&empty));
+                input.set_source(&mut self.db).to(SourceContent::Text(
+                    Arc::clone(&empty),
+                    SourceLanguage::default(),
+                ));
                 // Replace the derived CST and declarations too. Displaced memo
                 // values otherwise survive until a later database write.
                 located_declarations(&self.db, input);
@@ -365,10 +387,11 @@ impl AnalysisHost {
             .iter()
             .map(|(&file, active)| {
                 let syntax = active.view.get_or_init(|| {
+                    let source = active.input.source(&self.db);
                     Arc::new(ViewFile {
                         revision: active.revision,
-                        language: active.input.language(&self.db),
-                        text: active.input.text(&self.db),
+                        language: source.language(),
+                        text: Arc::clone(source.text()),
                         syntax: parsed(&self.db, active.input).clone(),
                         lines: OnceLock::new(),
                         declarations: OnceLock::new(),

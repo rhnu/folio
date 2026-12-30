@@ -13,6 +13,8 @@ use super::{
 };
 
 mod refresh;
+mod syntax;
+pub(super) use syntax::ParsedRoots;
 
 /// The project, declaration environment and source buffers which produced these selections.
 /// A body edit can share both the disk load and the provider selection.
@@ -21,6 +23,7 @@ pub struct ResolvedProject {
     disk: Arc<Selection>,
     current: Arc<Selection>,
     overlays: Arc<BTreeMap<PathBuf, Arc<str>>>,
+    syntax: ParsedRoots,
     editor: Arc<EditorInputs>,
 }
 
@@ -75,8 +78,23 @@ impl LoadedProject {
     }
 
     pub(super) fn resolve_with_buffers(
+        self,
+        buffers: BTreeMap<PathBuf, Arc<str>>,
+    ) -> Result<ResolvedProject, LoadError> {
+        let dialect = self.root.manifest.compilation.dialect;
+        let mut syntax = ParsedRoots::default();
+        for input in &self.source_inputs {
+            if input.language(dialect) == SourceLanguage::Folio {
+                syntax.disk_file(input, dialect);
+            }
+        }
+        self.resolve_editor(buffers, syntax)
+    }
+
+    pub(super) fn resolve_editor(
         mut self,
         buffers: BTreeMap<PathBuf, Arc<str>>,
+        mut syntax: ParsedRoots,
     ) -> Result<ResolvedProject, LoadError> {
         if !buffers.is_empty() {
             let dialect = self.root.manifest.compilation.dialect;
@@ -90,17 +108,18 @@ impl LoadedProject {
                         .get_mut(index)
                         .filter(|entry| entry.path == input.display_path)
                         .ok_or_else(|| LoadError::InputChanged(input.canonical_path.clone()))?;
-                    *entry = input.providers_for(text, dialect);
+                    *entry = syntax.providers(input, text, dialect);
                 }
             }
         }
-        self.select(buffers, None)
+        self.select(buffers, None, syntax)
     }
 
     pub(super) fn resolve_capture(
         self,
         start: &Path,
         explicit: Option<&Path>,
+        syntax: ParsedRoots,
     ) -> Result<ResolvedProject, LoadError> {
         self.select(
             BTreeMap::new(),
@@ -108,6 +127,7 @@ impl LoadedProject {
                 start: start.to_owned(),
                 explicit: explicit.map(Path::to_owned),
             }),
+            syntax,
         )
     }
 
@@ -115,6 +135,7 @@ impl LoadedProject {
         self,
         buffers: BTreeMap<PathBuf, Arc<str>>,
         capture: Option<Capture>,
+        syntax: ParsedRoots,
     ) -> Result<ResolvedProject, LoadError> {
         let mut selection = Selection::new(self)?;
         selection.capture = capture;
@@ -124,6 +145,7 @@ impl LoadedProject {
             current: Arc::clone(&disk),
             disk,
             overlays: Arc::clone(&initial),
+            syntax,
             editor: Arc::new(EditorInputs {
                 initial,
                 ..EditorInputs::default()
@@ -210,6 +232,12 @@ impl ResolvedProject {
         Some(self.source_text(&self.loaded().source_inputs[index]))
     }
 
+    /// Returns the immutable syntax used to select this revision's Folio scripts.
+    #[must_use]
+    pub fn folio_source(&self, path: &Path) -> Option<&folio_dialect::ParsedSource> {
+        self.syntax.get(path)
+    }
+
     fn ordinary_root(&self, path: &Path) -> bool {
         self.disk.roots.contains_key(path)
             && !self
@@ -220,12 +248,31 @@ impl ResolvedProject {
                 .any(|dependency| path.starts_with(&dependency.canonical_path))
     }
 
-    fn filename_provider(&self, path: &Path) -> bool {
-        self.ordinary_root(path)
-            && matches!(
-                SourceLanguage::for_path(path, self.context().dialect),
-                SourceLanguage::Papyrus(_)
-            )
+    /// A body edit can keep the current selection, including a previous
+    /// primary rename. Source ranges also belong to provider metadata.
+    fn update_root(&self, path: &Path, text: Option<&Arc<str>>, syntax: &mut ParsedRoots) -> bool {
+        let Some(text) = text.or_else(|| self.disk_source(path).map(|source| &source.text)) else {
+            syntax.close(path);
+            return false;
+        };
+        let Some(&index) = self.current.roots.get(path) else {
+            return false;
+        };
+        let input = &self.loaded().source_inputs[index];
+        let dialect = self.context().dialect;
+        if input.language(dialect) == SourceLanguage::Folio
+            && !syntax::same_text(self.source_text(input), text)
+            && self.loaded().root.source_files.get(index)
+                != Some(&syntax.providers(input, text, dialect))
+        {
+            return false;
+        }
+        !self
+            .disk
+            .loaded
+            .dependencies
+            .iter()
+            .any(|dep| path.starts_with(&dep.canonical_path))
     }
 
     #[must_use]
@@ -252,18 +299,28 @@ impl ResolvedProject {
     /// Reports invalid new roots, missing input snapshots and invalid unsaved dependency APIs.
     pub fn with_overlays(&self, buffers: BTreeMap<PathBuf, Arc<str>>) -> Result<Self, LoadError> {
         // Unrelated edits must not regenerate the same live PSC dependencies.
-        if buffers.iter().all(|(path, text)| {
-            self.overlays
+        let mut syntax = self.syntax.clone();
+        let mut unchanged = true;
+        for (path, text) in &buffers {
+            if self
+                .overlays
                 .get(path)
-                .is_some_and(|old| Arc::ptr_eq(text, old) || text == old)
-                || self.filename_provider(path)
-        }) && self
+                .is_none_or(|old| !syntax::same_text(old, text))
+            {
+                unchanged &= self.update_root(path, Some(text), &mut syntax);
+            }
+        }
+        for path in self
             .overlays
             .keys()
-            .all(|path| buffers.contains_key(path) || self.filename_provider(path))
+            .filter(|path| !buffers.contains_key(*path))
         {
+            unchanged &= self.update_root(path, None, &mut syntax);
+        }
+        if unchanged {
             return Ok(Self {
                 overlays: Arc::new(buffers),
+                syntax,
                 ..self.clone()
             });
         }
@@ -274,6 +331,7 @@ impl ResolvedProject {
                 &self.disk.roots,
                 &buffers,
                 &self.editor.initial,
+                &mut syntax,
             )?;
             apply_dependency_overlays(&mut loaded, &buffers, &self.editor)?;
         }
@@ -285,6 +343,7 @@ impl ResolvedProject {
             disk: Arc::clone(&self.disk),
             current,
             overlays: Arc::new(buffers),
+            syntax,
             editor: Arc::clone(&self.editor),
         })
     }
@@ -365,6 +424,7 @@ fn apply_root_overlays(
     roots: &BTreeMap<PathBuf, usize>,
     buffers: &BTreeMap<PathBuf, Arc<str>>,
     initial: &BTreeMap<PathBuf, Arc<str>>,
+    syntax: &mut ParsedRoots,
 ) -> Result<(), LoadError> {
     let Some(base) = Path::new(&loaded.root_key).parent() else {
         return Err(LoadError::InvalidPath {
@@ -395,7 +455,7 @@ fn apply_root_overlays(
                 && buffers.get(path) != initial.get(path)
             {
                 let text = buffers.get(path).unwrap_or(&input.text);
-                let updated = input.providers_for(text, dialect);
+                let updated = syntax.providers(input, text, dialect);
                 if loaded.root.source_files.get(index) != Some(&updated) {
                     let entry = loaded
                         .to_mut()
@@ -442,7 +502,10 @@ fn apply_root_overlays(
             script_candidate: name.to_owned(),
             text: Arc::clone(text),
         };
-        loaded.root.source_files.push(input.source_file(dialect));
+        loaded
+            .root
+            .source_files
+            .push(syntax.providers(&input, text, dialect));
         loaded.source_inputs.push(input);
     }
     Ok(())

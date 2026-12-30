@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use folio_analysis::{AnalysisHost, InputEdit, SourceLanguage};
+use folio_analysis::{AnalysisHost, InputEdit, SourceContent, SourceLanguage};
 use folio_source::{FileId, Revision};
 
 use crate::{
@@ -21,8 +21,7 @@ fn project<'a>(sources: impl IntoIterator<Item = (&'a str, SourceLanguage)>) -> 
             .map(|(i, (text, language))| InputEdit::Upsert {
                 file: FileId(u32::try_from(i).unwrap()),
                 revision: Revision(1),
-                text: text.into(),
-                language,
+                source: SourceContent::Text(text.into(), language),
             }),
     )
     .unwrap();
@@ -233,8 +232,7 @@ fn replacing_a_module_by_a_script_reindexes_the_same_name_and_range() {
     host.apply_batch([InputEdit::Upsert {
         file,
         revision: Revision(1),
-        text: "module     A;".into(),
-        language: SourceLanguage::Folio,
+        source: SourceContent::Text("module     A;".into(), SourceLanguage::Folio),
     }])
     .unwrap();
     let old = IdeSnapshot::new(host.view(), false);
@@ -278,8 +276,7 @@ fn module_calls_into_the_sdk_show_the_original_external_parameters() {
     host.apply_batch([InputEdit::Upsert {
         file,
         revision: Revision(1),
-        text: source.into(),
-        language: SourceLanguage::Folio,
+        source: SourceContent::Text(source.into(), SourceLanguage::Folio),
     }])
     .unwrap();
     let view = IdeSnapshot::new(host.view(), false);

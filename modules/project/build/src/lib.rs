@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use folio_analysis::{AnalysisHost, AnalysisView, InputEdit, InputError};
+use folio_analysis::{AnalysisHost, AnalysisView, InputEdit, InputError, SourceContent};
 use folio_diagnostics::{Diagnostic, Severity};
 use folio_format_declarations::DeclarationBundle;
 use folio_papyrus::{Declaration, PapyrusDialect};
@@ -49,6 +49,28 @@ impl ProjectSource {
         SourceKey {
             package_key: self.package_key.clone(),
             canonical_path: self.canonical_path.clone(),
+        }
+    }
+
+    fn edit(
+        &self,
+        project: Option<&ResolvedProject>,
+        file: FileId,
+        revision: Revision,
+        text: &Arc<str>,
+    ) -> InputEdit {
+        let source = if let Some(source) =
+            project.and_then(|project| project.folio_source(&self.canonical_path))
+        {
+            debug_assert_eq!(source.text(), text);
+            SourceContent::ParsedFolio(source.clone())
+        } else {
+            SourceContent::Text(Arc::clone(text), self.language())
+        };
+        InputEdit::Upsert {
+            file,
+            revision,
+            source,
         }
     }
 }
@@ -118,13 +140,20 @@ fn selected_bundle(
     }))
 }
 
+fn selected_declarations(project: &ResolvedProject) -> impl Iterator<Item = (usize, &str)> {
+    project.metadata().scripts.iter().filter_map(|selection| {
+        let SourceId::Dependency { index, .. } = selection.selected.package.source else {
+            return None;
+        };
+        Some((index, selection.script.as_str()))
+    })
+}
+
 /// Analysis and artifact identity use exactly the same dependency script subsets.
 fn selected_declaration_names(project: &ResolvedProject) -> BTreeMap<usize, BTreeSet<&str>> {
     let mut names = BTreeMap::<usize, BTreeSet<&str>>::new();
-    for selection in &project.metadata().scripts {
-        if let SourceId::Dependency { index, .. } = selection.selected.package.source {
-            names.entry(index).or_default().insert(&selection.script);
-        }
+    for (index, name) in selected_declarations(project) {
+        names.entry(index).or_default().insert(name);
     }
     names
 }
@@ -387,7 +416,7 @@ fn same_declarations(previous: &ResolvedProject, current: &ResolvedProject) -> b
                         .zip(new.declaration_bundles.get(&right.source_key))
                         .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
             })
-        && previous.metadata().scripts == current.metadata().scripts
+        && selected_declarations(previous).eq(selected_declarations(current))
 }
 
 impl ProjectAnalysis {
@@ -425,7 +454,7 @@ impl ProjectAnalysis {
                 (selected.sources, Some(selected.declarations))
             };
             tracing::debug!(reuse, "selected declaration projection cache");
-            self.apply_sources(sources)?;
+            self.apply_sources(sources, Some(project))?;
             if let Some(declarations) = declarations {
                 self.analysis.set_shared_external_declarations(declarations);
             }
@@ -462,16 +491,11 @@ impl ProjectAnalysis {
             changes.push((key.clone(), active.file, revision, Arc::clone(text)));
         }
         self.analysis
-            .apply_batch(
-                changes
-                    .iter()
-                    .map(|(key, file, revision, text)| InputEdit::Upsert {
-                        file: *file,
-                        revision: *revision,
-                        text: Arc::clone(text),
-                        language: self.active[key].source.language(),
-                    }),
-            )
+            .apply_batch(changes.iter().map(|(key, file, revision, text)| {
+                self.active[key]
+                    .source
+                    .edit(Some(project), *file, *revision, text)
+            }))
             .map_err(ProjectionError::Input)?;
         tracing::debug!(changed = changes.len(), "updated selected root texts");
         for (key, file, revision, text) in changes {
@@ -499,7 +523,7 @@ impl ProjectAnalysis {
         &mut self,
         sources: impl IntoIterator<Item = ProjectSource>,
     ) -> Result<ProjectAnalysisView, ProjectionError> {
-        self.apply_sources(sources)?;
+        self.apply_sources(sources, None)?;
         if self.selected.take().is_some() {
             self.analysis.set_external_declarations(Vec::new());
             self.analysis.set_user_flags(Vec::new());
@@ -511,6 +535,7 @@ impl ProjectAnalysis {
     fn apply_sources(
         &mut self,
         sources: impl IntoIterator<Item = ProjectSource>,
+        project: Option<&ResolvedProject>,
     ) -> Result<(), ProjectionError> {
         let mut incoming = BTreeMap::new();
         for source in sources {
@@ -559,12 +584,7 @@ impl ProjectAnalysis {
                 Revision(1)
             };
             if !unchanged {
-                edits.push(InputEdit::Upsert {
-                    file,
-                    revision,
-                    text: Arc::clone(&source.text),
-                    language: source.language(),
-                });
+                edits.push(source.edit(project, file, revision, &source.text));
                 updates.push((key.clone(), (file, revision)));
             }
             let active = match previous {

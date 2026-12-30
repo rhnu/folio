@@ -2,7 +2,7 @@
 use folio_hir::{MemberKind, SymbolKey, Type};
 use folio_source::{FileId, Revision};
 
-use crate::{AnalysisHost, AnalysisView, InputEdit, SourceLanguage};
+use crate::{AnalysisHost, AnalysisView, InputEdit, SourceContent, SourceLanguage};
 
 mod exports;
 mod inference;
@@ -16,8 +16,7 @@ fn edit(file: u32, revision: u64, text: &str) -> InputEdit {
     InputEdit::Upsert {
         file: FileId(file),
         revision: Revision(revision),
-        language,
-        text: text.into(),
+        source: SourceContent::Text(text.into(), language),
     }
 }
 

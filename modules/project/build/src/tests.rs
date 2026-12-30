@@ -66,6 +66,58 @@ fn physical_folio_files_survive_projection_independently_of_output_count() {
 }
 
 #[test]
+fn folio_syntax_is_shared_with_analysis_across_body_edits_and_reselection() {
+    let disk = with_folio_sources(&[
+        ("A", "script A; fn Value() => 1;"),
+        ("B", "script B; fn Value() => 2;"),
+    ]);
+    let a = PathBuf::from("C:/workspace/src/A.folio");
+    let b = PathBuf::from("C:/workspace/src/B.folio");
+    let mut service = ProjectAnalysis::new();
+    let first = service.sync_project(&disk).unwrap();
+    let key = &disk.loaded().root_key;
+    let file = first.view().file_for(key, &a).unwrap();
+    let mut buffers = BTreeMap::from([
+        (a.clone(), Arc::from("script Edited; fn Value() => 3;")),
+        (b.clone(), Arc::from("script B; fn Value() => 4;")),
+    ]);
+    let renamed = disk.with_overlays(buffers.clone()).unwrap();
+    let second = service.sync_project(&renamed).unwrap();
+    buffers.insert(a.clone(), Arc::from("script Edited; fn Value() => true;"));
+    let live = renamed.with_overlays(buffers).unwrap();
+    let third = service.sync_project(&live).unwrap();
+    assert!(std::ptr::eq(renamed.metadata(), live.metadata()));
+    assert!(Arc::ptr_eq(
+        renamed.folio_source(&b).unwrap().tree(),
+        live.folio_source(&b).unwrap().tree()
+    ));
+    let closed = live.with_overlays(BTreeMap::new()).unwrap();
+    let restored = service.sync_project(&closed).unwrap();
+    assert_eq!(closed.metadata(), disk.metadata());
+    assert!(Arc::ptr_eq(
+        closed.folio_source(&a).unwrap().tree(),
+        disk.folio_source(&a).unwrap().tree()
+    ));
+    for (snapshot, revision) in [(&first, 1), (&second, 2), (&third, 3), (&restored, 4)] {
+        let view = snapshot.view();
+        assert_eq!(view.file_for(key, &a), Some(file));
+        assert_eq!(view.analysis.revision(file), Some(Revision(revision)));
+        for path in [&a, &b] {
+            let id = view.file_for(key, path).unwrap();
+            let parsed = snapshot.project().folio_source(path).unwrap();
+            assert_eq!(view.analysis.text(id), Some(parsed.text().as_ref()));
+            assert!(Arc::ptr_eq(
+                &view.analysis.folio_parse(id).unwrap(),
+                parsed.tree()
+            ));
+        }
+    }
+    assert!(first.view().analysis.script("Edited").is_none());
+    assert!(third.view().analysis.script("A").is_none());
+    assert!(restored.view().analysis.script("A").is_some());
+}
+
+#[test]
 fn removing_a_primary_restores_the_dependency_without_attaching_local_impls() {
     let project = with_folio_sources(&[
         ("Bundle", "script Sky {} script Other {}"),

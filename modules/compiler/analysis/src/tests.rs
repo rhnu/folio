@@ -192,6 +192,44 @@ fn external_validation_tracks_source_type_visibility_and_inheritance() {
 }
 
 #[test]
+fn parsed_source_edits_obey_atomic_revision_and_removal_rules() {
+    let mut host = AnalysisHost::new();
+    let file = FileId(2);
+    let parsed = folio_dialect::ParsedSource::new(source("script Kept;"));
+    let tree = Arc::downgrade(parsed.tree());
+    let edit = InputEdit::Upsert {
+        file,
+        revision: Revision(1),
+        source: SourceContent::ParsedFolio(parsed),
+    };
+    host.apply_batch([edit.clone()]).unwrap();
+    let old = host.view();
+    let keep = FileId(1);
+    let add = InputEdit::Upsert {
+        file: keep,
+        revision: Revision(1),
+        source: SourceContent::Text(source("ScriptName Other\n"), SourceLanguage::default()),
+    };
+    assert!(matches!(
+        host.apply_batch([add.clone(), edit]),
+        Err(InputError::StaleRevision { .. })
+    ));
+    assert_eq!(host.view().text(keep), None);
+    host.apply_batch([
+        add,
+        InputEdit::Remove {
+            file,
+            revision: Revision(2),
+        },
+    ])
+    .unwrap();
+    assert_eq!(host.view().text(file), None);
+    assert!(old.script("Kept").is_some());
+    drop(old);
+    assert!(tree.upgrade().is_none());
+}
+
+#[test]
 fn removing_a_source_releases_text_and_cached_syntax_without_invalidating_views() {
     let mut host = AnalysisHost::new();
     let dialect = PapyrusDialect::Skyrim;
@@ -305,8 +343,10 @@ fn invalid_batch_is_atomic_and_rejects_duplicate_ids() {
         InputEdit::Upsert {
             file: a,
             revision: Revision(2),
-            text: source("Scriptname Changed\n"),
-            language: folio_profiles::SourceLanguage::Papyrus(PapyrusDialect::Skyrim),
+            source: SourceContent::Text(
+                source("Scriptname Changed\n"),
+                SourceLanguage::Papyrus(PapyrusDialect::Skyrim),
+            ),
         },
         InputEdit::Remove {
             file: b,
@@ -321,8 +361,10 @@ fn invalid_batch_is_atomic_and_rejects_duplicate_ids() {
             InputEdit::Upsert {
                 file: a,
                 revision: Revision(2),
-                text: source("Scriptname X"),
-                language: folio_profiles::SourceLanguage::Papyrus(PapyrusDialect::Skyrim)
+                source: SourceContent::Text(
+                    source("Scriptname X"),
+                    SourceLanguage::Papyrus(PapyrusDialect::Skyrim)
+                ),
             },
             InputEdit::Remove {
                 file: a,

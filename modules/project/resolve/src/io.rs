@@ -25,6 +25,7 @@ mod scan;
 mod watch;
 pub use dependencies::{LoadCache, SharedDeclarations, generate_psc_directory};
 use dependencies::{LoadedDependencies, PscBuffers, load_dependencies};
+use project::ParsedRoots;
 pub use project::ResolvedProject;
 pub use repo::{FolioHome, RepoEntry, canonical_allow_missing, publish_declaration};
 pub use scan::{
@@ -68,32 +69,30 @@ impl LoadedSourceInput {
     /// Syntax diagnostics belong to analysis, where source locations have file IDs.
     #[must_use]
     pub fn source_file(&self, dialect: PapyrusDialect) -> SourceFile {
-        self.providers_for(&self.text, dialect)
-    }
-
-    fn providers_for(&self, text: &str, dialect: PapyrusDialect) -> SourceFile {
         match self.language(dialect) {
             SourceLanguage::Papyrus(_) => {
                 SourceFile::papyrus(&self.display_path, &self.script_candidate)
             },
-            SourceLanguage::Folio => {
-                let scripts = folio_dialect::parse(text)
-                    .fragments
-                    .into_iter()
-                    .filter(|fragment| {
-                        fragment.kind == folio_dialect::FragmentKind::Script
-                            && !fragment.name.text.is_empty()
-                    })
-                    .map(|fragment| SourceScript {
-                        name: fragment.name.text,
-                        name_range: Some(fragment.name.range.start..fragment.name.range.end),
-                    })
-                    .collect();
-                SourceFile {
-                    path: self.display_path.clone(),
-                    scripts,
-                }
-            },
+            SourceLanguage::Folio => self.folio_providers(&folio_dialect::parse(&self.text)),
+        }
+    }
+
+    fn folio_providers(&self, tree: &folio_dialect::Parse) -> SourceFile {
+        let scripts = tree
+            .fragments
+            .iter()
+            .filter(|fragment| {
+                fragment.kind == folio_dialect::FragmentKind::Script
+                    && !fragment.name.text.is_empty()
+            })
+            .map(|fragment| SourceScript {
+                name: fragment.name.text.clone(),
+                name_range: Some(fragment.name.range.start..fragment.name.range.end),
+            })
+            .collect();
+        SourceFile {
+            path: self.display_path.clone(),
+            scripts,
         }
     }
 }
@@ -368,12 +367,20 @@ pub fn load(start: &Path, explicit: Option<&Path>) -> Result<LoadedProject, Load
 ///
 /// # Errors
 /// Returns an error when project discovery, validation, source loading, or dependency loading fails.
-#[instrument(name = "project.load", skip_all, fields(phase = "load"))]
 pub fn load_with_home(
     start: &Path,
     explicit: Option<&Path>,
     home: &FolioHome,
 ) -> Result<LoadedProject, LoadError> {
+    load_disk_inputs(start, explicit, home).map(|(loaded, _)| loaded)
+}
+
+#[instrument(name = "project.load", skip_all, fields(phase = "load"))]
+fn load_disk_inputs(
+    start: &Path,
+    explicit: Option<&Path>,
+    home: &FolioHome,
+) -> Result<(LoadedProject, ParsedRoots), LoadError> {
     load_inputs(
         start,
         explicit,
@@ -415,7 +422,7 @@ pub fn load_editor_with_home(
     progress: &mut dyn FnMut(LoadProgress<'_>) -> bool,
 ) -> Result<ResolvedProject, LoadError> {
     let mut psc = PscBuffers::new(buffers);
-    let loaded = load_inputs(start, explicit, home, cache, &mut psc, progress)?;
+    let (loaded, syntax) = load_inputs(start, explicit, home, cache, &mut psc, progress)?;
     let mut initial = psc.applied;
     // A live primary rename can fix a duplicate provider before the first
     // selection. New unsaved files enter later through with_overlays.
@@ -427,7 +434,7 @@ pub fn load_editor_with_home(
             initial.insert(input.canonical_path.clone(), Arc::clone(text));
         }
     }
-    loaded.resolve_with_buffers(initial)
+    loaded.resolve_editor(initial, syntax)
 }
 
 fn load_inputs(
@@ -437,7 +444,7 @@ fn load_inputs(
     cache: &mut LoadCache,
     psc: &mut PscBuffers<'_>,
     progress: &mut dyn FnMut(LoadProgress<'_>) -> bool,
-) -> Result<LoadedProject, LoadError> {
+) -> Result<(LoadedProject, ParsedRoots), LoadError> {
     let mut snapshots = Snapshots::default();
     let manifest = discover(start, explicit).and_then(|path| {
         let manifest = read_manifest(&path, &mut snapshots)?;
@@ -474,9 +481,10 @@ fn load_inputs(
         dependencies,
         bundles,
     } = load_dependencies(&manifest, base, home, cache, psc, &mut snapshots, progress)?;
+    let mut syntax = ParsedRoots::default();
     let source_files = source_inputs
         .iter()
-        .map(|input| input.source_file(manifest.compilation.dialect))
+        .map(|input| syntax.disk_file(input, manifest.compilation.dialect))
         .collect();
     let root = LoadedRoot {
         source_key: root_key.clone(),
@@ -486,16 +494,19 @@ fn load_inputs(
     };
     let snapshots = snapshots.into_records();
     verify_snapshots(&snapshots)?;
-    Ok(LoadedProject {
-        root_key,
-        root,
-        dependencies,
-        declaration_bundles: bundles,
-        source_inputs,
-        input_snapshots: snapshots,
-        watch_plan,
-        folio_home: home.clone(),
-    })
+    Ok((
+        LoadedProject {
+            root_key,
+            root,
+            dependencies,
+            declaration_bundles: bundles,
+            source_inputs,
+            input_snapshots: snapshots,
+            watch_plan,
+            folio_home: home.clone(),
+        },
+        syntax,
+    ))
 }
 
 /// Windows junctions are reparse points even when their file type is not a symlink.
@@ -561,5 +572,6 @@ pub fn load_and_resolve_with_home(
 ) -> Result<ResolvedProject, LoadError> {
     // Only this uninterrupted path retains proof that the selected source and API
     // facts were derived from the checked physical snapshot.
-    load_with_home(start, explicit, home)?.resolve_capture(start, explicit)
+    let (loaded, syntax) = load_disk_inputs(start, explicit, home)?;
+    loaded.resolve_capture(start, explicit, syntax)
 }

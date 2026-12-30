@@ -221,6 +221,41 @@ fn unsaved_folio_sources_project_only_primary_scripts_when_enabled() {
 }
 
 #[test]
+fn folio_revision_tracks_position_changes_and_closes_unsaved_sources() {
+    let mut loaded = project();
+    loaded.root_key = "D:/workspace/folio.toml".into();
+    loaded.root.manifest.extensions.push("folio".into());
+    let disk = loaded.resolve().unwrap();
+    let path = PathBuf::from("D:/workspace/Source/Scripts/New.folio");
+    let open = |project: &ResolvedProject, text: &str| {
+        project
+            .with_overlays(BTreeMap::from([(path.clone(), Arc::from(text))]))
+            .unwrap()
+    };
+    let first = open(&disk, "script A {} script B {}");
+    let edited = open(&first, "script A {} script B { fn Foo() {} }");
+    assert!(std::ptr::eq(first.metadata(), edited.metadata()));
+    let moved_text = "script A { fn Foo() {} } script B {}";
+    let moved = open(&edited, moved_text);
+    let provider = moved
+        .metadata()
+        .scripts
+        .iter()
+        .find(|item| item.script == "b")
+        .unwrap();
+    let range = provider.selected.definition.as_ref().unwrap();
+    assert_eq!(&moved_text[range.start..range.end], "B");
+    let same = open(&moved, moved_text);
+    assert!(Arc::ptr_eq(
+        moved.folio_source(&path).unwrap().tree(),
+        same.folio_source(&path).unwrap().tree()
+    ));
+    let closed = same.with_overlays(BTreeMap::new()).unwrap();
+    assert!(closed.folio_source(&path).is_none());
+    assert_eq!(closed.metadata(), disk.metadata());
+}
+
+#[test]
 fn opening_a_folio_buffer_can_correct_a_duplicate_primary_before_first_selection() {
     let mut loaded = project();
     loaded.root_key = "D:/workspace/folio.toml".into();
@@ -249,6 +284,12 @@ fn opening_a_folio_buffer_can_correct_a_duplicate_primary_before_first_selection
         )]))
         .unwrap();
     assert_eq!(fixed.metadata().scripts.len(), 3);
+    assert_eq!(
+        fixed.folio_source(&path).unwrap().tree().fragments[1]
+            .name
+            .text,
+        "Two"
+    );
     let updated = fixed
         .with_overlays(BTreeMap::from([(path, Arc::from("script JustOne;"))]))
         .unwrap();
@@ -392,7 +433,7 @@ fn only_an_immutable_capture_can_supply_the_precomputed_api_identity() {
     let expected = semantic_digest(&loaded.declaration_bundles["dependency:0"]);
     let captured = loaded
         .clone()
-        .resolve_capture(Path::new("."), None)
+        .resolve_capture(Path::new("."), None, ParsedRoots::default())
         .unwrap();
     assert_eq!(captured.captured_api_digest(0), Some(expected.as_str()));
     assert_eq!(captured.captured_api_digest(1), None);

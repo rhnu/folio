@@ -1,6 +1,6 @@
 use folio_source::{FileId, Revision};
 
-use crate::{AnalysisHost, AnalysisView, InputEdit, SourceLanguage};
+use crate::{AnalysisHost, AnalysisView, InputEdit, SourceContent, SourceLanguage};
 
 fn view(sources: &[&str]) -> AnalysisView {
     let mut host = AnalysisHost::new();
@@ -11,8 +11,7 @@ fn view(sources: &[&str]) -> AnalysisView {
             .map(|(i, text)| InputEdit::Upsert {
                 file: FileId(u32::try_from(i).unwrap()),
                 revision: Revision(1),
-                text: (*text).into(),
-                language: SourceLanguage::Folio,
+                source: SourceContent::Text((*text).into(), SourceLanguage::Folio),
             }),
     )
     .unwrap();
