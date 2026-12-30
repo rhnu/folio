@@ -112,16 +112,20 @@ impl Server {
         self.format_dialect = Some(next.resolved.context().dialect);
         self.project = Some(next);
         self.loading = false;
-        self.last_error = None;
         tracing::info!(project=%self.project_id,generation,"LSP project ready");
-        self.status("ready", "ready", "Ready", None)?;
+        self.status(
+            "ready",
+            "checking",
+            "Semantic features ready. Checking targets and lint…",
+            None,
+        )?;
         self.refresh_editor(refresh_declarations)
     }
 
     fn finish_loading(
         &mut self,
         generation: u64,
-        result: Result<Option<Vec<folio_diagnostics::Diagnostic>>, String>,
+        result: Result<Option<loading::Report>, loading::ManifestIssue>,
     ) -> Result<(), LspError> {
         self.reload.finish();
         if generation != self.generation.load(Ordering::SeqCst) || self.shutdown {
@@ -134,22 +138,26 @@ impl Server {
                     .as_ref()
                     .expect("published before diagnostics")
                     .clone();
-                self.publish(&project, generation, diagnostics)?;
+                let (errors, warnings) = self.publish(&project, generation, diagnostics);
+                if errors == 0 && warnings == 0 {
+                    self.status("ready", "checked", "Checks complete", None)?;
+                } else {
+                    let message = format!(
+                        "Checks complete with {errors} {} and {warnings} {}.",
+                        if errors == 1 { "error" } else { "errors" },
+                        if warnings == 1 { "warning" } else { "warnings" }
+                    );
+                    self.status("ready", "issues", &message, None)?;
+                }
             },
             Ok(None) => {},
-            Err(message) => {
+            Err(issue) => {
                 self.loading = false;
                 self.clear_view()?;
+                self.publish_failure(generation, &issue);
                 self.poll_deferred()?;
-                tracing::error!(project=%self.project_id,generation,%message,"LSP project analysis unavailable");
-                self.status("error", "failed", &message, None)?;
-                if self.last_error.as_ref() != Some(&message) {
-                    send(
-                        &self.output,
-                        &json!({"jsonrpc":"2.0","method":"window/showMessage","params":{"type":1,"message":message}}),
-                    )?;
-                    self.last_error = Some(message);
-                }
+                tracing::error!(project=%self.project_id,manifest=%self.manifest_uri(),generation,error=%issue.message,"LSP project analysis unavailable");
+                self.status("error", "failed", &issue.message, None)?;
             },
         }
         Ok(())
@@ -167,7 +175,12 @@ impl Server {
         }
         self.loading = true;
         self.completions.clear();
-        self.status("loading", "queued", "Loading project", None)
+        let message = if refresh_disk {
+            "Loading project"
+        } else {
+            "Updating project"
+        };
+        self.status("loading", "queued", message, None)
     }
 
     pub(super) fn update_document(&mut self, path: &PathBuf) -> Result<(), LspError> {
@@ -308,6 +321,10 @@ impl Server {
     ) -> Result<(), LspError> {
         if self.client.status {
             let mut params = json!({"project":self.project_id,"manifest":self.manifest_uri(),"state":state,"phase":phase,"message":message,"generation":self.generation.load(Ordering::SeqCst)});
+            if let Some(project) = &self.project {
+                let manifest = &project.resolved.loaded().root.manifest;
+                params["package"] = json!(format!("{} {}", manifest.name, manifest.version));
+            }
             if let Some((completed, total)) = progress {
                 params["completed"] = json!(completed);
                 params["total"] = json!(total);
@@ -335,10 +352,10 @@ impl Server {
                     self.updates.watches = true;
                     self.watchers_plan = Some(plan);
                 },
-                loading::Event::Progress(generation, phase, message, done, total)
+                loading::Event::Progress(generation, phase, message, progress)
                     if generation == self.generation.load(Ordering::SeqCst) && !self.shutdown =>
                 {
-                    self.status("loading", phase, &message, Some((done, total)))?;
+                    self.status("loading", phase, &message, progress)?;
                 },
                 loading::Event::Ready(generation, prepared)
                     if generation == self.generation.load(Ordering::SeqCst) && !self.shutdown =>
@@ -358,6 +375,7 @@ impl Server {
                 self.loader = Some(loading::Loader::new(
                     self.cwd.clone(),
                     self.manifest_path.clone(),
+                    self.encoding,
                     self.home.clone(),
                     Arc::clone(&self.generation),
                     self.shared.clone(),

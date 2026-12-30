@@ -3,11 +3,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use folio_build::ProjectAnalysis;
 use folio_diagnostics::Diagnostic;
+use folio_ide::{PositionEncoding, Range};
 use folio_papyrus::PapyrusDialect;
 use folio_project_resolve::{
     ResolvedProject,
-    io::{LoadCache, LoadProgress, WatchPlan},
+    io::{LoadCache, LoadError, LoadProgress, MANIFEST_FILE, WatchPlan},
 };
+use folio_source::TextRange;
 
 use super::{
     Arc, AtomicU64, BTreeMap, FolioHome, Instant, LspError, Ordering, PathBuf,
@@ -30,11 +32,57 @@ pub(super) struct Prepared {
     pub disk_changed: bool,
 }
 
+pub(super) struct Report {
+    pub diagnostics: Vec<Diagnostic>,
+    pub configuration: Option<ManifestIssue>,
+}
+
+/// Manifest spans use UTF-8 bytes in BOM-stripped text. Keep optional disk
+/// reads on the loader thread, only for errors with a known source field.
+pub(super) struct ManifestIssue {
+    pub message: String,
+    pub range: Option<Range>,
+}
+
+impl ManifestIssue {
+    fn new(
+        message: String,
+        manifest: Option<&std::path::Path>,
+        span: Option<std::ops::Range<usize>>,
+        encoding: PositionEncoding,
+    ) -> Self {
+        let range = span.and_then(|span| {
+            let path = manifest?;
+            let text = std::fs::read_to_string(path)
+                .inspect_err(|error| tracing::debug!(?path, %error, "cannot locate manifest error"))
+                .ok()?;
+            manifest_range(&text, span, encoding)
+        });
+        Self { message, range }
+    }
+}
+
+fn manifest_range(
+    text: &str,
+    span: std::ops::Range<usize>,
+    encoding: PositionEncoding,
+) -> Option<Range> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    folio_ide::range(
+        text,
+        TextRange {
+            start: span.start,
+            end: span.end,
+        },
+        encoding,
+    )
+}
+
 pub(super) enum Event {
     Watches(u64, WatchPlan, Option<PapyrusDialect>),
-    Progress(u64, &'static str, String, usize, usize),
+    Progress(u64, &'static str, String, Option<(usize, usize)>),
     Ready(u64, Box<Prepared>),
-    Finished(u64, Result<Option<Vec<Diagnostic>>, String>),
+    Finished(u64, Result<Option<Report>, ManifestIssue>),
 }
 
 pub(super) struct Loader {
@@ -46,6 +94,7 @@ impl Loader {
     pub fn new(
         cwd: PathBuf,
         manifest: Option<PathBuf>,
+        encoding: PositionEncoding,
         home: FolioHome,
         generation: Arc<AtomicU64>,
         shared: folio_project_resolve::io::SharedDeclarations,
@@ -58,6 +107,7 @@ impl Loader {
                 let mut worker = Worker {
                     cwd,
                     manifest,
+                    encoding,
                     home,
                     generation,
                     events,
@@ -96,6 +146,7 @@ impl Loader {
 struct Worker {
     cwd: PathBuf,
     manifest: Option<PathBuf>,
+    encoding: PositionEncoding,
     home: FolioHome,
     generation: Arc<AtomicU64>,
     events: Sender<Event>,
@@ -107,8 +158,26 @@ struct Worker {
 }
 
 impl Worker {
+    fn load_failure(&self, error: &LoadError) -> ManifestIssue {
+        let span = match error {
+            LoadError::Manifest(cause) => cause.span.clone(),
+            LoadError::Resolve(cause) => cause
+                .location
+                .as_ref()
+                .filter(|span| span.source == MANIFEST_FILE)
+                .map(|span| span.start..span.end),
+            _ => None,
+        };
+        ManifestIssue::new(
+            error.to_string(),
+            self.manifest.as_deref(),
+            span,
+            self.encoding,
+        )
+    }
+
     /// Refresh disk inputs atomically with respect to the current generation.
-    fn refresh_disk(&mut self, job: &Job) -> Result<(), String> {
+    fn refresh_disk(&mut self, job: &Job) -> Result<(), LoadError> {
         if self.disk_epoch == job.disk_epoch
             && let Some(disk) = self.disk.take()
         {
@@ -116,9 +185,8 @@ impl Worker {
                 self.disk = Some(disk);
                 return Ok(());
             }
-            if let Some(updated) = disk
-                .refresh_sources(&job.paths, self.project.selected_project())
-                .map_err(|error| error.to_string())?
+            if let Some(updated) =
+                disk.refresh_sources(&job.paths, self.project.selected_project())?
             {
                 self.disk = Some(updated);
                 return Ok(());
@@ -151,24 +219,24 @@ impl Worker {
                         } else {
                             format!("Loading dependencies: {name}")
                         },
-                        completed,
-                        total,
+                        Some((completed, total)),
                     ),
                 };
                 report_progress(events, event)
             },
         );
-        self.disk = Some(loaded.map_err(|error| error.to_string())?);
+        self.disk = Some(loaded?);
         self.disk_epoch = job.disk_epoch;
         Ok(())
     }
 
-    fn prepare(&mut self, job: Job) -> Result<Option<Vec<Diagnostic>>, String> {
+    fn prepare(&mut self, job: Job) -> Result<Option<Report>, ManifestIssue> {
         let started = Instant::now();
         let current = Arc::clone(&self.generation);
         let obsolete = || current.load(Ordering::SeqCst) != job.generation;
         // Edits can supersede the analysis without invalidating an SDK decode in progress.
-        self.refresh_disk(&job)?;
+        self.refresh_disk(&job)
+            .map_err(|error| self.load_failure(&error))?;
         if obsolete() {
             return Ok(None);
         }
@@ -183,7 +251,7 @@ impl Worker {
             Some(previous) => disk.rebase_overlays(job.overlays, previous),
             None => disk.with_overlays(job.overlays),
         }
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| self.load_failure(&error))?;
         if obsolete() {
             return Ok(None);
         }
@@ -194,8 +262,7 @@ impl Worker {
                 job.generation,
                 "analysis",
                 "Analyzing project sources".into(),
-                0,
-                files,
+                None,
             ),
         ) {
             return Ok(None);
@@ -203,7 +270,10 @@ impl Worker {
         let snapshot = self
             .project
             .sync_project(&resolved)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| ManifestIssue {
+                message: error.to_string(),
+                range: None,
+            })?;
         let projection_us = projection_started.elapsed().as_micros();
         let analysis_started = Instant::now();
         if snapshot
@@ -239,7 +309,12 @@ impl Worker {
             job.outlines.confirm(&self.home, disk);
         }
         let diagnostics_started = Instant::now();
-        let diagnostics = self.checks.collect(&snapshot, &obsolete);
+        let diagnostics = self.checks.collect(
+            &snapshot,
+            self.manifest.as_deref(),
+            self.encoding,
+            &obsolete,
+        );
         tracing::debug!(
             generation = job.generation,
             files,
@@ -263,3 +338,6 @@ fn report_progress(sender: &Sender<Event>, event: Event) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+mod tests;

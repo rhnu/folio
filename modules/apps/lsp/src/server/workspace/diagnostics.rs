@@ -22,23 +22,31 @@ impl Workspace {
         let live = self.documents.lock()?;
         let mut next = BTreeMap::new();
         for (id, server) in &self.projects {
-            let Some(project) = &server.project else {
-                continue;
-            };
             let current = server.diagnostics_generation == server.generation.load(Ordering::SeqCst);
             for (path, values) in &server.diagnostics {
                 // Ownership is independent of the arrival order and of whether the owner
                 // has any issues. An empty set from the owner suppresses every other set.
-                if self.owner_for_query(path) != Some(id.as_str()) {
+                // A manifest owns its own errors even when loading failed before
+                // publishing a semantic project or discovering any source files.
+                let manifest = server.manifest_path.as_ref() == Some(path);
+                if !manifest && self.owner_for_query(path) != Some(id.as_str()) {
                     continue;
                 }
                 let Some(uri) = live.opened.uri(path) else {
                     continue;
                 };
-                let version = live.files.version(path);
+                let version = if manifest {
+                    None
+                } else {
+                    live.files.version(path)
+                };
                 if current {
                     if version.is_some()
-                        && project.resolved.root_text(path).map(AsRef::as_ref)
+                        && server
+                            .project
+                            .as_ref()
+                            .and_then(|p| p.resolved.root_text(path))
+                            .map(AsRef::as_ref)
                             != live.files.text(path)
                     {
                         continue;

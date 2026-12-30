@@ -35,6 +35,13 @@ fn reed_is_a_root_language_only_when_enabled_for_this_manifest() {
         .manifests
         .insert(manifest.into(), Some(config.clone()));
     assert_eq!(discovery.source(manifest, source), None);
+    let disabled = discovery.owner(source, Some(manifest)).unwrap_err();
+    assert!(disabled.contains("reed = true"));
+    assert!(disabled.contains("folio.toml"));
+    let outside = discovery
+        .owner(Path::new("A/other/Demo.psc"), Some(manifest))
+        .unwrap_err();
+    assert!(outside.contains("[paths]"));
     config.manifest = folio_project_resolve::manifest::parse(
         "folio.toml",
         &format!("{MANIFEST}\n[experimental]\nreed=true\n"),
@@ -81,14 +88,14 @@ fn nested_project_owns_the_query_but_both_source_roots_consume_the_buffer() {
     discovery
         .manifests
         .insert(inner.into(), Some(layout("A/src/B/src")));
-    assert_eq!(discovery.owner(user, None).as_deref(), Some(inner));
+    assert_eq!(discovery.owner(user, None).unwrap(), inner);
     // The file might have been created in the editor and have no disk identity yet.
     let selected = DocumentIndex::default();
     let outer_input = discovery.input(outer, user, Some(&selected)).unwrap();
     let inner_input = discovery.input(inner, user, Some(&selected)).unwrap();
     assert!(matches!(outer_input, Input::Source(_)));
     assert!(inner_input > outer_input);
-    assert_eq!(discovery.owner(user, Some(outer)).as_deref(), Some(outer));
+    assert_eq!(discovery.owner(user, Some(outer)).unwrap(), outer);
 }
 
 #[test]
@@ -160,11 +167,20 @@ fn scoped_overrides_beat_cached_discovery_only_in_their_folder() {
     discovery.ancestors.insert("mods/unowned".into(), None);
     assert_eq!(
         discovery.find(Path::new("mods/One/x.psc")),
-        Some("custom/folio.toml".into())
+        Ok("custom/folio.toml".into())
     );
     assert_eq!(
         discovery.find(Path::new("mods/Two/src/x.psc")),
-        Some("mods/Two/folio.toml".into())
+        Ok("mods/Two/folio.toml".into())
     );
-    assert_eq!(discovery.find(Path::new("mods/unowned/x.psc")), None);
+    assert!(discovery.find(Path::new("mods/unowned/x.psc")).is_err());
+    assert_eq!(
+        discovery.folder_for(Path::new("custom/folio.toml")),
+        Some(Path::new("mods/One"))
+    );
+    assert_eq!(
+        discovery.folder_for(Path::new("mods/Two/folio.toml")),
+        Some(Path::new("mods"))
+    );
+    assert_eq!(discovery.folder_for(Path::new("loose/folio.toml")), None);
 }

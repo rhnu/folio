@@ -5,7 +5,7 @@ import { navigationCommands, readEditorOptions } from './editorOptions';
 import { resolveExecutable } from './executable';
 import { editorFeatures } from './features';
 import { configuredManifest, isSource, ProjectDiscovery, sourceSelectors, WorkspaceSymbols } from './files';
-import { DeclarationDocuments, registerNavigation } from './navigation';
+import { DeclarationDocuments, openDeclarations, registerNavigation } from './navigation';
 import { ServerStatusTracker, statusLabel } from './serverStatus';
 
 let session: FolioSession | undefined;
@@ -13,6 +13,15 @@ let session: FolioSession | undefined;
 function readEditorSettings(folder?: vscode.WorkspaceFolder) {
   const settings = vscode.workspace.getConfiguration('folio.editor', folder?.uri);
   return readEditorOptions((key, fallback) => settings.get<boolean>(key, fallback));
+}
+
+function readPreferences() {
+  return {
+    editor: readEditorSettings(),
+    folderEditors: (vscode.workspace.workspaceFolders ?? [])
+      .filter((folder) => folder.uri.scheme === 'file')
+      .map((folder) => ({ folder: folder.uri.toString(), editor: readEditorSettings(folder) })),
+  };
 }
 
 /** One transport serves all projects. The server confirms the owner of each open source. */
@@ -28,9 +37,10 @@ class FolioSession {
   private pending = Promise.resolve();
   private shuttingDown = false;
   private editorOptions?: string;
+  private executable?: string;
 
   constructor(private readonly context: vscode.ExtensionContext) {
-    this.status.command = 'folio.showOutput';
+    this.status.name = 'Folio project status';
     registerNavigation(context, this.output, () => this.connected());
     context.subscriptions.push(
       this.status, this.declarations, this.discovery,
@@ -68,23 +78,36 @@ class FolioSession {
 
   private showActiveStatus(changedProject?: string): void {
     const document = vscode.window.activeTextEditor?.document;
-    const uri = document?.uri.toString();
-    if (changedProject && uri && this.projects.owner(uri) !== changedProject) { return; }
-    const status = uri && this.projects.status(uri);
-    if (!status) { this.status.hide(); return; }
-    this.status.text = statusLabel(status);
-    this.status.tooltip = `${vscode.Uri.parse(status.manifest).fsPath}\n${status.message}\nClick to show the language server output.`;
+    if (!document) { this.status.hide(); return; }
+    const uri = document.uri.toString();
+    const manifest = document.uri.scheme === 'file' && path.basename(document.uri.fsPath) === 'folio.toml';
+    if (changedProject && !manifest && this.projects.owner(uri) !== changedProject) { return; }
+    const status = manifest
+      ? this.projects.forManifest((value) => vscode.Uri.parse(value).toString() === uri)
+      : this.projects.status(uri);
+    const reason = this.projects.reason(uri);
+    if (!status && !reason) { this.status.hide(); return; }
+    const problems = status?.state === 'error' || status?.phase === 'issues';
+    const version = this.client?.initializeResult?.serverInfo?.version;
+    this.status.command = problems ? 'workbench.actions.view.problems' : 'folio.showOutput';
+    this.status.text = status ? statusLabel(status) : '$(info) Folio syntax only';
+    this.status.tooltip = [
+      status?.package, status && vscode.Uri.parse(status.manifest).fsPath, status?.message ?? reason,
+      `Folio extension ${this.context.extension.packageJSON.version}`,
+      version && `Language server ${version}`, this.executable,
+      problems ? 'Click to show Problems.' : 'Click to show the language server output.',
+    ].filter(Boolean).join('\n');
     this.status.show();
   }
 
   private updateEditorSettings(): void {
     const client = this.connected();
     if (!client) { return; }
-    const editor = readEditorSettings(client.clientOptions.workspaceFolder);
-    const current = JSON.stringify(editor);
+    const preferences = readPreferences();
+    const current = JSON.stringify(preferences);
     if (current === this.editorOptions) { return; }
     this.editorOptions = current;
-    void client.sendNotification('workspace/didChangeConfiguration', { settings: { folio: { editor } } })
+    void client.sendNotification('workspace/didChangeConfiguration', { settings: { folio: preferences } })
       .catch((error: unknown) => this.output.error('Folio editor configuration update failed', error));
   }
 
@@ -112,12 +135,25 @@ class FolioSession {
           manifest = await this.discovery.candidate(document);
         } catch (error) {
           this.output.error(`Could not inspect Folio manifests for ${document.uri.fsPath}`, error);
+          if (!document.isClosed) { this.projects.assign(document.uri.toString(), null, `Could not inspect folio.toml. ${error}`); }
           continue;
         }
         if (this.shuttingDown) { return; }
-        if (!manifest || document.isClosed) { continue; }
+        if (document.isClosed) { continue; }
+        if (!manifest) {
+          this.projects.assign(document.uri.toString(), null, 'No folio.toml found for this file.');
+          continue;
+        }
         await this.start(vscode.workspace.getWorkspaceFolder(document.uri), manifest);
         return;
+      }
+      const retained = this.projects.declarationManifests[0];
+      if (retained) {
+        // The user may have closed the last physical source before a manual restart.
+        const uri = vscode.Uri.parse(retained);
+        await this.start(vscode.workspace.getWorkspaceFolder(uri), uri.fsPath);
+      } else {
+        this.showActiveStatus();
       }
     }).catch((error: unknown) => {
       if (this.shuttingDown) { return; }
@@ -137,7 +173,7 @@ class FolioSession {
   }
 
   private async start(folder: vscode.WorkspaceFolder | undefined, manifest: string): Promise<void> {
-    const settings = vscode.workspace.getConfiguration('folio.server', folder?.uri);
+    const settings = vscode.workspace.getConfiguration('folio.server');
     const launch = await resolveExecutable(settings.get<string>('path', '').trim(), this.context);
     if (this.shuttingDown) { return; }
     // Keep the language client and protocol modules off the standalone highlighting path.
@@ -164,10 +200,11 @@ class FolioSession {
       outputChannel: this.output,
       revealOutputChannelOn: RevealOutputChannelOn.Error,
       initializationOptions: () => {
-        const editor = readEditorSettings(folder);
-        this.editorOptions = JSON.stringify(editor);
+        const preferences = readPreferences();
+        this.editorOptions = JSON.stringify(preferences);
         return { folio: {
-          multiProject: true, folders, manifests, editor, clientCommands: true,
+          multiProject: true, folders, manifests, ...preferences, clientCommands: true,
+          declarationManifests: this.projects.declarationManifests,
           declarationDocuments: true, status: true,
         } };
       },
@@ -176,19 +213,19 @@ class FolioSession {
     };
     const client = new Client('folio', 'Folio Language Server', serverOptions, options);
     this.client = client;
+    this.executable = launch.command;
     if (launch.configuredPathMissing) {
       this.output.warn(`Configured Folio executable not found: ${launch.configuredPathMissing}. Using ${launch.source}.`);
     }
     this.output.info(`Starting Folio LSP from ${launch.source}: ${launch.command}`);
     // Register before initialize so early project notifications cannot be lost.
     this.events = [
-      client.onNotification('folio/ownership', ({ uri, project }: { uri: string; project: string | null }) => {
-        this.projects.assign(uri, project);
+      client.onNotification('folio/ownership', ({ uri, project, reason }: { uri: string; project: string | null; reason?: string }) => {
+        this.projects.assign(uri, project, reason);
         this.showActiveStatus();
       }),
       client.onNotification('folio/status', (params: unknown) => {
-        if (!this.projects.accept(params)) { return; }
-        if (params.state === 'ready') { this.declarations.ready(params.project, params.generation); }
+        if (!this.projects.accept(params, (project, generation) => this.declarations.ready(project, generation))) { return; }
         this.showActiveStatus(params.project);
       }),
       client.onNotification('folio/projectChanged', ({ project, generation }: { project: string; generation: number }) => {
@@ -220,8 +257,8 @@ class FolioSession {
   }
 
   private reset(): void {
-    this.declarations.reset();
-    this.projects.reset();
+    this.projects.reset(openDeclarations());
+    this.declarations.reset(!this.shuttingDown);
     this.symbols.reset();
     this.status.hide();
   }
@@ -229,6 +266,7 @@ class FolioSession {
   private async stop(): Promise<void> {
     const client = this.client;
     this.client = undefined;
+    this.executable = undefined;
     for (const event of this.events) { event.dispose(); }
     this.events = [];
     this.reset();

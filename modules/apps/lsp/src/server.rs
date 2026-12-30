@@ -67,8 +67,6 @@ pub(super) struct Server {
     deferred: VecDeque<editor::DeferredQuery>,
     diagnostics: BTreeMap<PathBuf, Arc<[Value]>>,
     diagnostics_generation: u64,
-    project_message: Option<String>,
-    last_error: Option<String>,
     encoding: PositionEncoding,
     generation: Arc<AtomicU64>,
     publication: Arc<Mutex<()>>,
@@ -80,6 +78,7 @@ pub(super) struct Server {
 
 impl Server {
     fn new(workspace: &Workspace, manifest: PathBuf, project_id: &str, generation: u64) -> Self {
+        let editor_settings = workspace.project_settings(&manifest).clone();
         Self {
             project_id: project_id.to_owned(),
             shared: workspace.shared.clone(),
@@ -103,15 +102,13 @@ impl Server {
             deferred: VecDeque::new(),
             diagnostics: BTreeMap::new(),
             diagnostics_generation: 0,
-            project_message: None,
-            last_error: None,
             encoding: workspace.encoding,
             generation: Arc::new(AtomicU64::new(generation)),
             publication: Arc::new(Mutex::new(())),
             pending: Arc::default(),
             client: workspace.client.clone(),
             shutdown: false,
-            editor_settings: workspace.editor_settings.clone(),
+            editor_settings,
         }
     }
 

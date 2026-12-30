@@ -132,7 +132,7 @@ The client requires VS Code 1.150.0 or later. It recognizes `.psc` and `.reed` f
 
 Reed hover explains keywords, annotations, built-in types, literals and operators with examples and links to the language guide. The extension shows TextMate highlighting immediately. It starts one language server for the window when it finds a candidate `folio.toml`. You can open a parent folder containing multiple Mods. Each script uses the nearest manifest's source settings, and files outside project sources and selected PSC dependencies keep syntax coloring alone.
 
-Document outlines can appear while the project loads. The first workspace symbol search discovers unopened projects and indexes their source declarations without loading their SDKs. The status bar follows the active file. Semantic highlighting, CodeLens and parameter hints refresh when that project is ready. Projects share unchanged SDK declarations. The editor reuses disk-backed outlines and declarations across sessions under `FOLIO_HOME/cache/lsp` (default `~/.folio/cache/lsp`).
+Document outlines can appear while the project loads. The first workspace symbol search discovers unopened projects and indexes their source declarations without loading their SDKs. The status bar follows the active file and distinguishes loading, background checks and problems. Project-wide diagnostics appear under `folio.toml`. Semantic highlighting, CodeLens and inlay hints refresh when the semantic view is ready. Projects share unchanged SDK declarations. The editor reuses disk-backed outlines and declarations across sessions under `FOLIO_HOME/cache/lsp` (default `~/.folio/cache/lsp`).
 
 ## Development
 

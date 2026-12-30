@@ -4,7 +4,7 @@ use folio_build::{ProjectSnapshot, check::TargetCheckCache, execute::BuildError}
 use folio_diagnostics::{Diagnostic, Severity};
 use folio_lint::{ConfigError, LintConfig, lint_script};
 
-use super::{Arc, BTreeMap};
+use super::{Arc, BTreeMap, ManifestIssue, PositionEncoding, Report};
 
 #[derive(Default)]
 pub(super) struct ProjectChecks {
@@ -42,8 +42,10 @@ impl ProjectChecks {
     pub(super) fn collect(
         &mut self,
         snapshot: &ProjectSnapshot,
+        manifest: Option<&std::path::Path>,
+        encoding: PositionEncoding,
         obsolete: &dyn Fn() -> bool,
-    ) -> Option<Vec<Diagnostic>> {
+    ) -> Option<Report> {
         let mut diagnostics = target_diagnostics(self.target.check(snapshot, obsolete), || {
             snapshot.view().diagnostics()
         })?;
@@ -51,12 +53,25 @@ impl ProjectChecks {
         let config = match &lint.config {
             Ok(config) => config.clone(),
             Err(error) => {
-                diagnostics.push(Diagnostic::new(
-                    "lint.configuration",
-                    Severity::Error,
-                    error.to_string(),
-                ));
-                return Some(diagnostics);
+                let (ConfigError::UnknownRule(rule) | ConfigError::InvalidLevel { rule, .. }) =
+                    error;
+                let span = snapshot
+                    .project()
+                    .loaded()
+                    .root
+                    .manifest
+                    .fields
+                    .get(&format!("lint.rules.{rule}"))
+                    .map(|field| field.start..field.end);
+                return Some(Report {
+                    diagnostics,
+                    configuration: Some(ManifestIssue::new(
+                        error.to_string(),
+                        manifest,
+                        span,
+                        encoding,
+                    )),
+                });
             },
         };
         let view = snapshot.view();
@@ -75,7 +90,10 @@ impl ProjectChecks {
                 diagnostics.extend(lint.issues(file, script, &config).iter().cloned());
             }
         }
-        Some(diagnostics)
+        Some(Report {
+            diagnostics,
+            configuration: None,
+        })
     }
 }
 

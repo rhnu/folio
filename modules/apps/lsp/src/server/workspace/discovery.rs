@@ -10,7 +10,7 @@ use folio_project_resolve::io::{MANIFEST_FILE, load_manifest};
 use serde_json::Value;
 
 use crate::{
-    protocol::{canonical_or_parent, uri_to_path},
+    protocol::{canonical_or_parent, client_path, uri_to_path},
     server::project::DocumentIndex,
 };
 
@@ -63,14 +63,27 @@ impl Layout {
         })
     }
 
-    fn contains(&self, path: &Path) -> bool {
-        path.starts_with(&self.source)
-            && path.extension().is_some_and(|ext| {
-                self.manifest
-                    .extensions
-                    .iter()
-                    .any(|e| ext.eq_ignore_ascii_case(e))
-            })
+    fn contains(&self, path: &Path) -> bool { self.exclusion(path).is_none() }
+
+    fn exclusion(&self, path: &Path) -> Option<&'static str> {
+        if !path.starts_with(&self.source) {
+            return Some("This file is outside the source directory configured under [paths].");
+        }
+        if path.extension().is_some_and(|ext| {
+            self.manifest
+                .extensions
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+        }) {
+            return None;
+        }
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("reed"))
+        {
+            return Some("Reed is disabled. Set reed = true under [experimental].");
+        }
+        Some("This file extension is not enabled by the project.")
     }
 }
 
@@ -94,21 +107,45 @@ impl Discovery {
                 ))
             })
             .collect();
+        // Restore just the manifests of still-open virtual API tabs. A didOpen
+        // wakes the appropriate project without scanning the entire workspace.
+        let parked = options["declarationManifests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|uri| uri_to_path(uri.as_str()?))
+            .filter(|path| path.file_name().is_some_and(|name| name == MANIFEST_FILE))
+            .map(|path| (project_id(&path), path))
+            .collect();
         Self {
             folders,
             overrides,
+            parked,
             ..Self::default()
         }
     }
 
-    fn find(&mut self, file: &Path) -> Option<PathBuf> {
+    /// Overrides can point outside their folder. Otherwise the deepest root wins.
+    pub fn folder_for(&self, manifest: &Path) -> Option<&Path> {
+        self.folders
+            .iter()
+            .find(|root| {
+                self.overrides
+                    .get(*root)
+                    .is_some_and(|path| path == manifest)
+            })
+            .or_else(|| self.folders.iter().find(|root| manifest.starts_with(root)))
+            .map(PathBuf::as_path)
+    }
+
+    fn find(&mut self, file: &Path) -> Result<PathBuf, String> {
         let folder = self.folders.iter().find(|root| file.starts_with(root));
         if let Some(explicit) = folder.and_then(|root| self.overrides.get(root)) {
-            return Some(explicit.clone());
+            return Ok(explicit.clone());
         }
         let mut visited = Vec::new();
         let mut found = None;
-        for dir in file.parent()?.ancestors() {
+        for dir in file.parent().into_iter().flat_map(Path::ancestors) {
             if folder.is_some()
                 && let Some(cached) = self.ancestors.get(dir)
             {
@@ -126,7 +163,10 @@ impl Discovery {
                 },
                 Err(error) => {
                     tracing::warn!(?candidate, ?error, "cannot inspect candidate manifest");
-                    return None;
+                    return Err(format!(
+                        "Could not inspect {}. {error}",
+                        client_path(&candidate).display()
+                    ));
                 },
                 Ok(false) => {},
             }
@@ -137,7 +177,7 @@ impl Discovery {
         for path in visited {
             self.ancestors.insert(path, found.clone());
         }
-        found
+        found.ok_or_else(|| String::from("No folio.toml found for this file."))
     }
 
     pub fn register(&mut self, path: &Path) {
@@ -173,17 +213,20 @@ impl Discovery {
         changed
     }
 
-    pub fn owner(&mut self, path: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
+    pub fn owner(&mut self, path: &Path, explicit: Option<&Path>) -> Result<PathBuf, String> {
         let manifest = match explicit {
             Some(p) => p.to_owned(),
             None => self.find(path)?,
         };
         self.register(&manifest);
         // A broken manifest owns its own error, never silently inherit a parent's SDK.
-        self.manifests[&manifest]
+        if let Some(reason) = self.manifests[&manifest]
             .as_ref()
-            .is_none_or(|layout| layout.contains(path))
-            .then_some(manifest)
+            .and_then(|layout| layout.exclusion(path))
+        {
+            return Err(format!("{reason}\n{}", client_path(&manifest).display()));
+        }
+        Ok(manifest)
     }
 
     pub fn source(&self, manifest: &Path, path: &Path) -> Option<SourceLanguage> {

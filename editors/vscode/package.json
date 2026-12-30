@@ -106,8 +106,8 @@
         "folio.server.path": {
           "type": "string",
           "default": "",
-          "scope": "machine-overridable",
-          "description": "Absolute path to the Folio executable or its directory. Folio is resolved from this setting, then PATH; the repository's target/debug build is used only in extension development."
+          "scope": "window",
+          "description": "Window-wide path to the Folio executable or its directory. Folio is resolved from this setting, then PATH; the repository's target/debug build is used only in extension development."
         },
         "folio.server.manifestPath": {
           "type": "string",
@@ -118,8 +118,8 @@
         "folio.server.logFilter": {
           "type": "string",
           "default": "info",
-          "scope": "resource",
-          "description": "Rust tracing filter passed to folio lsp; logs are written to stderr."
+          "scope": "window",
+          "description": "Tracing filter for the shared server in this window. Logs are written to stderr."
         },
         "folio.editor.hover.documentation": {
           "type": "boolean", "default": true, "scope": "resource",

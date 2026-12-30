@@ -25,7 +25,7 @@ pub(crate) struct Workspace {
     pub(super) home: FolioHome,
     pub(super) encoding: PositionEncoding,
     pub(super) client: capabilities::Client,
-    pub(super) editor_settings: settings::EditorSettings,
+    preferences: Preferences,
     pub(super) queries: Arc<scheduling::QueryPool>,
     pub(super) shared: SharedDeclarations,
     discovery: Discovery,
@@ -55,7 +55,7 @@ impl Workspace {
             multi: false,
             encoding: PositionEncoding::Utf16,
             client: capabilities::Client::default(),
-            editor_settings: settings::EditorSettings::default(),
+            preferences: Preferences::default(),
             queries: Arc::new(scheduling::QueryPool::new()),
             shared: SharedDeclarations::default(),
             discovery: Discovery::default(),
@@ -73,7 +73,7 @@ impl Workspace {
     fn initialize(&mut self, params: &Value, id: Option<&Value>) -> Result<(), LspError> {
         self.encoding = negotiate_encoding(params);
         self.client = capabilities::Client::read(params);
-        self.editor_settings = settings::EditorSettings::read(&params["initializationOptions"]);
+        self.preferences = Preferences::read(&params["initializationOptions"]);
         let options = &params["initializationOptions"]["folio"];
         self.multi = options["multiProject"].as_bool() == Some(true);
         self.discovery = Discovery::new(options);
@@ -104,6 +104,27 @@ impl Workspace {
             self.ensure_project(manifest)?;
         }
         Ok(())
+    }
+
+    pub(super) fn project_settings(&self, manifest: &Path) -> &settings::EditorSettings {
+        self.preferences
+            .for_folder(self.discovery.folder_for(manifest))
+    }
+
+    fn configure(&mut self, value: &Value) {
+        self.preferences = Preferences::read(value);
+        for project in self.projects.values_mut() {
+            let folder = project
+                .manifest_path
+                .as_deref()
+                .and_then(|path| self.discovery.folder_for(path));
+            let next = self.preferences.for_folder(folder);
+            let current = &mut project.editor_settings;
+            self.refresh.features.code_lens |= current.lenses != next.lenses;
+            self.refresh.features.inlay_hint |= current.parameter_names != next.parameter_names
+                || current.inferred_types != next.inferred_types;
+            current.clone_from(next);
+        }
     }
 
     fn ensure_project(&mut self, manifest: PathBuf) -> Result<String, LspError> {
@@ -216,19 +237,7 @@ impl Workspace {
                     self.index.invalidate(&path);
                 }
             },
-            "workspace/didChangeConfiguration" => {
-                let settings = settings::EditorSettings::read(&params["settings"]);
-                if settings != self.editor_settings {
-                    self.refresh.features.code_lens |=
-                        self.editor_settings.lenses != settings.lenses;
-                    self.refresh.features.inlay_hint |=
-                        self.editor_settings.parameter_names != settings.parameter_names;
-                    for project in self.projects.values_mut() {
-                        project.editor_settings = settings.clone();
-                    }
-                    self.editor_settings = settings;
-                }
-            },
+            "workspace/didChangeConfiguration" => self.configure(&params["settings"]),
             "workspace/symbol" => {
                 if let Some(id) = id {
                     let documents = symbols::SearchDocuments::capture(&*self.documents.lock()?);
@@ -399,6 +408,39 @@ impl Workspace {
     }
 }
 
+/// Read-only APIs and shared dependencies inherit the querying project's settings.
+#[derive(Default)]
+struct Preferences {
+    window: settings::EditorSettings,
+    folders: BTreeMap<PathBuf, settings::EditorSettings>,
+}
+
+impl Preferences {
+    fn read(value: &Value) -> Self {
+        let folders = value["folio"]["folderEditors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                Some((
+                    uri_to_path(entry["folder"].as_str()?)?,
+                    settings::EditorSettings::from_editor(&entry["editor"]),
+                ))
+            })
+            .collect();
+        Self {
+            window: settings::EditorSettings::read(value),
+            folders,
+        }
+    }
+
+    fn for_folder(&self, folder: Option<&Path>) -> &settings::EditorSettings {
+        folder
+            .and_then(|path| self.folders.get(path))
+            .unwrap_or(&self.window)
+    }
+}
+
 fn uris(params: &Value) -> impl Iterator<Item = &str> {
     params["uris"]
         .as_array()
@@ -406,3 +448,6 @@ fn uris(params: &Value) -> impl Iterator<Item = &str> {
         .flatten()
         .filter_map(Value::as_str)
 }
+
+#[cfg(test)]
+mod tests;

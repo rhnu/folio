@@ -157,9 +157,9 @@ impl Workspace {
 
     fn bind(&mut self, uri: &str, path: &PathBuf) -> Result<(), LspError> {
         let root = self.discovery.owner(path, self.default_project.as_deref());
-        let root_owner = match root {
-            Some(manifest) => Some(self.ensure_project(manifest)?),
-            None => None,
+        let (root_owner, reason) = match root {
+            Ok(manifest) => (Some(self.ensure_project(manifest)?), None),
+            Err(reason) => (None, Some(reason)),
         };
         let mut dependency_owner = None;
         let (version, text) = self
@@ -198,16 +198,24 @@ impl Workspace {
             }
         }
         let owner = root_owner.or(dependency_owner);
-        if self.owners.get(path) != Some(&owner) {
+        let changed = self.owners.get(path) != Some(&owner);
+        if changed {
             self.cancel_owner_requests(path)?;
             self.index.edit(path);
             self.diagnostics.dirty = true;
-            if self.multi {
-                send(
-                    &self.output,
-                    &json!({"jsonrpc":"2.0","method":"folio/ownership","params":{"uri":uri,"project":owner}}),
-                )?;
+        }
+        // A manifest edit can change the exclusion reason without assigning an owner.
+        if self.multi && (changed || owner.is_none()) {
+            let mut params = json!({"uri":uri,"project":owner});
+            if owner.is_none() {
+                params["reason"] = json!(reason);
             }
+            send(
+                &self.output,
+                &json!({"jsonrpc":"2.0","method":"folio/ownership","params":params}),
+            )?;
+        }
+        if changed {
             self.owners.insert(path.clone(), owner);
         }
         Ok(())

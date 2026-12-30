@@ -22,7 +22,7 @@ function range(value: ProtocolRange): vscode.Range {
   return new vscode.Range(position(value.start), position(value.end));
 }
 
-function* openDeclarations(): Iterable<vscode.Uri> {
+export function* openDeclarations(): Iterable<vscode.Uri> {
   for (const document of vscode.workspace.textDocuments) {
     if (document.uri.scheme === 'folio-declaration' && !document.isClosed) { yield document.uri; }
   }
@@ -39,7 +39,7 @@ export class DeclarationDocuments implements vscode.TextDocumentContentProvider,
 
   async provideTextDocumentContent(uri: vscode.Uri, token: vscode.CancellationToken): Promise<string> {
     const client = this.activeClient();
-    if (!client) { throw new Error('The Folio language server is not connected.'); }
+    if (!client) { return '; Declaration unavailable. Reopen a project source to refresh this view.\n'; }
     const read = this.refreshes.begin(uri.toString());
     const cancelled = () => token.isCancellationRequested || client !== this.activeClient();
     let text: string;
@@ -83,9 +83,12 @@ export class DeclarationDocuments implements vscode.TextDocumentContentProvider,
     }, 40);
   }
 
-  reset(): void {
+  reset(disconnected = false): void {
     if (this.timer !== undefined) { clearTimeout(this.timer); this.timer = undefined; }
     this.refreshes.reset();
+    if (disconnected) {
+      for (const uri of openDeclarations()) { this.changes.fire(uri); }
+    }
   }
 
   dispose(): void { this.reset(); this.changes.dispose(); }

@@ -1,50 +1,75 @@
 //! Group diagnostics by physical source. The workspace selects a single publisher per URI.
-use folio_diagnostics::Severity;
+use folio_diagnostics::{Diagnostic, Severity};
+use folio_ide::{Position, Range};
 
-use super::{Arc, BTreeMap, Instant, LspError, Server, Value, json, project::EditorProject, send};
+use super::{
+    Arc, BTreeMap, Instant, LspError, Server, Value, json, loading, project::EditorProject,
+};
 use crate::protocol::range_json;
 
 impl Server {
     pub(super) fn clear_view(&mut self) -> Result<(), LspError> {
         self.updates.routes |= self.project.take().is_some();
-        self.project_message = None;
         self.diagnostics.clear();
         self.diagnostics_generation = 0;
         self.refresh_editor(true)?;
         Ok(())
     }
 
+    pub(super) fn publish_failure(&mut self, generation: u64, issue: &loading::ManifestIssue) {
+        let manifest = self
+            .manifest_path
+            .as_ref()
+            .expect("active project manifest");
+        let diagnostic = Diagnostic::new("project.load", Severity::Error, &issue.message);
+        self.diagnostics.insert(
+            manifest.clone(),
+            Arc::from([item(&diagnostic, issue.range)]),
+        );
+        self.diagnostics_generation = generation;
+    }
+
     pub(super) fn publish(
         &mut self,
         project: &EditorProject,
         generation: u64,
-        diagnostics: Vec<folio_diagnostics::Diagnostic>,
-    ) -> Result<(), LspError> {
+        report: loading::Report,
+    ) -> (usize, usize) {
         let started = Instant::now();
-        let mut project_messages = Vec::new();
+        let manifest = self
+            .manifest_path
+            .as_ref()
+            .expect("active project manifest");
         let mut grouped = BTreeMap::new();
-        for diagnostic in diagnostics {
-            let Some(span) = diagnostic.primary else {
-                project_messages.push(format!("{}: {}", diagnostic.code, diagnostic.message));
-                continue;
+        let (mut errors, mut warnings) = (0, 0);
+        if let Some(issue) = report.configuration {
+            let diagnostic = Diagnostic::new("lint.configuration", Severity::Error, issue.message);
+            grouped.insert(manifest, vec![item(&diagnostic, issue.range)]);
+            errors += 1;
+        }
+        for diagnostic in report.diagnostics {
+            let (path, range) = if let Some(span) = diagnostic.primary {
+                let Some(path) = project.documents.files.get(&span.file) else {
+                    continue;
+                };
+                let Some(range) = project
+                    .view
+                    .positions(span.file)
+                    .and_then(|positions| positions.range(span.range, self.encoding))
+                else {
+                    continue;
+                };
+                (path, Some(range))
+            } else {
+                // Target planning and other project errors may have no physical source.
+                (manifest, None)
             };
-            let Some(path) = project.documents.files.get(&span.file) else {
-                continue;
-            };
-            let Some(range) = project
-                .view
-                .positions(span.file)
-                .and_then(|positions| positions.range(span.range, self.encoding))
-            else {
-                continue;
-            };
-            let severity = match diagnostic.severity {
-                Severity::Error => 1,
-                Severity::Warning => 2,
-                Severity::Info => 3,
-            };
-            let mut item = json!({"range": range_json(range), "severity":severity,
-                "code":diagnostic.code,"source":"folio","message":diagnostic.message});
+            match diagnostic.severity {
+                Severity::Error => errors += 1,
+                Severity::Warning => warnings += 1,
+                Severity::Info => {},
+            }
+            let mut item = item(&diagnostic, range);
             // A duplicate impl or an override mismatch can point at another
             // physical file in the same project. Use that file's line index.
             if self.client.related_information && !diagnostic.related.is_empty() {
@@ -79,22 +104,30 @@ impl Server {
             .map(|(path, values)| (path.clone(), Arc::from(values)))
             .collect();
         self.diagnostics_generation = generation;
-        let project_message = (!project_messages.is_empty()).then(|| project_messages.join("\n"));
-        if project_message != self.project_message {
-            if let Some(message) = &project_message {
-                send(
-                    &self.output,
-                    &json!({"jsonrpc":"2.0","method":"window/showMessage","params":{"type":1,"message":message}}),
-                )?;
-            }
-            self.project_message = project_message;
-        }
         tracing::debug!(
             generation,
             elapsed_us = started.elapsed().as_micros(),
             phase = "publish",
             "LSP project phase complete"
         );
-        Ok(())
+        (errors, warnings)
     }
 }
+
+fn item(diagnostic: &Diagnostic, range: Option<Range>) -> Value {
+    let start = Position {
+        line: 0,
+        character: 0,
+    };
+    let range = range.unwrap_or(Range { start, end: start });
+    let severity = match diagnostic.severity {
+        Severity::Error => 1,
+        Severity::Warning => 2,
+        Severity::Info => 3,
+    };
+    json!({"range": range_json(range), "severity":severity,
+        "code":diagnostic.code,"source":"folio","message":diagnostic.message})
+}
+
+#[cfg(test)]
+mod tests;
