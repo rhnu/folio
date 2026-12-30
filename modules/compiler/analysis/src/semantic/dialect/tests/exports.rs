@@ -70,6 +70,26 @@ fn papyrus_inputs_require_nullable_references_at_the_declaration() {
 }
 
 #[test]
+fn virtual_exports_and_native_results_may_return_none() {
+    let base = "script Base; export fn Values():Int[] => new Int[1];";
+    let child =
+        "ScriptName Child extends Base\nInt[] Function Values()\n Return None\nEndFunction\n";
+    let invalid = "impl Base; pub fn Size():Int => Values().Length;";
+    let view = host(&[base, child, invalid]).view();
+    assert_eq!(codes(&view, 2), ["folio.nullable-receiver"]);
+    let native =
+        "script Api; export native global fn Values():Int[]; pub fn Read():Int => Values().Length;";
+    let view = host(&[native]).view();
+    assert_eq!(codes(&view, 0), ["folio.nullable-receiver"]);
+    let safe = "impl Base;
+        pub fn Size():Int => Values()?.Length ?? 0;
+        export global fn Make():Int[] => new Int[1];
+        pub fn Read():Int => Make().Length;";
+    let direct = "script Local:Base; pub fn Count():Int => parent.Values().Length;";
+    valid(&host(&[base, child, safe, direct]).view());
+}
+
+#[test]
 fn editor_only_names_are_reserved_for_papyrus_descendants_without_being_exported() {
     let base = "script Base; property Slot:Int;";
     let middle = "ScriptName Middle extends Base\n";

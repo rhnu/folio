@@ -138,7 +138,7 @@ Use `let` for a binding that cannot be reassigned, `var` for a mutable binding a
 
 ### Nullable references
 
-Use `Actor?` or `Actor[]?` when a reference can be absent. Uninitialized reference storage requires a nullable type. Papyrus callers can pass `None`, so script and array inputs to exported functions, events and writable properties must use `?`. Check the input before passing it to a Folio helper that requires a present value. A getter with a restricted setter can still return a non-null reference. Papyrus reference results and parameters are treated conservatively. A cast that can fail produces a nullable reference.
+Use `Actor?` or `Actor[]?` when a reference can be absent. Uninitialized reference storage requires a nullable type. Papyrus callers can pass `None`, so script and array inputs to exported functions, events and writable properties must use `?`. Check the input before passing it to a Folio helper that requires a present value. A getter with a restricted setter can still return a non-null reference. A dynamically dispatched exported method can run a Papyrus override. Its reference result is nullable at the call site, as are reference results from native functions. Direct `parent` calls and global functions with Folio bodies preserve their declared result types. A cast that can fail produces a nullable reference.
 
 A local checked against `none` can be used as present on the matching path. Reassignment invalidates this fact. Store a property read in a local to check and reuse the same value. The `else` block of `let ... else` must exit on every path.
 
