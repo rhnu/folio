@@ -117,7 +117,7 @@ impl Worker {
                 return Ok(());
             }
             if let Some(updated) = disk
-                .refresh_sources(&job.paths)
+                .refresh_sources(&job.paths, self.project.selected_project())
                 .map_err(|error| error.to_string())?
             {
                 self.disk = Some(updated);
@@ -133,6 +133,7 @@ impl Worker {
             &self.home,
             &mut self.cache,
             &job.overlays,
+            self.project.selected_project(),
             &mut |progress| {
                 let event = match progress {
                     LoadProgress::Watches { plan, dialect } => {
@@ -175,15 +176,15 @@ impl Worker {
         let load_us = started.elapsed().as_micros();
         let projection_started = Instant::now();
         let disk = self.disk.as_ref().expect("loaded project");
-        let previous = job
+        let disk_changed = job
             .previous
             .as_ref()
-            .filter(|prior| prior.resolved.shares_disk_with(disk));
-        let disk_changed = previous.is_none();
-        let resolved = previous
-            .map_or(disk, |prior| &prior.resolved)
-            .with_overlays(job.overlays)
-            .map_err(|error| error.to_string())?;
+            .is_none_or(|prior| !prior.resolved.shares_disk_with(disk));
+        let resolved = match self.project.selected_project() {
+            Some(previous) => disk.rebase_overlays(job.overlays, previous),
+            None => disk.with_overlays(job.overlays),
+        }
+        .map_err(|error| error.to_string())?;
         if obsolete() {
             return Ok(None);
         }

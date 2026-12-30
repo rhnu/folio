@@ -25,8 +25,8 @@ mod scan;
 mod watch;
 pub use dependencies::{LoadCache, SharedDeclarations, generate_psc_directory};
 use dependencies::{LoadedDependencies, PscBuffers, load_dependencies};
-use project::ParsedRoots;
 pub use project::ResolvedProject;
+use project::{ParsedRoots, RootParser};
 pub use repo::{FolioHome, RepoEntry, canonical_allow_missing, publish_declaration};
 pub use scan::{
     InputSnapshot, SnapshotEntry, SnapshotEntryKind, decode_source, relative_portable,
@@ -381,14 +381,17 @@ fn load_disk_inputs(
     explicit: Option<&Path>,
     home: &FolioHome,
 ) -> Result<(LoadedProject, ParsedRoots), LoadError> {
-    load_inputs(
+    let mut syntax = RootParser::default();
+    let loaded = load_inputs(
         start,
         explicit,
         home,
         &mut LoadCache::default(),
         &mut PscBuffers::default(),
+        &mut syntax,
         &mut |_| true,
-    )
+    )?;
+    Ok((loaded, syntax.finish()))
 }
 
 /// The same parsed manifest supplies watch registrations and dependency decoding.
@@ -419,10 +422,20 @@ pub fn load_editor_with_home(
     home: &FolioHome,
     cache: &mut LoadCache,
     buffers: &BTreeMap<PathBuf, Arc<str>>,
+    previous: Option<&ResolvedProject>,
     progress: &mut dyn FnMut(LoadProgress<'_>) -> bool,
 ) -> Result<ResolvedProject, LoadError> {
     let mut psc = PscBuffers::new(buffers);
-    let (loaded, syntax) = load_inputs(start, explicit, home, cache, &mut psc, progress)?;
+    let mut syntax = ParsedRoots::default().edit(previous);
+    let loaded = load_inputs(
+        start,
+        explicit,
+        home,
+        cache,
+        &mut psc,
+        &mut syntax,
+        progress,
+    )?;
     let mut initial = psc.applied;
     // A live primary rename can fix a duplicate provider before the first
     // selection. New unsaved files enter later through with_overlays.
@@ -443,8 +456,9 @@ fn load_inputs(
     home: &FolioHome,
     cache: &mut LoadCache,
     psc: &mut PscBuffers<'_>,
+    syntax: &mut RootParser<'_>,
     progress: &mut dyn FnMut(LoadProgress<'_>) -> bool,
-) -> Result<(LoadedProject, ParsedRoots), LoadError> {
+) -> Result<LoadedProject, LoadError> {
     let mut snapshots = Snapshots::default();
     let manifest = discover(start, explicit).and_then(|path| {
         let manifest = read_manifest(&path, &mut snapshots)?;
@@ -481,7 +495,6 @@ fn load_inputs(
         dependencies,
         bundles,
     } = load_dependencies(&manifest, base, home, cache, psc, &mut snapshots, progress)?;
-    let mut syntax = ParsedRoots::default();
     let source_files = source_inputs
         .iter()
         .map(|input| syntax.disk_file(input, manifest.compilation.dialect))
@@ -494,19 +507,16 @@ fn load_inputs(
     };
     let snapshots = snapshots.into_records();
     verify_snapshots(&snapshots)?;
-    Ok((
-        LoadedProject {
-            root_key,
-            root,
-            dependencies,
-            declaration_bundles: bundles,
-            source_inputs,
-            input_snapshots: snapshots,
-            watch_plan,
-            folio_home: home.clone(),
-        },
-        syntax,
-    ))
+    Ok(LoadedProject {
+        root_key,
+        root,
+        dependencies,
+        declaration_bundles: bundles,
+        source_inputs,
+        input_snapshots: snapshots,
+        watch_plan,
+        folio_home: home.clone(),
+    })
 }
 
 /// Windows junctions are reparse points even when their file type is not a symlink.

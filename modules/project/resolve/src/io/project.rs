@@ -14,7 +14,7 @@ use super::{
 
 mod refresh;
 mod syntax;
-pub(super) use syntax::ParsedRoots;
+pub(super) use syntax::{ParsedRoots, RootParser};
 
 /// The project, declaration environment and source buffers which produced these selections.
 /// A body edit can share both the disk load and the provider selection.
@@ -82,7 +82,7 @@ impl LoadedProject {
         buffers: BTreeMap<PathBuf, Arc<str>>,
     ) -> Result<ResolvedProject, LoadError> {
         let dialect = self.root.manifest.compilation.dialect;
-        let mut syntax = ParsedRoots::default();
+        let mut syntax = RootParser::default();
         for input in &self.source_inputs {
             if input.language(dialect) == SourceLanguage::Folio {
                 syntax.disk_file(input, dialect);
@@ -94,7 +94,7 @@ impl LoadedProject {
     pub(super) fn resolve_editor(
         mut self,
         buffers: BTreeMap<PathBuf, Arc<str>>,
-        mut syntax: ParsedRoots,
+        mut syntax: RootParser<'_>,
     ) -> Result<ResolvedProject, LoadError> {
         if !buffers.is_empty() {
             let dialect = self.root.manifest.compilation.dialect;
@@ -112,7 +112,7 @@ impl LoadedProject {
                 }
             }
         }
-        self.select(buffers, None, syntax)
+        self.select(buffers, None, syntax.finish())
     }
 
     pub(super) fn resolve_capture(
@@ -250,7 +250,12 @@ impl ResolvedProject {
 
     /// A body edit can keep the current selection, including a previous
     /// primary rename. Source ranges also belong to provider metadata.
-    fn update_root(&self, path: &Path, text: Option<&Arc<str>>, syntax: &mut ParsedRoots) -> bool {
+    fn update_root(
+        &self,
+        path: &Path,
+        text: Option<&Arc<str>>,
+        syntax: &mut RootParser<'_>,
+    ) -> bool {
         let Some(text) = text.or_else(|| self.disk_source(path).map(|source| &source.text)) else {
             syntax.close(path);
             return false;
@@ -298,8 +303,33 @@ impl ResolvedProject {
     /// # Errors
     /// Reports invalid new roots, missing input snapshots and invalid unsaved dependency APIs.
     pub fn with_overlays(&self, buffers: BTreeMap<PathBuf, Arc<str>>) -> Result<Self, LoadError> {
+        self.apply_buffers(buffers, None)
+    }
+
+    /// Reapply live text to a new disk revision. A prior selection is valid only
+    /// on the same disk revision, but matching syntax is independent of selection.
+    ///
+    /// # Errors
+    /// Returns the same input and selection errors as [`Self::with_overlays`].
+    pub fn rebase_overlays(
+        &self,
+        buffers: BTreeMap<PathBuf, Arc<str>>,
+        previous: &Self,
+    ) -> Result<Self, LoadError> {
+        if previous.shares_disk_with(self) {
+            previous.with_overlays(buffers)
+        } else {
+            self.apply_buffers(buffers, Some(previous))
+        }
+    }
+
+    fn apply_buffers(
+        &self,
+        buffers: BTreeMap<PathBuf, Arc<str>>,
+        previous: Option<&Self>,
+    ) -> Result<Self, LoadError> {
         // Unrelated edits must not regenerate the same live PSC dependencies.
-        let mut syntax = self.syntax.clone();
+        let mut syntax = self.syntax.edit(previous);
         let mut unchanged = true;
         for (path, text) in &buffers {
             if self
@@ -320,7 +350,7 @@ impl ResolvedProject {
         if unchanged {
             return Ok(Self {
                 overlays: Arc::new(buffers),
-                syntax,
+                syntax: syntax.finish(),
                 ..self.clone()
             });
         }
@@ -343,7 +373,7 @@ impl ResolvedProject {
             disk: Arc::clone(&self.disk),
             current,
             overlays: Arc::new(buffers),
-            syntax,
+            syntax: syntax.finish(),
             editor: Arc::clone(&self.editor),
         })
     }
@@ -424,7 +454,7 @@ fn apply_root_overlays(
     roots: &BTreeMap<PathBuf, usize>,
     buffers: &BTreeMap<PathBuf, Arc<str>>,
     initial: &BTreeMap<PathBuf, Arc<str>>,
-    syntax: &mut ParsedRoots,
+    syntax: &mut RootParser<'_>,
 ) -> Result<(), LoadError> {
     let Some(base) = Path::new(&loaded.root_key).parent() else {
         return Err(LoadError::InvalidPath {

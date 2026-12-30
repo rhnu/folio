@@ -118,6 +118,47 @@ fn folio_syntax_is_shared_with_analysis_across_body_edits_and_reselection() {
 }
 
 #[test]
+fn folio_syntax_rebases_live_files_without_restoring_removed_roots() {
+    let disk = with_folio_sources(&[("A", "script A;"), ("B", "script B;")]);
+    let a = PathBuf::from("C:/workspace/src/A.folio");
+    let b = a.with_file_name("B.folio");
+    let c = a.with_file_name("C.folio");
+    let mut service = ProjectAnalysis::new();
+    let buffers = BTreeMap::from([
+        (a.clone(), Arc::from("script Changed;")),
+        (c.clone(), Arc::from("script New;")),
+    ]);
+    let live = disk.with_overlays(buffers.clone()).unwrap();
+    service.sync_project(&live).unwrap();
+    let refreshed = with_folio_sources(&[("A", "script Disk;")]);
+    let rebased = refreshed
+        .rebase_overlays(buffers, service.selected_project().unwrap())
+        .unwrap();
+    let snapshot = service.sync_project(&rebased).unwrap();
+    let view = snapshot.view();
+    assert!(view.analysis.script("B").is_none());
+    assert!(rebased.folio_source(&b).is_none());
+    assert!(view.analysis.script("Changed").is_some());
+    for path in [&a, &c] {
+        let file = view.file_for(&rebased.loaded().root_key, path).unwrap();
+        assert!(Arc::ptr_eq(
+            rebased.folio_source(path).unwrap().tree(),
+            &view.analysis.folio_parse(file).unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            rebased.folio_source(path).unwrap().tree(),
+            live.folio_source(path).unwrap().tree()
+        ));
+    }
+    let closed = rebased.with_overlays(BTreeMap::new()).unwrap();
+    assert!(closed.folio_source(&c).is_none());
+    assert_eq!(
+        closed.folio_source(&a).unwrap().text().as_ref(),
+        "script Disk;"
+    );
+}
+
+#[test]
 fn removing_a_primary_restores_the_dependency_without_attaching_local_impls() {
     let project = with_folio_sources(&[
         ("Bundle", "script Sky {} script Other {}"),

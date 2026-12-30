@@ -61,14 +61,35 @@ fn primary_edits_reselect_dependencies_for_both_open_and_saved_folio_files() {
     let closed = live.with_overlays(BTreeMap::new()).unwrap();
     assert_eq!(closed.metadata(), disk.metadata());
     assert_eq!(disk.metadata().scripts[0].selected.package.name, "demo");
+    // A full editor reload needs both the current overlay and the text behind it.
+    let mut syntax = super::super::ParsedRoots::default().edit(Some(&live));
+    let mut inputs = disk.loaded().clone();
+    inputs.root.source_files[0] =
+        syntax.disk_file(&inputs.source_inputs[0], disk.context().dialect);
+    let reloaded = inputs
+        .resolve_editor(BTreeMap::from([(path.clone(), Arc::from(edited))]), syntax)
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        reloaded.folio_source(&path).unwrap().tree(),
+        live.folio_source(&path).unwrap().tree()
+    ));
+    let restored = reloaded.with_overlays(BTreeMap::new()).unwrap();
+    assert!(Arc::ptr_eq(
+        restored.folio_source(&path).unwrap().tree(),
+        disk.folio_source(&path).unwrap().tree()
+    ));
     let saved = disk
-        .with_source_bytes(BTreeMap::from([(
-            path.clone(),
-            Arc::from(edited.as_bytes()),
-        )]))
+        .with_source_bytes(
+            BTreeMap::from([(path.clone(), Arc::from(edited.as_bytes()))]),
+            Some(&live),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(saved.metadata(), live.metadata());
+    assert!(Arc::ptr_eq(
+        saved.folio_source(&path).unwrap().tree(),
+        live.folio_source(&path).unwrap().tree()
+    ));
     assert_eq!(saved.folio_source(&path).unwrap().text().as_ref(), edited);
     assert_eq!(closed.folio_source(&path).unwrap().text().as_ref(), text);
     assert!(Arc::ptr_eq(
@@ -82,16 +103,16 @@ fn primary_edits_reselect_dependencies_for_both_open_and_saved_folio_files() {
 fn identical_sources_reuse_the_revision_and_changes_update_text_and_physical_bytes_together() {
     let (disk, path) = disk_source();
     let unchanged = disk
-        .with_source_bytes(BTreeMap::from([(
-            path.clone(),
-            Arc::from("ScriptName Main\n".as_bytes()),
-        )]))
+        .with_source_bytes(
+            BTreeMap::from([(path.clone(), Arc::from("ScriptName Main\n".as_bytes()))]),
+            None,
+        )
         .unwrap()
         .unwrap();
     assert!(Arc::ptr_eq(&unchanged.disk, &disk.disk));
     let bytes: Arc<[u8]> = Arc::from("\u{feff}ScriptName Main Hidden\n".as_bytes());
     let edited = disk
-        .with_source_bytes(BTreeMap::from([(path.clone(), Arc::clone(&bytes))]))
+        .with_source_bytes(BTreeMap::from([(path.clone(), Arc::clone(&bytes))]), None)
         .unwrap()
         .unwrap();
     assert!(std::ptr::eq(disk.metadata(), edited.metadata()));
@@ -123,7 +144,7 @@ fn new_sources_and_dependency_overlaps_require_full_selection() {
 fn invalid_source_update_never_replaces_the_disk_text() {
     let (disk, path) = disk_source();
     assert!(matches!(
-        disk.with_source_bytes(BTreeMap::from([(path, Arc::from([0xFF]))])),
+        disk.with_source_bytes(BTreeMap::from([(path, Arc::from([0xFF]))]), None),
         Err(LoadError::SourceDeclarations { .. })
     ));
     assert_eq!(&*disk.loaded().source_inputs[0].text, "ScriptName Main\n");

@@ -16,7 +16,11 @@ impl ResolvedProject {
     ///
     /// # Errors
     /// Reports failures reading or decoding an existing input.
-    pub fn refresh_sources(&self, paths: &BTreeSet<PathBuf>) -> Result<Option<Self>, LoadError> {
+    pub fn refresh_sources(
+        &self,
+        paths: &BTreeSet<PathBuf>,
+        previous: Option<&Self>,
+    ) -> Result<Option<Self>, LoadError> {
         if !Arc::ptr_eq(&self.overlays, &self.editor.initial)
             && self.overlays != self.editor.initial
             || !paths
@@ -25,7 +29,7 @@ impl ResolvedProject {
         {
             return Ok(None);
         }
-        match self.refresh_files(paths) {
+        match self.refresh_files(paths, previous) {
             Err(LoadError::InputChanged(_) | LoadError::InvalidPath { .. }) => Ok(None),
             // Recheck conflicts against live buffers in the complete editor load.
             Err(LoadError::Resolve(error))
@@ -45,7 +49,11 @@ impl ResolvedProject {
         }
     }
 
-    fn refresh_files(&self, paths: &BTreeSet<PathBuf>) -> Result<Option<Self>, LoadError> {
+    fn refresh_files(
+        &self,
+        paths: &BTreeSet<PathBuf>,
+        previous: Option<&Self>,
+    ) -> Result<Option<Self>, LoadError> {
         let loaded = self.loaded();
         let manifest = Path::new(&loaded.root_key);
         let Some(base) = manifest.parent() else {
@@ -79,7 +87,7 @@ impl ResolvedProject {
                 verify_snapshots(std::slice::from_ref(snapshot))?;
             }
         }
-        let updated = self.with_source_bytes(replacements)?;
+        let updated = self.with_source_bytes(replacements, previous)?;
         if let Some(revision) = &updated
             && !Arc::ptr_eq(&self.disk, &revision.disk)
         {
@@ -98,6 +106,7 @@ impl ResolvedProject {
     fn with_source_bytes(
         &self,
         mut replacements: BTreeMap<PathBuf, Arc<[u8]>>,
+        previous: Option<&Self>,
     ) -> Result<Option<Self>, LoadError> {
         let mut changed = Vec::new();
         for (index, snapshot) in self.loaded().input_snapshots.iter().enumerate() {
@@ -115,7 +124,7 @@ impl ResolvedProject {
             return Ok(Some(self.clone()));
         }
         let mut loaded = self.loaded().clone();
-        let mut syntax = self.syntax.clone();
+        let mut syntax = self.syntax.edit(previous);
         for (index, path, bytes) in changed {
             let Some((source_index, source)) = loaded
                 .source_inputs
@@ -160,7 +169,7 @@ impl ResolvedProject {
         Ok(Some(Self {
             current: Arc::clone(&disk),
             disk,
-            syntax,
+            syntax: syntax.finish(),
             overlays: Arc::clone(&self.editor.initial),
             editor: Arc::clone(&self.editor),
         }))

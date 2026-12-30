@@ -68,7 +68,9 @@ The option defaults to `false`. Keep `[languages.papyrus]` set to `dialect = "sk
 
 A Folio file can contain several primary `script` declarations. `impl` fragments contribute members to a script in the same project, and `module` declarations supply compile-time helpers. A file containing only these declarations still contributes source text and diagnostics. The [resolver](../../modules/project/resolve/src/graph.rs) registers one provider per primary script and retains the name's source range. The root package's `language` field in metadata is `papyrus` or `folio` for a single language and `null` for mixed sources.
 
-An [editor buffer](../../modules/project/resolve/src/io/project.rs) or an [on-disk edit](../../modules/project/resolve/src/io/project/refresh.rs) can change the set of primary declarations without changing any paths. The resolver retains the [parsed disk sources and active edits](../../modules/project/resolve/src/io/project/syntax.rs) separately. It compares changed primary names and source ranges with the current selection. A body edit can keep the selection even after an earlier rename. Moving a primary refreshes its location. Removing a primary through an edit can make a previously shadowed dependency visible again.
+An [editor buffer](../../modules/project/resolve/src/io/project.rs) or an [on-disk edit](../../modules/project/resolve/src/io/project/refresh.rs) can change the set of primary declarations without changing any paths. The resolver retains the [parsed disk sources and active edits](../../modules/project/resolve/src/io/project/syntax.rs) separately. A disk refresh can reuse a tree from either set when the canonical path and full text match. This includes a saved buffer becoming the new disk revision. Selection still uses the new manifest, roots and declarations.
+
+The resolver compares changed primary names and source ranges with the current selection. A body edit can keep the selection even after an earlier rename. Moving a primary refreshes its location. Removing a primary through an edit can make a previously shadowed dependency visible again.
 
 ## Dependency inputs
 

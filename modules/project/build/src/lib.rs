@@ -423,6 +423,10 @@ impl ProjectAnalysis {
     #[must_use]
     pub fn new() -> Self { Self::default() }
 
+    /// The inputs already held by the analysis host, including an unpublished edit.
+    #[must_use]
+    pub fn selected_project(&self) -> Option<&ResolvedProject> { self.selected.as_ref() }
+
     /// Update root and SDK inputs before materializing the immutable view.
     ///
     /// # Errors
