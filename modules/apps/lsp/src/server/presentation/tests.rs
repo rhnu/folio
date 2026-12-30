@@ -108,3 +108,32 @@ fn long_signatures_wrap_only_between_parameters() {
         .collect::<Vec<_>>();
     assert_eq!(before, after);
 }
+
+#[test]
+fn compact_views_keep_the_nullable_read_without_repeating_the_signature() {
+    let item = folio_ide::Hover {
+        source: SourceLanguage::Reed,
+        symbol: None,
+        declaration: r#"form Shield: Spell = "Magic.esp" @ 0x801"#.into(),
+        type_info: Some(folio_ide::TypeInfo::Read(folio_hir::Type::Nullable(
+            Box::new(folio_hir::Type::Script("Spell".into())),
+        ))),
+        documentation: Some("Lookup help".into()),
+        language: None,
+        details: vec![],
+        span: None,
+        owner_script: Some("Demo".into()),
+    };
+    let mut settings = settings::EditorSettings::default();
+    settings.hover.details = false;
+    settings.hover.documentation = false;
+    for markdown in [true, false] {
+        let text = hover_text(&item, Some("demo package"), &settings, markdown, &[]);
+        assert!(text.contains("Spell?"));
+        assert!(!text.contains("demo package"));
+        assert!(!text.contains("Lookup help"));
+    }
+    let doc = completion_documentation(&item, &settings.hover).unwrap();
+    assert!(doc.contains("Spell?"));
+    assert!(!doc.contains(&item.declaration));
+}

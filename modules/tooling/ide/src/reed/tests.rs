@@ -100,7 +100,7 @@ fn typed_form_hover_and_navigation_show_the_record_and_nullable_read() {
         start: 0,
         end: client.len(),
     };
-    assert_eq!(crate::inlay_hints(view.analysis(), file, range), []);
+    assert_eq!(crate::parameter_hints(view.analysis(), file, range), []);
     assert_eq!(rename(&view, file, at, "Ward").unwrap().len(), 3);
 }
 
@@ -569,7 +569,7 @@ fn module_calls_into_the_sdk_show_the_original_external_parameters() {
     let signature = signature_help(&view, file, source.find('7').unwrap()).unwrap();
     assert!(signature.label.contains("Echo"));
     assert_eq!(signature.parameters, ["Int value"]);
-    let hints = crate::inlay_hints(
+    let hints = crate::parameter_hints(
         view.analysis(),
         file,
         folio_source::TextRange {

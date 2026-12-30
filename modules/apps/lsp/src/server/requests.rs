@@ -162,7 +162,7 @@ pub(super) fn symbol_origin(metadata: &Metadata, script: &str) -> Option<String>
         "{} {} ({kind}){}",
         selected.package.name,
         selected.package.version.as_deref().unwrap_or(""),
-        path.map_or(String::new(), |path| format!(" · {path}"))
+        path.map_or(String::new(), |path| format!("  /  {path}"))
     ))
 }
 

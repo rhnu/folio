@@ -176,11 +176,16 @@ pub fn signature_help(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<S
     })?;
     let (member, arguments) = MemberIndex::new(&script).call(&view.analysis, body, call)?;
     let active_parameter = active_parameter(site.argument, arguments, member.parameters.len());
-    let hover = if let Symbol::Intrinsic { name } = &member.symbol {
+    let mut hover = if let Symbol::Intrinsic { name } = &member.symbol {
         presentation::intrinsic_in(name, intrinsic_receiver(body, &target.dispatch), language)
     } else {
         crate::hover_symbol(view, &member.symbol)
     };
+    if language == SourceLanguage::Reed
+        && let Some(item) = &mut hover
+    {
+        crate::reed::at_use(item, view.analysis(), &call.ty);
+    }
     let documentation = hover.as_ref().and_then(|hover| {
         let mut parts = hover.documentation.iter().cloned().collect::<Vec<_>>();
         if matches!(member.kind, MemberKind::UnknownCallable { .. })
@@ -194,6 +199,7 @@ pub fn signature_help(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<S
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     });
     Some(SignatureInfo {
+        type_info: hover.as_mut().and_then(|h| h.type_info.take()),
         documentation,
         symbol: Some(member.symbol.clone()),
         label: hover.map_or_else(|| signature(&member), |hover| hover.declaration),

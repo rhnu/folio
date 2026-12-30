@@ -25,6 +25,7 @@ pub(super) struct EditorSettings {
     pub hover: HoverSettings,
     pub lenses: LensSettings,
     pub parameter_names: bool,
+    pub inferred_types: bool,
 }
 
 impl Default for EditorSettings {
@@ -33,8 +34,9 @@ impl Default for EditorSettings {
 
 impl EditorSettings {
     /// Missing fields restore defaults; malformed values cannot disable a feature.
-    pub(super) fn read(value: &Value) -> Self {
-        let value = &value["folio"]["editor"];
+    pub(super) fn read(value: &Value) -> Self { Self::from_editor(&value["folio"]["editor"]) }
+
+    pub(super) fn from_editor(value: &Value) -> Self {
         let read = |group: &str, name: &str| value[group][name].as_bool().unwrap_or(true);
         Self {
             hover: HoverSettings {
@@ -50,6 +52,7 @@ impl EditorSettings {
                 },
             },
             parameter_names: read("inlayHints", "parameterNames"),
+            inferred_types: read("inlayHints", "inferredTypes"),
         }
     }
 }

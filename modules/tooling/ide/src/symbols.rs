@@ -528,6 +528,7 @@ pub(crate) fn outline(syntax: &SyntaxNode) -> Vec<DocumentSymbol> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SignatureInfo {
+    pub type_info: Option<crate::TypeInfo>,
     pub label: String,
     pub parameters: Vec<String>,
     pub active_parameter: usize,

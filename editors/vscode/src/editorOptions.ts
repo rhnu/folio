@@ -2,7 +2,7 @@
 export interface EditorOptions {
   hover: { documentation: boolean; details: boolean };
   codeLens: { enabled: boolean; references: boolean; implementations: boolean; source: boolean };
-  inlayHints: { parameterNames: boolean };
+  inlayHints: { parameterNames: boolean; inferredTypes: boolean };
 }
 
 type ReadSetting = (key: string, fallback: boolean) => boolean;
@@ -16,7 +16,10 @@ export function readEditorOptions(read: ReadSetting): EditorOptions {
       implementations: read('codeLens.implementations', true),
       source: read('codeLens.source', true),
     },
-    inlayHints: { parameterNames: read('inlayHints.parameterNames', true) },
+    inlayHints: {
+      parameterNames: read('inlayHints.parameterNames', true),
+      inferredTypes: read('inlayHints.inferredTypes', true),
+    },
   };
 }
 

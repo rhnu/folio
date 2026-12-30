@@ -41,10 +41,16 @@ impl QueryContext {
                     .map(|label| json!({"label":label}))
                     .collect::<Vec<_>>();
                 let mut signature = json!({"label":info.label,"parameters":parameters});
-                if self.settings.hover.documentation
-                    && let Some(documentation) = info.documentation
-                {
-                    signature["documentation"] = json!({"kind":"plaintext","value":documentation});
+                let mut notes = Vec::new();
+                if let Some(ty) = info.type_info {
+                    notes.push(format!("{}  {}", ty.label(), ty.value()));
+                }
+                if self.settings.hover.documentation {
+                    notes.extend(info.documentation);
+                }
+                if !notes.is_empty() {
+                    signature["documentation"] =
+                        json!({"kind":"plaintext","value":notes.join("\n\n")});
                 }
                 json!({"signatures":[signature],"activeSignature":0,"activeParameter":info.active_parameter})
             },
@@ -148,7 +154,7 @@ impl QueryContext {
         positions: &PositionIndex<'_>,
     ) -> QueryResult {
         let view = &self.project.view;
-        if !self.settings.parameter_names {
+        if !self.settings.parameter_names && !self.settings.inferred_types {
             return Ok(json!([]));
         }
         let Some(range) = crate::protocol::parse_range(&params["range"]) else {
@@ -163,23 +169,36 @@ impl QueryContext {
         if start > end {
             return Err((-32602, "reversed inlay hint range".into()));
         }
-        Ok(json!(
-            folio_ide::inlay_hints(view.analysis(), file, TextRange { start, end })
-                .iter()
+        let range = TextRange { start, end };
+        let mut hints = Vec::new();
+        if self.settings.parameter_names {
+            hints = folio_ide::parameter_hints(view.analysis(), file, range);
+        }
+        if self.settings.inferred_types {
+            hints.extend(folio_ide::inferred_type_hints(view.analysis(), file, range));
+            hints.sort_by_key(|hint| hint.byte);
+        }
+        Ok(Value::Array(
+            hints
+                .into_iter()
                 .filter_map(|hint| {
                     let position = positions.position(hint.byte, self.encoding)?;
                     let mut label = json!({"value":hint.label});
-                    if let Some(symbol) = &hint.parameter
-                        && let Some(location) = self.declaration_location(symbol)
-                    {
-                        label["location"] = location;
-                    }
+                    let kind = match hint.kind {
+                        folio_ide::InlayKind::Type => 1,
+                        folio_ide::InlayKind::Parameter(symbol) => {
+                            if let Some(location) = self.declaration_location(&symbol) {
+                                label["location"] = location;
+                            }
+                            2
+                        },
+                    };
                     Some(
                         json!({"position":{"line":position.line,"character":position.character},
-                        "label":[label],"kind":2,"paddingRight":true}),
+                "label":[label],"kind":kind,"paddingRight":kind==2}),
                     )
                 })
-                .collect::<Vec<_>>()
+                .collect(),
         ))
     }
 
@@ -241,9 +260,10 @@ impl QueryContext {
         let mut result = params.clone();
         if let Some(hover) = folio_ide::completion_hover(&self.project.view, &item) {
             result["detail"] = json!(hover.declaration);
-            let origin = self.hover_origin(&hover);
-            result["documentation"] = json!({"kind":if self.markdown{"markdown"}else{"plaintext"},
-                "value":presentation::hover_text(&hover,origin.as_deref(),&self.settings,self.markdown,&[])});
+            if let Some(text) = presentation::completion_documentation(&hover, &self.settings.hover)
+            {
+                result["documentation"] = json!({"kind":"plaintext","value":text});
+            }
         } else if self.settings.hover.documentation
             && let Some(documentation) = &item.documentation
         {

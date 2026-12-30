@@ -307,6 +307,12 @@ fn completion_resolution_preserves_the_candidate_and_adds_selected_documentation
             .unwrap()
             .contains("Adds values.")
     );
+    assert!(
+        !resolved["documentation"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("Int Function Add")
+    );
     context.completions.clear();
     assert_eq!(
         context
@@ -343,8 +349,9 @@ fn hover_has_owner_complete_declaration_documentation_and_navigation() {
     );
     let mut sections = text.split("\n\n---\n\n");
     let header = sections.next().unwrap();
-    assert!(header.starts_with("Demo · demo 0.1.0"));
-    assert!(header.contains("Demo.psc"));
+    assert!(header.starts_with("Demo\n"));
+    assert!(text.contains("demo 0.1.0"));
+    assert!(text.contains("Demo.psc"));
     assert!(header.contains("Int Function Add(Int left, Int right = 2)"));
     assert!(sections.next().unwrap().contains("Adds values."));
     assert!(

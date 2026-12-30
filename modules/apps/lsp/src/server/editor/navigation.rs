@@ -56,7 +56,7 @@ impl QueryContext {
         let origin =
             requests::symbol_origin(self.project.resolved.metadata(), owner).unwrap_or_default();
         format!(
-            "; {owner} · {}\n; Read-only API of the selected provider.\n\n",
+            "; {owner}  /  {}\n; Read-only API of the selected provider.\n\n",
             origin.replace(['\r', '\n'], " "),
         )
     }
@@ -121,7 +121,11 @@ impl QueryContext {
             let (item, range) = source.hover(view, byte, dialect)?;
             (item, folio_ide::range(source.text(), range, self.encoding)?)
         };
-        let origin = self.hover_origin(&item);
+        let origin = if self.settings.hover.details {
+            self.hover_origin(&item)
+        } else {
+            None
+        };
         let links = if self.settings.hover.details {
             item.symbol
                 .as_ref()
@@ -138,7 +142,7 @@ impl QueryContext {
 
     /// The provider belongs to the main script, but a displayed declaration can
     /// come from another physical impl or from a module with no runtime provider.
-    pub(super) fn hover_origin(&self, item: &folio_ide::Hover) -> Option<String> {
+    fn hover_origin(&self, item: &folio_ide::Hover) -> Option<String> {
         let view = &self.project.view;
         let resolved = &self.project.resolved;
         if let Some(at) = item
@@ -155,7 +159,7 @@ impl QueryContext {
                     .and_then(|base| path.strip_prefix(base).ok())
                     .unwrap_or(path);
                 format!(
-                    "{} {} (project) · {}",
+                    "{} {} (project)  /  {}",
                     manifest.name,
                     manifest.version,
                     name.display()

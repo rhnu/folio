@@ -14,6 +14,8 @@ test('editor settings retain explicit false values alongside defaults', () => {
   assert.equal(options.codeLens.implementations, true);
   assert.equal(options.codeLens.source, true);
   assert.equal(options.inlayHints.parameterNames, false);
+  assert.equal(options.inlayHints.inferredTypes, true);
+  assert.equal(readEditorOptions(key => key !== 'inlayHints.inferredTypes').inlayHints.inferredTypes, false);
 });
 
 test('navigation permits source and declaration documents and rejects executable schemes', () => {

@@ -14,7 +14,7 @@ fn nontrailing_defaults_preserve_signature_positions_and_hints() {
     .unwrap();
     assert_eq!(help.parameters, ["Int destination = -1", "Example driver"]);
     assert_eq!(help.active_parameter, 1);
-    let hints = inlay_hints(
+    let hints = parameter_hints(
         &view.analysis,
         file,
         TextRange {
@@ -79,7 +79,7 @@ fn hints_map_arguments_and_omit_explicit_or_obvious_names() {
     let text = "Scriptname Example\nFunction Work(Int left, Int right) Native\nFunction Use(Int left)\n Work(1, 2)\n Work(right=2, left=1)\n Work(left, 3)\nEndFunction\n";
     let view = project(&[("Example", text)]);
     let file = file(&view, "Example");
-    let hints = inlay_hints(
+    let hints = parameter_hints(
         &view.analysis,
         file,
         TextRange {
@@ -404,7 +404,7 @@ fn nested_and_reordered_arguments_use_their_own_bound_slots() {
             .active_parameter,
         1
     );
-    let hints = inlay_hints(
+    let hints = parameter_hints(
         &view.analysis,
         file,
         TextRange {
@@ -461,4 +461,26 @@ fn member_visibility_depends_on_the_bound_receiver_even_for_the_same_type() {
     assert!(!parent.iter().any(|name| name == "PublicValue"));
     assert!(parent.iter().any(|name| name == "Work"));
     assert!(labels("obj.").iter().any(|name| name == "GetState"));
+}
+
+#[test]
+fn papyrus_completion_uses_language_help_for_keywords_and_flags() {
+    let text = "Scriptname Example\nFunction Run()\n If True\n EndIf\nEndFunction\n";
+    let view = project(&[("Example", text)]);
+    let f = file(&view, "Example");
+    let at = text.find("If").unwrap();
+    let options = completion(&view.analysis, f, at, &|| false).unwrap();
+    let keyword = options
+        .iter()
+        .find(|i| i.label.eq_ignore_ascii_case("if"))
+        .unwrap();
+    assert_eq!(
+        keyword.documentation,
+        crate::hover(&view, f, at).unwrap().documentation
+    );
+    assert!(
+        options
+            .iter()
+            .any(|i| i.label.eq_ignore_ascii_case("hidden") && i.documentation.is_some())
+    );
 }

@@ -230,6 +230,46 @@ fn inferred_position(node: &folio_reed::SyntaxNode, at: SourceSpan) -> Option<us
     }
 }
 
+/// Use only physical, unannotated declarations. A module helper can have
+/// multiple runtime copies, all referring to the same source binding.
+pub fn inferred_type_hints(
+    view: &AnalysisView,
+    file: FileId,
+    range: TextRange,
+) -> Vec<crate::InlayHint> {
+    let Some(parse) = view.reed_parse(file) else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    for item in view.reed_occurrences(file) {
+        if !item.declaration
+            || item.span.range.start > range.end
+            || matches!(item.ty, Type::Error | Type::None | Type::Void | Type::Never)
+            || !matches!(
+                item.symbol,
+                Symbol::Local { .. } | Symbol::Member { .. } | Symbol::StateMember { .. }
+            )
+        {
+            continue;
+        }
+        let Some(byte) = declaration_node(&parse, item.span.range)
+            .and_then(|n| inferred_position(&n, item.span))
+        else {
+            continue;
+        };
+        if (range.start..=range.end).contains(&byte) {
+            result.push(crate::InlayHint {
+                byte,
+                label: format!(": {}", display_type(&item.ty)),
+                kind: crate::InlayKind::Type,
+            });
+        }
+    }
+    result.sort_by_key(|hint| hint.byte);
+    result.dedup();
+    result
+}
+
 pub(crate) fn parameter_label(
     view: &AnalysisView,
     member: &folio_hir::MemberFact,
@@ -280,7 +320,11 @@ pub(crate) fn source_hover(
         source: folio_hir::SourceLanguage::Reed,
         type_info,
         declaration,
-        documentation: None,
+        documentation: if matches!(symbol, Symbol::Form { .. }) {
+            help::completion("form")
+        } else {
+            None
+        },
         language: None,
         symbol: Some(symbol.clone()),
         details: Vec::new(),

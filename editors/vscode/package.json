@@ -126,7 +126,7 @@
         },
         "folio.editor.hover.details": {
           "type": "boolean", "default": true, "scope": "resource",
-          "description": "Show literal values, the symbol owner, selected provider, source and navigation links in hover. Applies without restarting the language server."
+          "description": "Show literal values, symbol owners, providers and navigation links. Inferred types and nullable reads stay visible. Applies without restarting the language server."
         },
         "folio.editor.codeLens.enabled": {
           "type": "boolean", "default": true, "scope": "resource",
@@ -142,7 +142,11 @@
         },
         "folio.editor.codeLens.source": {
           "type": "boolean", "default": true, "scope": "resource",
-          "description": "Show source and declaration links in Folio CodeLens."
+          "description": "Show script origins and links from Reed implementations to the primary script."
+        },
+        "folio.editor.inlayHints.inferredTypes": {
+          "type": "boolean", "default": true, "scope": "resource",
+          "description": "Show inferred types on Reed bindings and return values. VS Code's editor.inlayHints.enabled setting also applies."
         },
         "folio.editor.inlayHints.parameterNames": {
           "type": "boolean", "default": true, "scope": "resource",

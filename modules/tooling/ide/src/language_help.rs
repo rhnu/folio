@@ -24,6 +24,20 @@ pub(crate) fn token_at(root: &SyntaxNode, byte: usize) -> Option<SyntaxToken> {
     (range.start <= byte && byte < range.end).then_some(token)
 }
 
+/// Completion uses the same dialect-specific prose as token hover.
+pub(crate) fn completion(word: &str, dialect: PapyrusDialect) -> Option<String> {
+    let word = if word == "Auto State" {
+        "state".into()
+    } else {
+        word.to_ascii_lowercase()
+    };
+    match dialect {
+        PapyrusDialect::Skyrim => {
+            catalog::skyrim(&word, SyntaxKind::Root).map(|entry| entry.description.into())
+        },
+    }
+}
+
 pub(crate) fn at(token: &SyntaxToken, dialect: PapyrusDialect) -> Option<(Hover, TextRange)> {
     let parent = token.parent()?;
     let word = token.text().to_ascii_lowercase();

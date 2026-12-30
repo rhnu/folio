@@ -52,6 +52,8 @@ fn foreign_return_and_named_argument_are_available_at_the_call_site() {
     );
     let param = hover(&view, file, source.find("count").unwrap()).unwrap();
     assert_eq!(param.declaration, "Int count");
+    let help = signature_help(&view, file, source.find("count").unwrap()).unwrap();
+    assert_eq!(help.type_info.unwrap().value(), "Api?");
     let doc = crate::declaration_document(&view, "Api").unwrap();
     let range = doc.span(param.symbol.as_ref().unwrap()).unwrap();
     assert_eq!(&doc.text[range.start..range.end], "count");
@@ -74,4 +76,53 @@ fn declaration_summary_preserves_constants_permissions_and_inferred_returns() {
         .label;
     assert_eq!(label, "fn Size(): Int");
     assert_eq!(label, declaration("Size"));
+}
+
+#[test]
+fn type_hints_only_annotate_implicit_physical_bindings_and_results() {
+    let source = "script Demo; fn Size() => 3; fn Read(items: Int[]): Int { let n = Size(); let t: Int = n; let [first, ..] = items else { return t; }; return first; }";
+    let view = sources(&[source]);
+    let file = FileId(0);
+    assert!(
+        !view.analysis().has_errors(),
+        "{:?}",
+        view.analysis().project_diagnostics()
+    );
+    let hints = crate::inferred_type_hints(
+        view.analysis(),
+        file,
+        folio_source::TextRange {
+            start: 0,
+            end: source.len(),
+        },
+    );
+    let ends = ["Size()", "let n", "[first"].map(|word| source.find(word).unwrap() + word.len());
+    assert_eq!(hints.iter().map(|hint| hint.byte).collect::<Vec<_>>(), ends);
+    assert!(hints.iter().all(|h| h.label == ": Int"));
+    let only = crate::inferred_type_hints(
+        view.analysis(),
+        file,
+        folio_source::TextRange {
+            start: ends[1],
+            end: ends[1] + 1,
+        },
+    );
+    assert_eq!(only, &hints[1..2]);
+}
+
+#[test]
+fn completion_explains_types_annotations_and_accessors_in_context() {
+    let source =
+        "script Demo; @editor export property Total: Int; property Other: Int { private set; }";
+    let view = sources(&[source]);
+    for word in ["editor", "Int", "set"] {
+        let at = source.find(word).unwrap() + 1;
+        let items = completion(view.analysis(), FileId(0), at, &|| false).unwrap();
+        assert!(
+            items
+                .iter()
+                .any(|i| i.label == word && i.documentation.is_some()),
+            "{word}: {items:?}"
+        );
+    }
 }

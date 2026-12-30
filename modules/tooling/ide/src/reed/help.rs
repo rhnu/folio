@@ -11,6 +11,9 @@ mod catalog;
 pub(crate) fn completion(word: &str) -> Option<String> {
     let entry = match word {
         "rev" => catalog::reverse(),
+        "get" | "set" => catalog::accessor(word)?,
+        "hidden" | "editor" | "unmangled" => catalog::annotation(word)?,
+
         _ => catalog::word(word)?,
     };
     Some(entry.description.into())

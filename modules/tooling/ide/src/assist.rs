@@ -174,6 +174,23 @@ fn reed_completion(
         .strip_suffix("?.")
         .or_else(|| before.strip_suffix('.').filter(|s| !s.ends_with('.')))
         .map(|source| source.trim_end().len());
+    let annotation = before.ends_with('@')
+        && u32::try_from(before.len())
+            .ok()
+            .and_then(|at| parse.syntax().token_at_offset(at.into()).left_biased())
+            .and_then(|token| token.parent())
+            .is_some_and(|p| p.kind() == K::Annotation);
+    if annotation {
+        let mut items = Vec::new();
+        add_reed_words(
+            &mut items,
+            &["editor", "hidden", "unmangled"],
+            "Reed annotation",
+            prefix,
+            replacement,
+        );
+        return Ok(items);
+    }
     let script = view.script_at(file, byte);
     let receiver = receiver_end.and_then(|end| {
         script
@@ -184,18 +201,7 @@ fn reed_completion(
             .map(|(_, fact)| fact)
     });
     let mut candidates = view.completion_candidates(file, byte, receiver, prefix, cancelled)?;
-    // Narrow only the binding that occupies this edit. Other candidates may
-    // have the same spelling in a different namespace.
-    if replacement.start < replacement.end
-        && let Some(occurrence) = view.reed_occurrences(file).iter().find(|item| {
-            item.span.range == replacement && !item.declaration && item.ty != Type::Error
-        })
-        && let Some(candidate) = candidates
-            .iter_mut()
-            .find(|c| c.symbol == occurrence.symbol && c.definition == occurrence.definition)
-    {
-        candidate.ty = occurrence.ty.clone();
-    }
+    refine_bound_candidate(view, file, replacement, &mut candidates);
     // Completion sees the source before `?.`, while the call binds to the guarded value.
     let receiver = receiver.map(|fact| match &fact.ty {
         Type::Nullable(ty) => ty.as_ref(),
@@ -229,26 +235,88 @@ fn reed_completion(
             documentation: crate::reed::help::completion("rev"),
         });
     } else if receiver_end.is_none() && parse.name_argument(replacement.start).is_none() {
-        for &word in folio_reed::KEYWORDS
-            .iter()
-            .chain(crate::reed::help::MEMBER_KEYWORDS)
-        {
-            if word.starts_with(prefix) && !result.iter().any(|item| item.label == word) {
-                result.push(CompletionItem {
-                    label: word.into(),
-                    detail: "Reed keyword".into(),
-                    insert_text: word.into(),
-                    kind: 14,
-                    replacement,
-                    target: None,
-                    documentation: crate::reed::help::completion(word),
-                });
-            }
-        }
+        reed_words(&mut result, parse, offset, prefix, replacement);
     }
     result.sort_by(|a, b| a.label.cmp(&b.label));
     checkpoint(cancelled)?;
     Ok(result)
+}
+
+/// Narrow only the binding that occupies this edit. Other candidates may
+/// have the same spelling in a different namespace.
+fn refine_bound_candidate(
+    view: &AnalysisView,
+    file: FileId,
+    replacement: TextRange,
+    candidates: &mut [folio_analysis::CompletionCandidate],
+) {
+    if replacement.start < replacement.end
+        && let Some(occurrence) = view.reed_occurrences(file).iter().find(|item| {
+            item.span.range == replacement && !item.declaration && item.ty != Type::Error
+        })
+        && let Some(candidate) = candidates
+            .iter_mut()
+            .find(|c| c.symbol == occurrence.symbol && c.definition == occurrence.definition)
+    {
+        candidate.ty = occurrence.ty.clone();
+    }
+}
+
+fn reed_words(
+    result: &mut Vec<CompletionItem>,
+    parse: &folio_reed::Parse,
+    offset: rowan::TextSize,
+    prefix: &str,
+    replacement: TextRange,
+) {
+    use folio_reed::SyntaxKind as K;
+    let accessor = parse
+        .syntax()
+        .token_at_offset(offset)
+        .right_biased()
+        .and_then(|t| t.parent())
+        .is_some_and(|node| matches!(node.kind(), K::PropertyDecl | K::Accessor));
+    if accessor {
+        add_reed_words(
+            result,
+            &["get", "set"],
+            "Reed accessor",
+            prefix,
+            replacement,
+        );
+    }
+    for words in [folio_reed::KEYWORDS, crate::reed::help::MEMBER_KEYWORDS] {
+        add_reed_words(result, words, "Reed keyword", prefix, replacement);
+    }
+    add_reed_words(
+        result,
+        &["Bool", "Float", "Int", "String"],
+        "Reed type",
+        prefix,
+        replacement,
+    );
+}
+
+fn add_reed_words(
+    items: &mut Vec<CompletionItem>,
+    words: &[&str],
+    kind: &str,
+    prefix: &str,
+    replacement: TextRange,
+) {
+    for &word in words {
+        if word.starts_with(prefix) && !items.iter().any(|item| item.label == word) {
+            items.push(CompletionItem {
+                label: word.into(),
+                detail: kind.into(),
+                insert_text: word.into(),
+                kind: 14,
+                replacement,
+                target: None,
+                documentation: crate::reed::help::completion(word),
+            });
+        }
+    }
 }
 
 /// A reverse traversal belongs to the loop source. Other array expressions
@@ -406,7 +474,7 @@ fn merge_keywords(
                 target: None,
                 replacement,
                 insert_text: keyword.into(),
-                documentation: None,
+                documentation: crate::language_help::completion(keyword, dialect),
             });
         }
     }
@@ -474,11 +542,17 @@ impl<'a> Cancellation<'a> {
 pub struct InlayHint {
     pub byte: usize,
     pub label: String,
-    pub parameter: Option<Symbol>,
+    pub kind: InlayKind,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InlayKind {
+    Parameter(Symbol),
+    Type,
 }
 
 /// Maps source-order arguments back to declaration order and omits explicit or obvious labels.
-pub fn inlay_hints(view: &AnalysisView, file: FileId, range: TextRange) -> Vec<InlayHint> {
+pub fn parameter_hints(view: &AnalysisView, file: FileId, range: TextRange) -> Vec<InlayHint> {
     let Some(text) = view.text(file) else {
         return Vec::new();
     };
@@ -521,7 +595,7 @@ pub fn inlay_hints(view: &AnalysisView, file: FileId, range: TextRange) -> Vec<I
                 result.push(InlayHint {
                     byte: at.start,
                     label: format!("{label}:"),
-                    parameter: Some(Symbol::Parameter {
+                    kind: InlayKind::Parameter(Symbol::Parameter {
                         owner: Box::new(member.symbol.clone()),
                         name: parameter.name.clone(),
                     }),

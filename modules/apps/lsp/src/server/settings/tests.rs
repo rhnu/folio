@@ -6,6 +6,7 @@ use super::*;
 fn preferences_default_and_override_independently() {
     let defaults = EditorSettings::read(&Value::Null);
     assert!(defaults.hover.documentation && defaults.lenses.enabled && defaults.parameter_names);
+    assert!(defaults.inferred_types);
     let settings = EditorSettings::read(&json!({"folio":{"editor":{
         "hover":{"documentation":false},
         "codeLens":{"references":false},
@@ -15,6 +16,7 @@ fn preferences_default_and_override_independently() {
         !settings.hover.documentation
             && !settings.lenses.kinds.references
             && !settings.parameter_names
+            && settings.inferred_types
     );
     assert!(
         settings.hover.details && settings.lenses.enabled && settings.lenses.kinds.implementations

@@ -20,7 +20,8 @@ mod presentation;
 mod rename;
 mod symbols;
 pub use assist::{
-    CompletionItem, CompletionTarget, InlayHint, completion, completion_hover, inlay_hints,
+    CompletionItem, CompletionTarget, InlayHint, InlayKind, completion, completion_hover,
+    parameter_hints,
 };
 pub use external::{ExternalSource, symbol_script};
 pub use language_help::LanguageHelp;
@@ -30,6 +31,7 @@ pub use navigation::{
     symbol_at,
 };
 pub use presentation::{DeclarationDocument, declaration_document, hover_symbol};
+pub use reed::inferred_type_hints;
 pub use rename::{RenameEdit, RenameError, RenameTarget, prepare_rename, rename};
 pub use symbols::{
     DocumentSymbol, SemanticToken, SemanticTokenKind, SignatureInfo, document_symbols,

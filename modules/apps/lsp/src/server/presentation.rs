@@ -115,6 +115,43 @@ fn readable_declaration(value: &str, dialect: PapyrusDialect) -> String {
     lines.join("\n")
 }
 
+fn owner(item: &folio_ide::Hover) -> Option<String> {
+    let mut name = item.owner_script.clone()?;
+    if let Some(
+        Symbol::StateMember { state: group, .. }
+        | Symbol::Variant {
+            enumeration: group, ..
+        },
+    ) = &item.symbol
+    {
+        name.push('.');
+        name.push_str(group);
+    }
+    Some(name)
+}
+
+/// The declaration is already the completion's detail field. Keep the secondary
+/// panel compact, with no command links or duplicate signature.
+pub(super) fn completion_documentation(
+    item: &folio_ide::Hover,
+    settings: &settings::HoverSettings,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(ty) = &item.type_info {
+        parts.push(format!("{}  {}", ty.label(), ty.value()));
+    }
+    if settings.documentation {
+        parts.extend(item.documentation.iter().cloned());
+    }
+    if settings.details {
+        parts.extend(item.details.iter().cloned());
+        if let Some(name) = owner(item) {
+            parts.push(format!("Declared in {name}"));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
 pub(super) fn hover_text(
     item: &folio_ide::Hover,
     origin: Option<&str>,
@@ -123,54 +160,40 @@ pub(super) fn hover_text(
     links: &[String],
 ) -> String {
     let language = item.source;
-    let mut context =
-        item.owner_script
-            .clone()
-            .unwrap_or_else(|| match (language, &item.language) {
-                (SourceLanguage::Reed, _) => "Reed".into(),
-                (SourceLanguage::Papyrus(PapyrusDialect::Skyrim), Some(_)) => {
-                    "Skyrim Papyrus".into()
-                },
-                (SourceLanguage::Papyrus(_), None) => "Papyrus".into(),
-            });
-    if let Some(
-        Symbol::StateMember { state: group, .. }
-        | Symbol::Variant {
-            enumeration: group, ..
-        },
-    ) = &item.symbol
-    {
-        context.push_str(" · ");
-        context.push_str(group);
-    }
-    if settings.hover.details
-        && let Some(origin) = origin
-    {
-        context.push_str(" · ");
-        context.push_str(origin);
-    }
+    let text = |value: &str| {
+        if markdown {
+            prose(value)
+        } else {
+            value.to_owned()
+        }
+    };
     let mut header = Vec::new();
     if settings.hover.details {
-        header.push(if markdown { prose(&context) } else { context });
+        let context = owner(item).unwrap_or_else(|| match (language, &item.language) {
+            (SourceLanguage::Reed, _) => "Reed".into(),
+            (SourceLanguage::Papyrus(PapyrusDialect::Skyrim), Some(_)) => "Skyrim Papyrus".into(),
+            (SourceLanguage::Papyrus(_), None) => "Papyrus".into(),
+        });
+        header.push(text(&context));
     }
     header.push(if markdown {
         code(&item.declaration, language)
     } else {
         item.declaration.clone()
     });
+    // A nullable read or narrowed use is part of the contract even in compact mode.
     if let Some(ty) = &item.type_info {
         header.push(if markdown {
-            format!("**{}**  {}", ty.label(), prose(&ty.value()))
+            format!("**{}**  {}", ty.label(), text(&ty.value()))
         } else {
             format!("{}  {}", ty.label(), ty.value())
         });
     }
-    // VS Code's rule has a negative bottom margin; keep it away from the code block.
     let mut sections = vec![header.join("\n\n")];
     if settings.hover.documentation
         && let Some(documentation) = &item.documentation
     {
-        let mut text = if markdown {
+        let mut doc = if markdown {
             documentation
                 .lines()
                 .map(prose)
@@ -181,35 +204,33 @@ pub(super) fn hover_text(
         };
         if let Some(help) = &item.language {
             if let Some(example) = help.example {
-                text.push_str("\n\n");
-                text.push_str(&if markdown {
+                doc.push_str("\n\n");
+                doc.push_str(&if markdown {
                     code(example, language)
                 } else {
                     example.into()
                 });
             }
-            text.push_str("\n\n");
-            append_reference(&mut text, help, language, markdown);
+            doc.push_str("\n\n");
+            append_reference(&mut doc, help, language, markdown);
         }
-        sections.push(text);
+        sections.push(doc);
     }
-    if settings.hover.details && !item.details.is_empty() {
-        sections.push(
-            item.details
-                .iter()
-                .map(|detail| {
-                    if markdown {
-                        prose(detail)
-                    } else {
-                        detail.clone()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-        );
-    }
-    if settings.hover.details && markdown && !links.is_empty() {
-        sections.push(links.join(" · "));
+    if settings.hover.details {
+        let mut footer = item
+            .details
+            .iter()
+            .map(|detail| text(detail))
+            .collect::<Vec<_>>();
+        if let Some(origin) = origin {
+            footer.push(text(origin));
+        }
+        if markdown && !links.is_empty() {
+            footer.push(links.join("  |  "));
+        }
+        if !footer.is_empty() {
+            sections.push(footer.join("\n\n"));
+        }
     }
     sections.join(if markdown { "\n\n---\n\n" } else { "\n\n" })
 }
