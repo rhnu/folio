@@ -327,6 +327,101 @@ fn state_dispatch_does_not_require_a_parent_callback() {
 }
 
 #[test]
+fn implicit_state_calls_check_receiver_arguments_and_result_slots() {
+    let mut input = fixture();
+    let mut ident = |name: &str| Value::Identifier(input.file.intern(name).unwrap());
+    let this = ident("Self");
+    let sink = ident("::NoneVar");
+    let number = ident("id");
+    let string = ident("plugin");
+    let unknown = ident("notDeclared");
+    let mut call = |name: &str, receiver, dest, args| {
+        PexInstruction::new_variadic(Op::CallMethod, vec![ident(name), receiver, dest], args)
+            .unwrap()
+    };
+    let code = vec![
+        call("GetState", this, string, vec![]),
+        call("GotoState", this, sink, vec![string]),
+        call("GetState", this, number, vec![]),
+        call("GotoState", this, sink, vec![number]),
+        call("OnEndState", this, number, vec![]),
+        call("GetState", number, string, vec![]),
+        call("GotoState", this, sink, vec![unknown]),
+    ];
+    input.file.function_mut(selected()).unwrap().instructions = code;
+    let hits = Query::new(&input, Some(&[selected()])).deps(&DependencyIndex::new(None));
+    let errors = hits
+        .iter()
+        .filter(|h| h.kind == "call")
+        .map(|h| (h.instruction, h.status))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        errors,
+        [
+            (Some(2), Some("signature-mismatch")),
+            (Some(3), Some("signature-mismatch")),
+            (Some(4), Some("signature-mismatch")),
+            (Some(5), Some("signature-mismatch")),
+            (Some(6), Some("unknown")),
+        ]
+    );
+}
+
+#[test]
+fn inherited_fields_supply_receiver_argument_and_return_types() {
+    let mut input = fixture();
+    let mut ident = |name: &str| Value::Identifier(input.file.intern(name).unwrap());
+    let method = ident("Use");
+    let receiver = ident("Service");
+    let count = ident("count");
+    let target = ident("Result");
+    let call =
+        PexInstruction::new_variadic(Op::CallMethod, vec![method, receiver, target], vec![count])
+            .unwrap();
+    input.file.function_mut(selected()).unwrap().instructions = vec![call];
+    let base: Script = serde_json::from_str(
+        r#"{"name":"Base","members":[
+        {"kind":"variable","name":"Service","ty":"Api"},
+        {"kind":"variable","name":"Count","ty":"Int"},
+        {"kind":"variable","name":"Result","ty":"Bool"}
+    ]}"#,
+    )
+    .unwrap();
+    let api: Script = serde_json::from_str(
+        r#"{"name":"Api","members":[
+        {"kind":"function","name":"Use","return_type":"Bool","parameters":[{"name":"n","ty":"Int"}]}
+    ]}"#,
+    )
+    .unwrap();
+    let check = |scripts: &[&Script]| {
+        let candidates = scripts
+            .iter()
+            .map(|script| Candidate {
+                source: "SDK",
+                script,
+            })
+            .collect::<Vec<_>>();
+        Query::new(&input, Some(&[selected()]))
+            .deps(&DependencyIndex::new(Some(&candidates)))
+            .into_iter()
+            .find(|h| h.kind == "call")
+            .unwrap()
+    };
+    let resolved = check(&[&base, &api]);
+    assert_eq!(resolved.status, Some("resolved"));
+    assert!(resolved.detail.unwrap().contains("field Base.Service"));
+    assert_eq!(check(&[&base, &base, &api]).status, Some("unknown"));
+    for index in [1, 2] {
+        let mut changed = base.clone();
+        let MemberData::Variable { ty, .. } = &mut changed.members[index].data else {
+            unreachable!()
+        };
+        *ty = "String".into();
+        assert_eq!(check(&[&changed, &api]).status, Some("signature-mismatch"));
+    }
+}
+
+#[test]
 fn inherited_auto_receiver_needs_an_unambiguous_property_and_no_local_slot() {
     let mut fixture = fixture();
     let name = fixture.file.intern("::Alarm_Sound_VAR").unwrap();

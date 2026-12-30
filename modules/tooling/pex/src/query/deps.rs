@@ -107,24 +107,21 @@ impl Frame<'_> {
             if inst.opcode == Op::CallMethod
                 && call.owner.is_none()
                 && let Some(&receiver) = inst.arguments.get(1)
-                && let Some((owner, property)) = index.inherited_property(self, receiver)
+                && let Some((owner, member)) = index.inherited_storage(self, receiver)
             {
-                call.owner = property.ty();
-                inferred = Some((owner, &property.name));
+                call.owner = member.ty();
+                inferred = Some((owner, member));
             }
             // GotoState dispatches optional callbacks on Self even if the
             // empty state, all named states and the SDK omit the declaration.
             if inst.opcode == Op::CallMethod
-                && let Some(arity) = implicit_arity(call.name)
+                && let Some(signature) = implicit_signature(call.name)
             {
-                let actual = inst.variadic_arguments.len();
-                if actual != arity {
-                    let mut hit =
-                        self.hit("call", call.qualified(), Some(pc))
-                            .with_detail(format!(
-                                "state dispatch expects {arity} arguments, found {actual}"
-                            ));
-                    hit.status = Some("signature-mismatch");
+                if let Some((status, reason)) = index.implicit_issue(self, inst, &call, signature) {
+                    let mut hit = self
+                        .hit("call", call.qualified(), Some(pc))
+                        .with_detail(reason);
+                    hit.status = Some(status);
                     hits.push(hit);
                 }
                 continue;
@@ -157,9 +154,14 @@ impl Frame<'_> {
             }
             let mut hit = self.hit("call", call.qualified(), Some(pc));
             index.resolve_call(self, inst, &call, &mut hit);
-            if let Some((owner, name)) = inferred {
+            if let Some((owner, member)) = inferred {
                 hit.evidence = Some("inferred");
-                let origin = format!("receiver from inherited Auto property {owner}.{name}");
+                let kind = if member.kind() == MemberKind::Property {
+                    "Auto property"
+                } else {
+                    "field"
+                };
+                let origin = format!("receiver from inherited {kind} {owner}.{}", member.name);
                 hit.detail = Some(match hit.detail {
                     Some(reason) => format!("{origin}, {reason}"),
                     None => origin,
@@ -170,12 +172,14 @@ impl Frame<'_> {
     }
 }
 
-fn implicit_arity(name: &str) -> Option<usize> {
+fn implicit_signature(name: &str) -> Option<(&'static [&'static str], &'static str)> {
     let [get, goto] = TargetAbi::SkyrimSe.state_methods();
-    if name.eq_ignore_ascii_case(get) || PapyrusDialect::Skyrim.is_state_callback(name) {
-        Some(0)
+    if name.eq_ignore_ascii_case(get) {
+        Some((&[], "String"))
     } else if name.eq_ignore_ascii_case(goto) {
-        Some(1)
+        Some((&["String"], "None"))
+    } else if PapyrusDialect::Skyrim.is_state_callback(name) {
+        Some((&[], "None"))
     } else {
         None
     }
@@ -200,22 +204,29 @@ impl<'a> DependencyIndex<'a> {
         index
     }
 
-    /// The child PEX can reference a parent's Auto storage without declaring
-    /// a field of its own. Only a unique ancestor and matching storage kind
-    /// can supply a type for such an otherwise unbound slot.
-    fn inherited_property(&self, frame: &Frame<'_>, value: Value) -> Option<(&'a str, &'a Member)> {
-        let name = TargetAbi::SkyrimSe.auto_property_name(frame.ident(value)?)?;
-        if frame.function.is_global
-            || frame.object.parent.is_empty()
-            || frame
+    /// Only a unique ancestor with the correct storage kind can supply a type
+    /// for a slot absent from the current frame and object.
+    fn inherited_storage(&self, frame: &Frame<'_>, value: Value) -> Option<(&'a str, &'a Member)> {
+        if frame.function.is_global || frame.object.parent.is_empty() {
+            return None;
+        }
+        let raw = frame.ident(value)?;
+        let (name, kind) = if let Some(name) = TargetAbi::SkyrimSe.auto_property_name(raw) {
+            if frame
                 .object
                 .body
                 .properties
                 .iter()
                 .any(|p| text(frame.file, p.name).eq_ignore_ascii_case(name))
-        {
+            {
+                return None;
+            }
+            (name, MemberKind::Property)
+        } else if PapyrusDialect::Skyrim.is_identifier(raw) {
+            (raw, MemberKind::Variable)
+        } else {
             return None;
-        }
+        };
         let mut parent = frame.object.parent;
         let mut seen = HashSet::from([frame.object.name.to_ascii_lowercase()]);
         while seen.insert(parent.to_ascii_lowercase()) {
@@ -223,20 +234,21 @@ impl<'a> DependencyIndex<'a> {
                 return None;
             };
             let script = candidate.script;
-            let mut properties = script
+            let mut matches = script
                 .members
                 .iter()
-                .filter(|m| m.kind() == MemberKind::Property && m.name.eq_ignore_ascii_case(name));
-            if let Some(property) = properties.next() {
-                return (properties.next().is_none()
+                .filter(|m| m.kind() == kind && m.name.eq_ignore_ascii_case(name));
+            if let Some(member) = matches.next() {
+                return (matches.next().is_none()
                     && matches!(
-                        &property.data,
-                        MemberData::Property {
-                            access: PropertyAccess::Auto,
-                            ..
-                        }
+                        &member.data,
+                        MemberData::Variable { .. }
+                            | MemberData::Property {
+                                access: PropertyAccess::Auto,
+                                ..
+                            }
                     ))
-                .then_some((&script.name, property));
+                .then_some((&script.name, member));
             }
             parent = script.parent.as_deref()?;
         }
@@ -249,7 +261,7 @@ impl<'a> DependencyIndex<'a> {
     {
         frame
             .ty(value)
-            .or_else(|| self.inherited_property(frame, value)?.1.ty())
+            .or_else(|| self.inherited_storage(frame, value)?.1.ty())
     }
 
     fn resolve(&self, name: &str, hit: &mut Hit) -> Option<&'a Script> {
@@ -346,6 +358,33 @@ impl<'a> DependencyIndex<'a> {
         }
     }
 
+    fn implicit_issue(
+        &self,
+        frame: &Frame<'_>,
+        inst: &PexInstruction,
+        call: &Call<'_>,
+        (parameters, result): (&[&str], &str),
+    ) -> Option<(&'static str, String)> {
+        let mut unknown = None;
+        if let Some(reason) = self.operand_mismatch(
+            frame,
+            inst,
+            parameters.iter().copied(),
+            result,
+            &mut unknown,
+        ) {
+            return Some(("signature-mismatch", reason));
+        }
+        match call.owner {
+            Some(ty) if primitive(ty) || ty.ends_with("[]") => Some((
+                "signature-mismatch",
+                format!("state dispatch requires a script, found {ty}"),
+            )),
+            None => Some(("unknown", "receiver type is unknown".into())),
+            _ => unknown.map(|reason| ("unknown", reason)),
+        }
+    }
+
     fn mismatch(
         &self,
         frame: &Frame<'_>,
@@ -356,34 +395,49 @@ impl<'a> DependencyIndex<'a> {
         if member.is_global() != (inst.opcode == Op::CallStatic) {
             return Some("static and instance dispatch differ".into());
         }
+        self.operand_mismatch(
+            frame,
+            inst,
+            member.parameters().iter().map(|p| p.ty.as_str()),
+            member.ty().unwrap_or("None"),
+            unknown,
+        )
+    }
+
+    fn operand_mismatch<'m>(
+        &self,
+        frame: &Frame<'_>,
+        inst: &PexInstruction,
+        parameters: impl ExactSizeIterator<Item = &'m str>,
+        result: &str,
+        unknown: &mut Option<String>,
+    ) -> Option<String> {
         let args = &inst.variadic_arguments;
-        if member.parameters().len() != args.len() {
+        if parameters.len() != args.len() {
             return Some(format!(
                 "expected {} arguments, found {}",
-                member.parameters().len(),
+                parameters.len(),
                 args.len()
             ));
         }
-        for (index, (parameter, value)) in member.parameters().iter().zip(args).enumerate() {
+        for (index, (parameter, value)) in parameters.zip(args).enumerate() {
             let Some(ty) = self.operand_type(frame, *value) else {
                 unknown.get_or_insert_with(|| format!("unknown type for argument {}", index + 1));
                 continue;
             };
-            match self.compatibility(frame, ty, &parameter.ty, matches!(value, Value::None)) {
+            match self.compatibility(frame, ty, parameter, matches!(value, Value::None)) {
                 Compatibility::Compatible => {},
                 Compatibility::Incompatible => {
                     return Some(format!(
-                        "argument {} expects {}, found {ty}",
-                        index + 1,
-                        parameter.ty
+                        "argument {} expects {parameter}, found {ty}",
+                        index + 1
                     ));
                 },
                 Compatibility::Unknown => {
                     unknown.get_or_insert_with(|| {
                         format!(
-                            "cannot verify argument {} from {ty} to {}",
-                            index + 1,
-                            parameter.ty
+                            "cannot verify argument {} from {ty} to {parameter}",
+                            index + 1
                         )
                     });
                 },
@@ -402,17 +456,16 @@ impl<'a> DependencyIndex<'a> {
             if expected.eq_ignore_ascii_case("None") {
                 return None;
             }
-            let actual = member.ty().unwrap_or("None");
-            match self.compatibility(frame, actual, expected, false) {
+            match self.compatibility(frame, result, expected, false) {
                 Compatibility::Compatible => {},
                 Compatibility::Incompatible => {
                     return Some(format!(
-                        "return slot expects {expected}, declaration returns {actual}"
+                        "return slot expects {expected}, declaration returns {result}"
                     ));
                 },
                 Compatibility::Unknown => {
                     unknown.get_or_insert_with(|| {
-                        format!("cannot verify return type {actual} against {expected}")
+                        format!("cannot verify return type {result} against {expected}")
                     });
                 },
             }
