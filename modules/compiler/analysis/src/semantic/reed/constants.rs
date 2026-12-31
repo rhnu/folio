@@ -72,11 +72,11 @@ pub(super) fn evaluate(
                     return None;
                 }
                 if matches!(left.ty, Type::Enum { flags: true, .. })
-                    && matches!(op.as_str(), "|" | "&")
+                    && matches!(op.as_str(), "|" | "&" | "in")
                 {
                     return Some(Folded {
                         value: combine_flags(&left.value, op, &right.value)?,
-                        ty: left.ty,
+                        ty: if op == "in" { Type::Bool } else { left.ty },
                     });
                 }
                 if !matches!(op.as_str(), "==" | "!=") {
@@ -158,6 +158,7 @@ pub(super) fn combine_flags(left: &Constant, op: &str, right: &Constant) -> Opti
     let result = match op {
         "|" => a | b,
         "&" => a & b,
+        "in" => return Some(Constant::from(((a & b) == *a).to_string())),
         _ => return None,
     };
     Some(Constant::from(result.to_string()))
@@ -254,7 +255,12 @@ fn resolve_waiting(
             return None;
         };
         let owner = world.qualifier(scope, &qualifier.text)?;
-        let binding = world.owner(owner)?;
+        let Some(binding) = world.owner(owner) else {
+            if let Some(message) = world.disabled_module(owner) {
+                facts.error(span(file, qualifier.range), "reed.skse-disabled", message);
+            }
+            return None;
+        };
         facts.record(
             span(file, qualifier.range),
             binding.symbol,
@@ -267,7 +273,7 @@ fn resolve_waiting(
         None
     };
     let entry = world.lookup_value(scope, owner_name, &name.text, pending)?;
-    if !entry.visible(&scope.owner) {
+    if !entry.visible(&scope.owner) || matches!(entry.symbol, Symbol::ModEvent { .. }) {
         return None;
     }
     facts.reference(span(file, name.range), &entry);
@@ -315,7 +321,11 @@ pub(super) fn initializer(
     ty: &Type,
 ) -> Option<Constant> {
     let at = span(part.file, expr.range);
+    let before = facts.diagnostics.len();
     let Some(value) = folded(world, part.scope(world), facts, expr) else {
+        if facts.diagnostics.len() != before {
+            return None;
+        }
         facts.error(
             at,
             "reed.constant-required",
@@ -425,6 +435,10 @@ impl Program<'_> {
                 resolve_waiting(world, scope, &mut refs, qualifier, reference, &mut wait_for)
             });
             let Some(value) = value else {
+                if job.remaining == 0 && !refs.diagnostics.is_empty() {
+                    facts.merge(refs);
+                    continue;
+                }
                 pending[index] = Some(job);
                 continue;
             };

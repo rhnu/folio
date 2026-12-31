@@ -41,6 +41,7 @@ pub(crate) fn owner_script(symbol: &Symbol) -> Option<String> {
         | Symbol::Enum { script, .. }
         | Symbol::Variant { script, .. }
         | Symbol::Form { script, .. }
+        | Symbol::ModEvent { script, .. }
         | Symbol::State { script, .. }
         | Symbol::StateMember { script, .. }
         | Symbol::PropertyAccessor { script, .. } => Some(script.clone()),
@@ -131,12 +132,14 @@ fn intrinsic_receiver<'a>(body: &'a Body, dispatch: &Dispatch) -> Option<&'a Typ
 
 /// Parameter facts from API declarations may use a caller's span. Only look
 /// through to the spelling for a member with an actual Reed source definition.
+/// Events can give inherited slots a different name inside their implementation.
 pub(crate) fn parameter_name<'a>(
     view: &'a folio_analysis::AnalysisView,
     member: &MemberFact,
     parameter: &'a ParameterFact,
 ) -> &'a str {
     if view.language(member.span.file) == Some(folio_profiles::SourceLanguage::Reed)
+        && !matches!(member.kind, MemberKind::Function { event: true, .. })
         && view.definition_id(member.span).is_some()
         && let Some(name) = crate::reed::spelling(view, parameter.span)
         && folio_reed::is_identifier(name)
@@ -344,6 +347,7 @@ fn classify(index: &MemberIndex<'_>, symbol: &Symbol) -> (SemanticTokenKind, boo
         Symbol::Enum { .. } => SemanticTokenKind::Enum,
         Symbol::Variant { .. } => return (SemanticTokenKind::EnumMember, true),
         Symbol::Form { .. } => return (SemanticTokenKind::Variable, true),
+        Symbol::ModEvent { .. } => return (SemanticTokenKind::Event, true),
         Symbol::Intrinsic { .. } => SemanticTokenKind::Method,
         Symbol::Member { .. } | Symbol::StateMember { .. } | Symbol::PropertyAccessor { .. } => {
             match index.get(symbol).map(|item| &item.kind) {

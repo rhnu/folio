@@ -4,6 +4,7 @@ use super::{FileId, Type, codes, edit, host, valid};
 
 const FORM: &str = "ScriptName Form\n";
 const SPELL: &str = "ScriptName Spell extends Form\n";
+const LIST: &str = "ScriptName FormList extends Form\nBool Function HasForm(Form item) Native\n";
 const GAME: &str =
     "ScriptName Game\nForm Function GetFormFromFile(Int id, String file) Global Native\n";
 const MATH: &str = "ScriptName Math\nInt Function LogicalOr(Int a, Int b) Global Native\nInt Function LogicalAnd(Int a, Int b) Global Native\n";
@@ -81,7 +82,7 @@ fn invalid_enums_and_unchecked_integer_inputs_cannot_create_closed_values() {
         ),
         (
             "flags E: Int { A = 1 } fn F(mask: E) => E.A | mask;",
-            "reed.flag-api",
+            "reed.skse-disabled",
         ),
     ] {
         let issues = codes(&host(&[&format!("script S; {declaration}")]).view(), 0);
@@ -109,6 +110,12 @@ fn constant_masks_fold_without_an_sdk_and_dynamic_masks_track_the_selected_api()
     );
     let dynamic = format!("{source} fn Apply(n: Int): Int => ((n as Bits) | Bits.First) & Both;");
     let mut analysis = host(&[&dynamic, MATH]);
+    assert!(
+        codes(&analysis.view(), 0)
+            .iter()
+            .any(|c| c == "reed.skse-disabled")
+    );
+    analysis.set_reed_skse(true);
     valid(&analysis.view());
     analysis
         .apply_batch([edit(1, 2, &MATH.replace("LogicalOr", "Other"))])
@@ -118,6 +125,136 @@ fn constant_masks_fold_without_an_sdk_and_dynamic_masks_track_the_selected_api()
             .iter()
             .any(|c| c == "reed.flag-api")
     );
+}
+
+#[test]
+fn membership_checks_the_container_and_the_selected_form_list_declaration() {
+    let source = "script Search;
+        fn Match(items: Form[], forms: FormList, spell: Spell?): Bool =>
+            (none in items) || (spell in forms) || (spell in items);
+        fn Count(values: Int[]): Bool => 1 in values;";
+    let mut analysis = host(&[source, FORM, SPELL, LIST]);
+    valid(&analysis.view());
+    for (revision, invalid) in [
+        LIST.replace("Bool Function", "Int Function"),
+        LIST.replace("Native", "Global Native"),
+        LIST.replace("Form item", "Spell item"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        analysis
+            .apply_batch([edit(3, u64::try_from(revision).unwrap() + 2, &invalid)])
+            .unwrap();
+        assert_eq!(codes(&analysis.view(), 0), ["reed.form-list-api"]);
+    }
+    for (expression, code) in [
+        ("1 in items", "reed.type-mismatch"),
+        ("none in ints", "reed.type-mismatch"),
+        ("none in maybe", "reed.nullable-receiver"),
+        ("none in list", "reed.nullable-receiver"),
+        ("1 in 2", "reed.membership-type"),
+        ("none in other", "reed.membership-type"),
+    ] {
+        let source = format!("script Search;
+            fn Check(items: Form[], ints: Int[], maybe: Form[]?, list: FormList?, other: Spell): Bool => {expression};");
+        assert_eq!(
+            codes(&host(&[&source, FORM, SPELL, LIST]).view(), 0),
+            [code],
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn masks_test_all_requested_bits_and_only_runtime_operations_require_skse() {
+    let source = "script Bits;
+        flags Tag: Int { Empty = 0, Hand = 1, Foot = 2 }
+        const Both = Tag.Hand | Tag.Foot;
+        const Missing: Bool = Both in Tag.Hand;
+        fn Partial(): Bool => Missing;
+        fn Empty(): Bool => Tag.Empty in Tag.Hand;
+        fn Complete(): Bool => Tag.Hand in Both;";
+    let view = host(&[source]).view();
+    valid(&view);
+    let script = view.script("Bits").unwrap();
+    for (needle, expected) in [
+        ("Missing;", false),
+        ("Tag.Empty in", true),
+        ("Tag.Hand in", true),
+    ] {
+        let (_, expr) = script
+            .expression_at(
+                FileId(0),
+                source.find(needle).unwrap() + if needle == "Missing;" { 0 } else { 10 },
+            )
+            .unwrap();
+        assert!(
+            matches!(&expr.kind, ExpressionKind::Literal(c) if c.value() == Some(&ConstantValue::Bool(expected))),
+            "{needle}: {expr:?}"
+        );
+    }
+    let dynamic = format!(
+        "{source} fn Check(value: Tag): Bool {{
+        var active = value;
+        active |= Tag.Hand;
+        active &= Both;
+        Both in active
+    }}"
+    );
+    let mut analysis = host(&[&dynamic, MATH]);
+    assert_eq!(codes(&analysis.view(), 0), ["reed.skse-disabled"; 3]);
+    analysis.set_reed_skse(true);
+    valid(&analysis.view());
+    analysis.set_reed_skse(false);
+    assert_eq!(codes(&analysis.view(), 0), ["reed.skse-disabled"; 3]);
+}
+
+#[test]
+fn compound_masks_require_initialized_mutable_storage_and_matching_types() {
+    for (body, expected) in [
+        ("var bits: Tag; bits |= Tag.Hand;", "reed.uninitialized"),
+        ("let bits = Tag.Hand; bits &= Tag.Hand;", "reed.immutable"),
+        ("var bits = Tag.Hand; bits |= 1;", "reed.flag-type"),
+        ("var bits = Tag.Hand; bits &= Due.Hand;", "reed.flag-type"),
+        ("let found = Due.Hand in Tag.Hand;", "reed.flag-type"),
+        ("let found = 1 in Tag.Hand;", "reed.flag-type"),
+    ] {
+        let source = format!(
+            "script Bits; flags Tag: Int {{ Hand = 1 }} flags Due: Int {{ Hand = 1 }} fn Check() {{ {body} }}"
+        );
+        let mut analysis = host(&[&source, MATH]);
+        analysis.set_reed_skse(true);
+        let issues = codes(&analysis.view(), 0);
+        assert!(issues.iter().any(|c| c == expected), "{body}: {issues:?}");
+    }
+}
+
+#[test]
+fn conditional_marks_storage_independently_of_editor_visibility_and_spelling() {
+    valid(
+        &host(&["@conditional script QuestData;
+        @conditional @unmangled var progress: Int;
+        @conditional property Mark: Bool;
+        @editor @conditional export property Stage: Int;"])
+        .view(),
+    );
+    for (source, code) in [
+        (
+            "script S; @conditional var seen: Bool;",
+            "reed.conditional-owner",
+        ),
+        (
+            "script S; @conditional property Seen: Bool;",
+            "reed.conditional-owner",
+        ),
+        (
+            "@conditional script S; @conditional property Seen: Bool => true;",
+            "reed.conditional-storage",
+        ),
+    ] {
+        assert_eq!(codes(&host(&[source]).view(), 0), [code]);
+    }
 }
 
 #[test]

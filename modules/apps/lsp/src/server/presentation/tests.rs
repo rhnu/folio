@@ -60,9 +60,14 @@ fn virtual_uris_are_names_not_paths() {
     assert_eq!(virtual_project(&virtual_uri("mod2", "Game")), Some("mod2"));
     assert_eq!(
         virtual_owner(&virtual_uri("mod1", "MyScript")),
-        Some("MyScript".into())
+        Some(("MyScript".into(), SourceLanguage::default()))
+    );
+    assert_eq!(
+        virtual_owner("folio-declaration:/mod1/CK.REED"),
+        Some(("CK".into(), SourceLanguage::Reed))
     );
     assert!(virtual_owner("folio-declaration:/mod1/..%2Fsecret.psc").is_none());
+    assert!(virtual_owner("folio-declaration:/mod1/..%2Fsecret.reed").is_none());
 }
 
 #[test]

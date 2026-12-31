@@ -19,6 +19,46 @@ mod language_hover;
 mod lenses;
 
 #[test]
+fn reed_library_declarations_use_read_only_reed_documents() {
+    let source = "script ObjectReference {}
+        script Actor : ObjectReference {}
+        script Game { global native fn GetPlayer(): Actor?; }
+        script Demo { fn MatchPlayer() => CK.AsPlayer(none); }";
+    let context = context_file("Demo.reed", source, None, None);
+    let uri = context.project.documents.uris.keys().next().unwrap();
+    let at =
+        folio_ide::position(source, source.find("AsPlayer").unwrap(), context.encoding).unwrap();
+    let request =
+        json!({"textDocument":{"uri":uri},"position":{"line":at.line,"character":at.character}});
+    let declaration = context.answer("textDocument/definition", &request).unwrap();
+    assert_eq!(declaration["uri"], "folio-declaration:/demo/CK.reed");
+    let document = context
+        .answer(
+            "folio/declarationContent",
+            &json!({"uri":declaration["uri"]}),
+        )
+        .unwrap();
+    assert_eq!(document["languageId"], "reed");
+    let text = document["text"].as_str().unwrap();
+    let range = crate::protocol::parse_range(&declaration["range"]).unwrap();
+    let start = folio_ide::offset(text, range.start, context.encoding).unwrap();
+    let end = folio_ide::offset(text, range.end, context.encoding).unwrap();
+    assert_eq!(&text[start..end], "AsPlayer");
+    assert!(
+        context
+            .answer("textDocument/prepareRename", &request)
+            .is_err()
+    );
+    let other = context
+        .answer(
+            "folio/declarationContent",
+            &json!({"uri":"folio-declaration:/other/CK.reed"}),
+        )
+        .unwrap();
+    assert!(other.is_null());
+}
+
+#[test]
 fn response_publication_may_reuse_the_completed_request_identity() {
     let mut items = PendingQueries::default();
     items.register("1".into(), Some("first.psc".into()));

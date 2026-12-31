@@ -3,6 +3,7 @@
 ## Working context
 
 - Read `README.md` and the relevant domain guide before changing behavior. Keep public configuration and examples aligned with the implementation.
+- For Reed language and library changes, apply the [language design principles](docs/reed.md#language-design-principles). While Reed is experimental, replace superseded forms and migrate their callers together.
 - Write workspace documentation in English. Maintain `README.zh.md` as the corresponding Chinese copy of the root `README.md`; other documents have no translated copies.
 - Keep outstanding work and unresolved verification in `docs/planning/roadmap.md`. Domain guides describe the current implementation.
 

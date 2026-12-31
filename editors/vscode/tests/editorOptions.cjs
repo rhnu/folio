@@ -21,6 +21,7 @@ test('editor settings retain explicit false values alongside defaults', () => {
 test('navigation permits source and declaration documents and rejects executable schemes', () => {
   assert.equal(isNavigationUri('file:///C:/Mod/Source/Test.psc'), true);
   assert.equal(isNavigationUri('folio-declaration:/project-1/ObjectReference.psc'), true);
+  assert.equal(isNavigationUri('folio-declaration:/project-1/CK.reed'), true);
   for (const uri of ['command:workbench.action.openSettings', 'https://example.com', 'untitled:Test', 'file:/a\n', null]) {
     assert.equal(isNavigationUri(uri), false);
   }
@@ -47,6 +48,9 @@ test('ranges reject reversed selections and locations validate both target and r
 test('declaration responses preserve exact source text and replace unavailable snapshots', () => {
   const source = '; API\r\nScriptName Demo\r\n';
   assert.equal(declarationText({ text: source, languageId: 'papyrus' }), source);
+  const helper = { text: 'module Example;\n', languageId: 'reed' };
+  assert.equal(declarationText(helper, 'reed'), helper.text);
+  assert.throws(() => declarationText(helper, 'papyrus'));
   assert.match(declarationText(null), /^; .*unavailable.*\n$/);
   for (const value of [undefined, '', {}, { text: 1, languageId: 'papyrus' }, { text: source, languageId: 'html' }]) {
     assert.throws(() => declarationText(value));

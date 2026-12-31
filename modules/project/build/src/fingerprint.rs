@@ -4,7 +4,7 @@ use folio_project_model::SourceId;
 use folio_project_resolve::ResolvedProject;
 
 /// Bump when key inputs or cache representation change.
-pub const CACHE_SCHEMA: u32 = 10;
+pub const CACHE_SCHEMA: u32 = 11;
 
 /// Use the final script, portable origin path and byte range. File IDs belong
 /// to a single analysis view, and ranges can coincide in separate impl files.
@@ -129,6 +129,7 @@ pub(crate) fn input_key(project: &ResolvedProject, compiler_identity: &str) -> S
         &root.version,
         &root.source_path.value,
         root.experimental.reed,
+        context.reed_skse,
         context.dialect().as_str(),
         context.target,
         (format.pex_game_id(), version.major(), version.minor()),
@@ -136,11 +137,17 @@ pub(crate) fn input_key(project: &ResolvedProject, compiler_identity: &str) -> S
         context.fill_missing_arguments,
         context.debug_info,
     );
+    let library = root.experimental.reed.then(|| {
+        folio_analysis::reed_modules(context.reed_skse)
+            .map(|module| (module.path, module.source))
+            .collect::<Vec<_>>()
+    });
     let payload = serde_json::to_vec(&(
         CACHE_SCHEMA,
         env!("CARGO_PKG_VERSION"),
         compiler_identity,
         settings,
+        library,
         sources,
         declarations,
         selections,

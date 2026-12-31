@@ -15,10 +15,8 @@ impl Workspace {
         ) && let Ok(version) = i32::try_from(version)
         {
             if let Some(id) = presentation::virtual_project(uri) {
-                if self.multi
-                    && let Some(owner) = presentation::virtual_owner(uri)
-                {
-                    self.residency.open_declaration(id, owner);
+                if self.multi && presentation::virtual_owner(uri).is_some() {
+                    self.residency.open_declaration(id, uri.to_owned());
                     self.wake_declaration(id)?;
                 }
                 return Ok(());
@@ -117,10 +115,8 @@ impl Workspace {
             return Ok(());
         };
         if let Some(id) = presentation::virtual_project(uri) {
-            if self.multi
-                && let Some(owner) = presentation::virtual_owner(uri)
-            {
-                self.residency.close_declaration(id, &owner);
+            if self.multi && presentation::virtual_owner(uri).is_some() {
+                self.residency.close_declaration(id, uri);
                 self.prune_idle(Some(id))?;
             }
             return Ok(());

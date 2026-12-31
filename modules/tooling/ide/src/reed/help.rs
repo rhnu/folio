@@ -1,7 +1,7 @@
 //! Token-local Reed help. Ordinary identifiers keep their semantic declaration hover.
 use folio_hir::SourceLanguage;
 use folio_reed::{SyntaxElement, SyntaxKind as K, SyntaxNode, SyntaxToken};
-use folio_source::{FileId, SourceSpan};
+use folio_source::{FileId, SourceSpan, TextRange};
 
 use super::token_range;
 use crate::{Hover, LanguageHelp, language_help::literal_value};
@@ -10,16 +10,82 @@ mod catalog;
 
 pub(crate) fn completion(word: &str) -> Option<String> {
     let entry = match word {
-        "rev" => catalog::reverse(),
+        "Reversed" => catalog::reverse(),
         "get" | "set" => catalog::accessor(word)?,
-        "hidden" | "editor" | "unmangled" => catalog::annotation(word)?,
+        "conditional" | "hidden" | "editor" | "unmangled" => catalog::annotation(word)?,
 
         _ => catalog::word(word)?,
     };
     Some(entry.description.into())
 }
 
-pub(crate) const MEMBER_KEYWORDS: &[&str] = &["enum", "flags", "form"];
+const MEMBER_KEYWORDS: &[&str] = &["enum", "flags", "form"];
+
+pub(crate) fn event_contract() -> &'static str { catalog::event_contract().description }
+
+/// An unfinished declaration may have no AST member. Check the surrounding
+/// modifier list on both sides, excluding the token being replaced.
+fn modifiers(
+    token: Option<SyntaxToken>,
+    step: fn(&SyntaxToken) -> Option<SyntaxToken>,
+) -> impl Iterator<Item = SyntaxToken> {
+    std::iter::successors(token, step)
+        .filter(|token| {
+            !token.kind().is_trivia() && token.parent().is_none_or(|p| p.kind() != K::Annotation)
+        })
+        .take_while(|token| folio_reed::is_modifier(token.text()))
+}
+
+pub(crate) fn keywords(
+    root: &SyntaxNode,
+    edit: TextRange,
+    module: bool,
+    skse: bool,
+) -> impl Iterator<Item = &'static str> {
+    // At the file boundaries Rowan only returns the token inside the edit.
+    let before = edit
+        .start
+        .try_into()
+        .ok()
+        .filter(|&offset| offset > root.text_range().start())
+        .and_then(|offset| root.token_at_offset(offset).left_biased());
+    let after = edit
+        .end
+        .try_into()
+        .ok()
+        .filter(|&offset| offset < root.text_range().end())
+        .and_then(|offset| root.token_at_offset(offset).right_biased());
+    let mut access = false;
+    let mut native = false;
+    for token in
+        modifiers(before, SyntaxToken::prev_token).chain(modifiers(after, SyntaxToken::next_token))
+    {
+        match token.text() {
+            "pub" | "private" | "export" => access = true,
+            "native" => native = true,
+            _ => {},
+        }
+    }
+    folio_reed::KEYWORDS
+        .iter()
+        .chain(MEMBER_KEYWORDS)
+        .copied()
+        .filter(move |&word| match word {
+            "event" => !module || skse,
+            "native" => !module && !access && !native,
+            "pub" | "private" => !native && !access,
+            "export" => !module && !native && !access,
+            _ => true,
+        })
+}
+
+fn discarded_parameter(node: &SyntaxNode) -> bool {
+    node.kind() == K::Parameter
+        && node
+            .ancestors()
+            .nth(2)
+            .is_some_and(|n| n.kind() == K::EventDecl)
+}
 
 /// A declaration name can itself be a contextual word, as in form form or set(get).
 fn introducer(token: &SyntaxToken, parent: &SyntaxNode) -> bool {
@@ -41,7 +107,8 @@ pub(super) fn keyword(token: &SyntaxToken, parent: &SyntaxNode) -> bool {
         && !matches!(token.text(), "none" | "true" | "false")
         && (folio_reed::is_keyword(token.text())
             || introducer(token, parent)
-            || (token.text() == "_" && parent.kind() == K::MatchPattern))
+            || (token.text() == "_"
+                && (parent.kind() == K::MatchPattern || discarded_parameter(parent))))
 }
 
 /// A nullable guard, array pattern and plain local all start with let.
@@ -63,8 +130,13 @@ fn identifier(token: &SyntaxToken, parent: &SyntaxNode) -> Option<catalog::Entry
         {
             Some(catalog::pattern())
         },
-        ("as", K::ImportDecl) => Some(catalog::alias()),
-        ("rev", K::MemberExpr) if super::loop_source(parent) => Some(catalog::reverse()),
+        ("as", K::ImportDecl | K::ImportGroup) => Some(catalog::alias()),
+        ("event", K::EventDecl) if parent.children_with_tokens().any(|t| t.kind() == K::Equals) => {
+            Some(catalog::event_contract())
+        },
+        ("_", K::Parameter) if discarded_parameter(parent) => Some(catalog::ignored_slot()),
+        ("in", K::BinaryExpr) => Some(catalog::membership()),
+        ("Reversed", K::MemberExpr) if super::loop_source(parent) => Some(catalog::reverse()),
         ("Int" | "Float" | "Bool" | "String", K::TypeRef) | ("true" | "false" | "none", _) => {
             catalog::word(text)
         },

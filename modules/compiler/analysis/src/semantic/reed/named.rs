@@ -13,7 +13,13 @@ pub(super) struct FormLookup {
 }
 
 impl Entry {
-    fn named(part: Part<'_>, name: &ast::Name, access: Access, symbol: Symbol, ty: Type) -> Self {
+    pub(super) fn named(
+        part: Part<'_>,
+        name: &ast::Name,
+        access: Access,
+        symbol: Symbol,
+        ty: Type,
+    ) -> Self {
         Self {
             symbol,
             access,
@@ -65,11 +71,22 @@ impl World {
         parameters: &[Type],
         result: &Type,
     ) -> Option<Entry> {
+        self.sdk_member(script, name, parameters, result, true)
+    }
+
+    pub(super) fn sdk_member(
+        &self,
+        script: &str,
+        name: &str,
+        parameters: &[Type],
+        result: &Type,
+        global: bool,
+    ) -> Option<Entry> {
         let entry = self.entry(script, name, true)?;
         let info = &entry.info;
         (entry.owner() == script
             && entry.access == Access::Export
-            && info.global
+            && info.global == global
             && info.kind == MemberKind::Function
             && &info.ty == result
             && info.parameters.iter().map(|(_, ty, _)| ty).eq(parameters))

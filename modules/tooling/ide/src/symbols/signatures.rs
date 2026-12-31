@@ -85,7 +85,7 @@ fn parameters(view: &IdeSnapshot, member: &MemberFact, language: SourceLanguage)
             .parameters
             .iter()
             .map(|param| {
-                presentation::intrinsic_parameter(&param.name, &param.ty, &param.default, language)
+                presentation::typed_parameter(&param.name, &param.ty, &param.default, language)
             })
             .collect();
     }
@@ -198,12 +198,20 @@ pub fn signature_help(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<S
         }
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     });
+    let type_info = hover.as_mut().and_then(|h| h.type_info.take());
+    let (label, parameters) = crate::reed::event_signature(view.analysis(), &member)
+        .unwrap_or_else(|| {
+            (
+                hover.map_or_else(|| signature(&member), |hover| hover.declaration),
+                parameters(view, &member, language),
+            )
+        });
     Some(SignatureInfo {
-        type_info: hover.as_mut().and_then(|h| h.type_info.take()),
+        type_info,
         documentation,
         symbol: Some(member.symbol.clone()),
-        label: hover.map_or_else(|| signature(&member), |hover| hover.declaration),
-        parameters: parameters(view, &member, language),
+        label,
+        parameters,
         active_parameter,
     })
 }

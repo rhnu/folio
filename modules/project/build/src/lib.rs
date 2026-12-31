@@ -492,6 +492,7 @@ impl ProjectAnalysis {
         self.analysis.set_user_flags(context.user_flags.clone());
         self.analysis
             .set_fill_missing_arguments(context.fill_missing_arguments);
+        self.analysis.set_reed_skse(context.reed_skse);
         Ok(ProjectSnapshot {
             project: project.clone(),
             view: Arc::new(self.source_view()),
@@ -556,6 +557,7 @@ impl ProjectAnalysis {
             self.analysis.set_external_declarations(Vec::new());
             self.analysis.set_user_flags(Vec::new());
             self.analysis.set_fill_missing_arguments(false);
+            self.analysis.set_reed_skse(false);
         }
         Ok(self.source_view())
     }

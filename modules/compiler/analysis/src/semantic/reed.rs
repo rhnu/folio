@@ -57,6 +57,15 @@ impl Access {
     }
 
     fn visible(self, owner: &str, caller: &str) -> bool { self != Self::Private || owner == caller }
+
+    /// Native bindings always use their published Papyrus name.
+    fn declared(modifiers: &ast::Modifiers) -> Self {
+        if modifiers.has("native") {
+            Self::Export
+        } else {
+            Self::explicit(modifiers).unwrap_or(Self::Private)
+        }
+    }
 }
 
 /// Original names are exact. The symbol carries the collision-free name used
@@ -79,6 +88,7 @@ impl Entry {
             | Symbol::StateMember { script, .. }
             | Symbol::Enum { script, .. }
             | Symbol::Variant { script, .. }
+            | Symbol::ModEvent { script, .. }
             | Symbol::Form { script, .. } => script,
             _ => unreachable!("only members enter the namespace"),
         }
@@ -212,6 +222,8 @@ impl Unit {
 /// queries. They never leak into a sibling implementation.
 #[derive(Default)]
 pub(super) struct Catalog {
+    pub(super) skse: bool,
+    missing_player_api: bool,
     units: BTreeMap<String, Unit>,
     scopes: HashMap<SourceSpan, Scope>,
     bodies: HashMap<SourceSpan, incremental::CachedBody>,
@@ -349,6 +361,7 @@ fn internal(owner: &str, name: &str) -> String {
 #[derive(Clone, Copy)]
 struct Part<'a> {
     file: FileId,
+    embedded: bool,
     fragment: &'a ast::Fragment,
     owner: OwnerId,
 }
@@ -400,6 +413,7 @@ impl<'a> Program<'a> {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, AnalysisCancelled> {
         let mut program = Self::default();
+        world.reed.skse = view.reed_skse();
         let mut fragments = Vec::new();
         let mut facts = Facts::default();
         for (&file, source) in view.files.iter() {
@@ -425,6 +439,7 @@ impl<'a> Program<'a> {
         fragments.sort_by_key(|(id, f)| {
             (
                 f.kind == ast::FragmentKind::Impl,
+                view.reed_module(id.file).is_some(),
                 f.name.text.as_str(),
                 view.text(id.file)
                     .and_then(|text| text.get(f.range.start..f.range.end)),
@@ -434,6 +449,12 @@ impl<'a> Program<'a> {
             checkpoint(cancelled)?;
             let name = &fragment.name.text;
             let file = id.file;
+            let embedded = view.reed_module(file).is_some();
+            // Project owners and selected SDK scripts have first claim to their
+            // exact names, even when a built-in module is enabled.
+            if embedded && world.owner(name).is_some() {
+                continue;
+            }
             let at = span(file, fragment.name.range);
             let owner = if fragment.kind == ast::FragmentKind::Impl {
                 let Some(unit) = world.reed.units.get(name).filter(|unit| !unit.module) else {
@@ -462,6 +483,7 @@ impl<'a> Program<'a> {
             analysis.index.link(owner, location);
             program.parts.push(Part {
                 file,
+                embedded,
                 fragment,
                 owner,
             });
@@ -523,6 +545,9 @@ fn declare_owner(
     };
     if fragment.modifiers.annotated("hidden") {
         script.flags.push("Hidden".into());
+    }
+    if fragment.modifiers.annotated("conditional") {
+        script.flags.push("Conditional".into());
     }
     if !module {
         roots.insert(id, key(name));

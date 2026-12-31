@@ -148,6 +148,11 @@ pub enum Symbol {
         script: String,
         name: String,
     },
+    /// A module-level SKSE callback contract. Only its string key reaches PEX.
+    ModEvent {
+        script: String,
+        name: String,
+    },
     /// A named dispatch state, independent of the methods implemented in it.
     State {
         script: String,
@@ -183,7 +188,10 @@ impl SymbolKey {
     pub fn new(symbol: &Symbol) -> Self {
         fn normalize(symbol: &mut Symbol) {
             match symbol {
-                Symbol::Enum { .. } | Symbol::Variant { .. } | Symbol::Form { .. } => {},
+                Symbol::Enum { .. }
+                | Symbol::Variant { .. }
+                | Symbol::Form { .. }
+                | Symbol::ModEvent { .. } => {},
                 Symbol::SelfReceiver { script } => {
                     *symbol = Symbol::Script(script.to_ascii_lowercase());
                 },

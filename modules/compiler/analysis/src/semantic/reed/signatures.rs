@@ -7,8 +7,22 @@ use super::{
     exports, internal, key, span,
 };
 
+mod fields;
 mod functions;
 mod properties;
+
+impl World {
+    pub(super) fn require_mod_events(&self, at: SourceSpan, facts: &mut Facts) -> bool {
+        if !self.reed.skse {
+            facts.error(
+                at,
+                "reed.skse-disabled",
+                "module events require skse = true under [languages.reed]",
+            );
+        }
+        self.reed.skse
+    }
+}
 
 impl super::Catalog {
     pub(in super::super) fn signature_diagnostics(&self) -> &[super::Diagnostic] {
@@ -34,7 +48,12 @@ impl Program<'_> {
         // checking override and state contracts. A cycle is diagnosed by the
         // shared ancestry validator even when no members exist.
         let mut ordered = self.parts.clone();
-        ordered.sort_by_cached_key(|part| super::super::world::lineage(world, part.name()).count());
+        ordered.sort_by_cached_key(|part| {
+            (
+                part.embedded,
+                super::super::world::lineage(world, part.name()).count(),
+            )
+        });
         for &part in &ordered {
             let script = &mut analysis
                 .units
@@ -43,6 +62,16 @@ impl Program<'_> {
                 .script;
             for member in &part.fragment.members {
                 checkpoint(cancelled)?;
+                // Resolve the library against the final selected signatures. A
+                // project without CK declarations must still compile other code.
+                if part.embedded
+                    && part.name() == "CK"
+                    && member.name.text == "AsPlayer"
+                    && !world.has_player_api()
+                {
+                    world.reed.missing_player_api = true;
+                    continue;
+                }
                 let mut collect = Collector {
                     part,
                     world,
@@ -54,6 +83,11 @@ impl Program<'_> {
             }
         }
         for &part in &ordered {
+            if part.fragment.kind == ast::FragmentKind::Module {
+                // The state itself has already been rejected. None of its
+                // nested declarations can introduce module-level contracts.
+                continue;
+            }
             let script = &mut analysis
                 .units
                 .get_mut(&part.owner)
@@ -123,26 +157,37 @@ pub(super) fn modifiers(
 
 fn imports(world: &World, part: Part<'_>, facts: &mut Facts) -> BTreeMap<String, Import> {
     let mut result = BTreeMap::new();
+    let mut previous_owner = None;
     for import in &part.fragment.imports {
         let Some(first) = import.path.first() else {
             continue;
         };
         let owner = &first.text;
-        let Some(super::Owner { symbol, definition }) = world.owner(owner) else {
-            facts.error(
-                part.at(first),
-                "reed.unknown-import",
-                format!("unknown script or module {owner}"),
-            );
+        // Grouped imports share a single qualifier token.
+        if !matches!(previous_owner, Some((at, _)) if at == first.range) {
+            let binding = world.owner(owner);
+            previous_owner = Some((first.range, binding.is_some()));
+            if let Some(super::Owner { symbol, definition }) = binding {
+                facts.record(
+                    part.at(first),
+                    symbol,
+                    Type::Script(owner.clone()),
+                    definition,
+                    false,
+                );
+            } else if let Some(message) = world.disabled_module(owner) {
+                facts.error(part.at(first), "reed.skse-disabled", message);
+            } else {
+                facts.error(
+                    part.at(first),
+                    "reed.unknown-import",
+                    format!("unknown script or module {owner}"),
+                );
+            }
+        }
+        if matches!(previous_owner, Some((_, false))) {
             continue;
-        };
-        facts.record(
-            part.at(first),
-            symbol,
-            Type::Script(owner.clone()),
-            definition,
-            false,
-        );
+        }
         let (entry, last) = match &import.path[..] {
             [item] => (Import::Owner(owner.clone()), item),
             [_, item] => (Import::Member(owner.clone(), item.text.clone()), item),
@@ -184,6 +229,13 @@ fn check_imports(world: &World, part: Part<'_>, facts: &mut Facts) {
             continue;
         };
         let Some(entry) = world.entry(&owner.text, &member.text, true) else {
+            if world.owner(&owner.text).is_none() {
+                continue;
+            }
+            if let Some(message) = world.unavailable_helper(&owner.text, &member.text) {
+                facts.error(part.at(member), "reed.library-api", message);
+                continue;
+            }
             facts.error(
                 part.at(member),
                 "reed.unknown-import",
@@ -195,7 +247,7 @@ fn check_imports(world: &World, part: Part<'_>, facts: &mut Facts) {
             facts.conflict(
                 part.at(member),
                 "reed.inaccessible-import",
-                "only accessible global functions, constants, enums and forms can be imported",
+                "only accessible global functions, constants, enums, forms and module events can be imported",
                 entry.info.definition,
             );
         }
@@ -419,107 +471,6 @@ impl<'a> Collector<'a, '_> {
         id
     }
 
-    fn storage(
-        &mut self,
-        at: SourceSpan,
-        ty: &Type,
-        initializer: Option<&ast::Expr>,
-    ) -> Option<super::Constant> {
-        if self.part.fragment.kind != ast::FragmentKind::Script {
-            self.facts.error(
-                at,
-                "reed.storage-outside-script",
-                "only a script declaration can add instance storage",
-            );
-        }
-        if initializer.is_none() && !self.world.permits_zero(ty) {
-            self.facts.error(
-                at,
-                "reed.enum-initializer",
-                "this enum has no zero member. Provide an explicit initializer",
-            );
-        }
-        if initializer.is_none() && matches!(ty, Type::Script(_) | Type::Array(_)) {
-            self.facts.error(
-                at,
-                "reed.uninitialized-reference",
-                "a reference with no initial value must be nullable",
-            );
-        }
-        initializer
-            .and_then(|expr| constants::initializer(self.world, self.part, self.facts, expr, ty))
-    }
-
-    fn field(&mut self, member: &ast::Member, binding: &ast::Binding) {
-        let at = self.part.at(&member.name);
-        // Saved instances refer to the storage name independently of source access.
-        modifiers(
-            self.part,
-            &member.modifiers,
-            &["private"],
-            &["unmangled"],
-            self.facts,
-        );
-        let Some(node) = &binding.ty else {
-            self.facts.error(
-                at,
-                "reed.type-required",
-                "an instance field needs an explicit type",
-            );
-            return;
-        };
-        let ty = self.ty(node);
-        let initial_literal = self.storage(at, &ty, binding.initializer.as_ref());
-        if binding.kind == ast::BindingKind::Let && binding.initializer.is_none() {
-            self.facts.error(
-                at,
-                "reed.initializer-required",
-                "an immutable field needs an initializer",
-            );
-        }
-        let symbol = runtime_symbol(
-            self.part,
-            member,
-            MemberNamespace::Variable,
-            Access::Private,
-            None,
-            None,
-        );
-        let entry = Entry {
-            info: MemberInfo {
-                name: member.name.text.clone(),
-                ty: ty.clone(),
-                kind: MemberKind::Variable,
-                global: false,
-                native: false,
-                parameters: Vec::new(),
-                property: PropertyForm::NotProperty,
-                definition: Some(at),
-            },
-            symbol: symbol.clone(),
-            access: Access::Private,
-            read: Some(Access::Private),
-            write: (binding.kind == ast::BindingKind::Var).then_some(Access::Private),
-            inline: None,
-            constant: None,
-        };
-        if insert(self.world, self.part, None, entry, self.facts) {
-            self.add(
-                MemberFact {
-                    symbol,
-                    ty,
-                    kind: HirMemberKind::Variable,
-                    flags: Vec::new(),
-                    initial_literal,
-                    span: at,
-                    parameters: Vec::new(),
-                },
-                None,
-                false,
-            );
-        }
-    }
-
     fn state(&mut self, member: &ast::Member) {
         let at = self.part.at(&member.name);
         modifiers(self.part, &member.modifiers, &["auto"], &[], self.facts);
@@ -587,13 +538,13 @@ fn implementation(body: &ast::Body) -> Option<Implementation<'_>> {
     match body {
         ast::Body::Block(block) => Some(Implementation::Block(block)),
         ast::Body::Expr(expr) => Some(Implementation::Expression(expr)),
-        ast::Body::Declaration => None,
+        ast::Body::Declaration | ast::Body::EventName(_) => None,
     }
 }
 
 fn prepare_part(world: &mut World, part: Part<'_>, facts: &mut Facts) {
     let annotations: &[&str] = if part.fragment.kind == ast::FragmentKind::Script {
-        &["hidden"]
+        &["hidden", "conditional"]
     } else {
         &[]
     };
@@ -638,11 +589,12 @@ fn prepare_part(world: &mut World, part: Part<'_>, facts: &mut Facts) {
         .names;
     for member in &part.fragment.members {
         if !matches!(member.kind, ast::MemberKind::State(_)) {
-            let access = Access::explicit(&member.modifiers).unwrap_or(Access::Private);
-            let callable = matches!(
-                member.kind,
-                ast::MemberKind::Function(_) | ast::MemberKind::Event(_)
-            );
+            let access = Access::declared(&member.modifiers);
+            let callable = match member.kind {
+                ast::MemberKind::Function(_) => true,
+                ast::MemberKind::Event(_) => part.fragment.kind != ast::FragmentKind::Module,
+                _ => false,
+            };
             names.declared.insert(
                 member.name.text.clone(),
                 super::ReservedMember { access, callable },

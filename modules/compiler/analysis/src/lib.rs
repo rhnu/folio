@@ -16,8 +16,10 @@ use salsa::Setter as _;
 mod cache;
 pub use cache::SingleFlight;
 mod intrinsics;
+mod library;
 mod semantic;
 pub use intrinsics::{IntrinsicSignature, intrinsic_signature};
+pub use library::{ReedModule, reed_modules};
 
 /// Visible semantic name with an optional real source definition.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -173,6 +175,7 @@ pub struct AnalysisHost {
     external_declarations: Arc<semantic::ExternalDeclarations>,
     user_flags: Arc<Vec<folio_profiles::UserFlag>>,
     fill_missing_arguments: bool,
+    reed_skse: bool,
     view: OnceLock<AnalysisView>,
     previous: Option<Arc<cache::SingleFlight<semantic::Analysis>>>,
 }
@@ -217,6 +220,17 @@ impl AnalysisHost {
         if self.fill_missing_arguments != enabled {
             tracing::info!(enabled, "updated missing argument policy");
             self.fill_missing_arguments = enabled;
+            self.generation += 1;
+            self.view.take();
+            self.previous = None;
+        }
+    }
+
+    /// Select Reed's SKSE helpers independently of the visible Papyrus APIs.
+    pub fn set_reed_skse(&mut self, enabled: bool) {
+        if self.reed_skse != enabled {
+            tracing::info!(enabled, "updated Reed SKSE policy");
+            self.reed_skse = enabled;
             self.generation += 1;
             self.view.take();
             self.previous = None;
@@ -382,13 +396,14 @@ impl AnalysisHost {
 
     /// Retains complete semantic facts until an actual host input changes.
     fn materialize_view(&self) -> AnalysisView {
-        let files = self
+        let mut files = self
             .active
             .iter()
             .map(|(&file, active)| {
                 let syntax = active.view.get_or_init(|| {
                     let source = active.input.source(&self.db);
                     Arc::new(ViewFile {
+                        library: None,
                         revision: active.revision,
                         language: source.language(),
                         text: Arc::clone(source.text()),
@@ -406,12 +421,14 @@ impl AnalysisHost {
             files = files.len(),
             "materialized analysis view"
         );
+        library::include(&mut files, self.reed_skse);
         AnalysisView {
             generation: self.generation,
             files: Arc::new(files),
             external_declarations: Arc::clone(&self.external_declarations),
             user_flags: Arc::clone(&self.user_flags),
             fill_missing_arguments: self.fill_missing_arguments,
+            reed_skse: self.reed_skse,
             semantic: Arc::new(cache::SingleFlight::default()),
             previous: self.previous.clone(),
         }
@@ -419,6 +436,7 @@ impl AnalysisHost {
 }
 
 struct ViewFile {
+    library: Option<&'static ReedModule>,
     revision: Revision,
     language: SourceLanguage,
     text: Arc<str>,
@@ -436,6 +454,7 @@ pub struct AnalysisView {
     external_declarations: Arc<semantic::ExternalDeclarations>,
     user_flags: Arc<Vec<folio_profiles::UserFlag>>,
     fill_missing_arguments: bool,
+    reed_skse: bool,
     semantic: Arc<cache::SingleFlight<semantic::Analysis>>,
     previous: Option<Arc<cache::SingleFlight<semantic::Analysis>>>,
 }
@@ -454,6 +473,8 @@ impl AnalysisView {
     pub fn user_flags(&self) -> &[folio_profiles::UserFlag] { &self.user_flags }
 
     pub fn fill_missing_arguments(&self) -> bool { self.fill_missing_arguments }
+
+    pub fn reed_skse(&self) -> bool { self.reed_skse }
 
     /// Enumerates matching names through the checker's selected world and lookup precedence.
     /// The prefix is ASCII case insensitive; cancellation never returns partial candidates.
@@ -512,11 +533,15 @@ impl AnalysisView {
                 return None;
             }
             let input = files.get_mut(&file)?;
+            if input.library.is_some() {
+                return None;
+            }
             let language = input.language;
             let revision = Revision(input.revision.0.checked_add(1)?);
             let syntax = Syntax::new(&text, language);
             let located = syntax.located();
             *input = Arc::new(ViewFile {
+                library: None,
                 revision,
                 language,
                 text,
@@ -532,6 +557,7 @@ impl AnalysisView {
             external_declarations: Arc::clone(&self.external_declarations),
             user_flags: Arc::clone(&self.user_flags),
             fill_missing_arguments: self.fill_missing_arguments,
+            reed_skse: self.reed_skse,
             semantic: Arc::new(cache::SingleFlight::default()),
             previous: None,
         })

@@ -150,7 +150,7 @@ impl Usage {
             if token.parent().is_some_and(|node| node.kind() == assignment) {
                 return match token.text() {
                     "=" => Self::Write,
-                    "+=" | "-=" | "*=" | "/=" | "%=" => Self::Compound,
+                    "+=" | "-=" | "*=" | "/=" | "%=" | "|=" | "&=" => Self::Compound,
                     _ => Self::Read,
                 };
             }
@@ -478,6 +478,7 @@ fn symbol_name(symbol: &Symbol) -> &str {
         | Symbol::Member { name, .. }
         | Symbol::Enum { name, .. }
         | Symbol::Variant { name, .. }
+        | Symbol::ModEvent { name, .. }
         | Symbol::Form { name, .. }
         | Symbol::StateMember { name, .. }
         | Symbol::State { name, .. }

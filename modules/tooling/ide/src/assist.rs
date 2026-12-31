@@ -174,17 +174,11 @@ fn reed_completion(
         .strip_suffix("?.")
         .or_else(|| before.strip_suffix('.').filter(|s| !s.ends_with('.')))
         .map(|source| source.trim_end().len());
-    let annotation = before.ends_with('@')
-        && u32::try_from(before.len())
-            .ok()
-            .and_then(|at| parse.syntax().token_at_offset(at.into()).left_biased())
-            .and_then(|token| token.parent())
-            .is_some_and(|p| p.kind() == K::Annotation);
-    if annotation {
+    if reed_annotation(parse, before) {
         let mut items = Vec::new();
         add_reed_words(
             &mut items,
-            &["editor", "hidden", "unmangled"],
+            ["conditional", "editor", "hidden", "unmangled"],
             "Reed annotation",
             prefix,
             replacement,
@@ -215,31 +209,51 @@ fn reed_completion(
         &mut cancellation,
     )?;
     if receiver_end.is_some()
-        && "rev".starts_with(prefix)
+        && "Reversed".starts_with(prefix)
         && let Ok(end) = before.len().try_into()
         && let Some(dot) = parse.syntax().token_at_offset(end).left_biased()
         && can_reverse(&dot, receiver)
     {
         result.push(CompletionItem {
-            label: "rev".into(),
+            label: "Reversed".into(),
             detail: "Iterate in reverse order".into(),
             insert_text: if text[replacement.end..].trim_start().starts_with('(') {
-                "rev"
+                "Reversed"
             } else {
-                "rev()"
+                "Reversed()"
             }
             .into(),
             kind: 2,
             replacement,
             target: None,
-            documentation: crate::reed::help::completion("rev"),
+            documentation: crate::reed::help::completion("Reversed"),
         });
-    } else if receiver_end.is_none() && parse.name_argument(replacement.start).is_none() {
-        reed_words(&mut result, parse, offset, prefix, replacement);
+    } else if receiver_end.is_none()
+        && parse.name_argument(replacement.start).is_none()
+        && parse.import_owner(replacement.start).is_none()
+    {
+        reed_words(
+            &mut result,
+            parse,
+            offset,
+            prefix,
+            replacement,
+            view.reed_skse(),
+        );
     }
     result.sort_by(|a, b| a.label.cmp(&b.label));
     checkpoint(cancelled)?;
     Ok(result)
+}
+
+/// Exclude the @ that precedes a form ID.
+fn reed_annotation(parse: &folio_reed::Parse, before: &str) -> bool {
+    before.ends_with('@')
+        && u32::try_from(before.len())
+            .ok()
+            .and_then(|at| parse.syntax().token_at_offset(at.into()).left_biased())
+            .and_then(|token| token.parent())
+            .is_some_and(|p| p.kind() == folio_reed::SyntaxKind::Annotation)
 }
 
 /// Narrow only the binding that occupies this edit. Other candidates may
@@ -268,29 +282,36 @@ fn reed_words(
     offset: rowan::TextSize,
     prefix: &str,
     replacement: TextRange,
+    skse: bool,
 ) {
     use folio_reed::SyntaxKind as K;
-    let accessor = parse
-        .syntax()
-        .token_at_offset(offset)
+    let root = parse.syntax();
+    let at = root.token_at_offset(offset);
+    let parent = at
+        .clone()
         .right_biased()
-        .and_then(|t| t.parent())
-        .is_some_and(|node| matches!(node.kind(), K::PropertyDecl | K::Accessor));
-    if accessor {
-        add_reed_words(
-            result,
-            &["get", "set"],
-            "Reed accessor",
-            prefix,
-            replacement,
-        );
+        .or_else(|| at.left_biased())
+        .and_then(|t| t.parent());
+    if parent
+        .as_ref()
+        .is_some_and(|node| matches!(node.kind(), K::PropertyDecl | K::Accessor))
+    {
+        add_reed_words(result, ["get", "set"], "Reed accessor", prefix, replacement);
     }
-    for words in [folio_reed::KEYWORDS, crate::reed::help::MEMBER_KEYWORDS] {
-        add_reed_words(result, words, "Reed keyword", prefix, replacement);
+    let module = parent.is_some_and(|node| node.ancestors().any(|n| n.kind() == K::ModuleDecl));
+    let words = crate::reed::help::keywords(&root, replacement, module, skse);
+    let start = result.len();
+    add_reed_words(result, words, "Reed keyword", prefix, replacement);
+    if module
+        && let Some(event) = result[start..]
+            .iter_mut()
+            .find(|item| item.label == "event")
+    {
+        event.documentation = Some(crate::reed::help::event_contract().into());
     }
     add_reed_words(
         result,
-        &["Bool", "Float", "Int", "String"],
+        ["Bool", "Float", "Int", "String"],
         "Reed type",
         prefix,
         replacement,
@@ -299,12 +320,12 @@ fn reed_words(
 
 fn add_reed_words(
     items: &mut Vec<CompletionItem>,
-    words: &[&str],
+    words: impl IntoIterator<Item = &'static str>,
     kind: &str,
     prefix: &str,
     replacement: TextRange,
 ) {
-    for &word in words {
+    for word in words {
         if word.starts_with(prefix) && !items.iter().any(|item| item.label == word) {
             items.push(CompletionItem {
                 label: word.into(),
@@ -370,6 +391,7 @@ fn present_candidates(
             cancellation.check()?;
             let detail = match (&candidate.symbol, &candidate.spelling, &candidate.ty) {
                 (Symbol::State { .. }, ..) => "State".into(),
+                (Symbol::ModEvent { .. }, ..) => "Mod event".into(),
                 (Symbol::Enum { .. }, _, Type::Enum { flags, .. }) => {
                     if *flags { "flags" } else { "enum" }.into()
                 },
@@ -382,6 +404,7 @@ fn present_candidates(
                 .unwrap_or_else(|| name(&candidate.symbol).to_owned());
             let kind = match &candidate.symbol {
                 Symbol::State { .. } => 9,
+                Symbol::ModEvent { .. } => 23,
                 Symbol::Enum { .. } => 13,
                 Symbol::Variant { .. } => 20,
                 Symbol::Script(_) | Symbol::SelfReceiver { .. } | Symbol::ParentReceiver { .. } => {

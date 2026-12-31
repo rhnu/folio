@@ -113,7 +113,7 @@ impl Binder<'_> {
                 op,
                 op_range,
                 value,
-            } => self.assignment(stmt, target, op, self.at(*op_range), value),
+            } => self.assignment(stmt, target, op, self.at(*op_range), value, statements),
             ast::StmtKind::While { condition, body } => self.while_loop(at, condition, body),
             ast::StmtKind::For {
                 index,
@@ -242,6 +242,12 @@ impl Binder<'_> {
             ty,
             span: at,
         };
+        if !mutable
+            && declaration.ty == Type::String
+            && let Some(state) = value.and_then(|id| self.state_source(id))
+        {
+            self.state_aliases.insert(at, state);
+        }
         let local = Local {
             declaration: declaration.clone(),
             mutable,
@@ -269,29 +275,32 @@ impl Binder<'_> {
         op: &str,
         operator: super::SourceSpan,
         expr: &ast::Expr,
+        statements: &mut Block,
     ) -> Statement {
-        let compound = if op == "=" {
-            None
-        } else {
-            let symbol = op.strip_suffix('=').unwrap_or(op);
-            expression::binary_operator(symbol).map(|op_kind| op_kind.at(operator))
-        };
+        let symbol = op.strip_suffix('=').unwrap_or(op);
+        let compound = expression::binary_operator(symbol).map(|kind| kind.at(operator));
         let place = self.place(
             target,
-            if compound.is_some() {
-                Access::Update
-            } else {
+            if op == "=" {
                 Access::Write
+            } else {
+                Access::Update
             },
         );
         let ty = self.ty(place);
         let value = self.expr_expected(expr, Some(&ty));
         // A diverging receiver has no address. Its evaluation still happens
         // before the index and the right hand side.
-        if self.exits(place) && !matches!(self.nodes[place].kind, E::Place(_)) {
+        if self.exits(place) {
             return Statement::Expression(place);
         }
-        self.coerce(value, &ty);
+        let value = if matches!(symbol, "|" | "&") {
+            let old = self.read_for_update(place, statements);
+            self.set_operation(old, symbol, operator, value, self.at(stmt.range))
+        } else {
+            self.coerce(value, &ty);
+            value
+        };
         if let Some(operator) = compound
             && !expression::arithmetic(operator.kind, &ty)
             && !matches!(ty, Type::Error | Type::Never)
@@ -317,5 +326,32 @@ impl Binder<'_> {
             value,
             compound,
         }
+    }
+
+    // Dynamic flags use an SDK call, so capture the address and current value
+    // before its right operand can change the target or its receiver.
+    fn read_for_update(&mut self, target: ExprId, statements: &mut Block) -> ExprId {
+        let mut capture = |this: &mut Self, value, name| {
+            let (store, saved) = this.save(value, name);
+            statements.push(store);
+            saved
+        };
+        match self.nodes[target].kind {
+            E::Place(Place::Property {
+                receiver: Some(receiver),
+            }) => {
+                let receiver = capture(self, receiver, "receiver");
+                self.nodes[target].kind = E::Place(Place::Property {
+                    receiver: Some(receiver),
+                });
+            },
+            E::Place(Place::Element { array, index }) => {
+                let array = capture(self, array, "array");
+                let index = capture(self, index, "index");
+                self.nodes[target].kind = E::Place(Place::Element { array, index });
+            },
+            _ => {},
+        }
+        capture(self, target, "flags")
     }
 }

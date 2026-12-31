@@ -1,15 +1,8 @@
 use super::{K, MAX_NESTING, Parser, SyntaxErrorKind};
 use crate::{
-    Accessor, Binding, BindingKind, Body, Fragment, FragmentKind, Function, Import, Member,
-    MemberKind, Modifiers, Parameter, Property, TypeRef, Variant,
+    Accessor, Binding, BindingKind, Body, Expr, ExprKind, Fragment, FragmentKind, Function, Import,
+    Member, MemberKind, Modifiers, Parameter, Property, TypeRef, Variant, is_modifier,
 };
-
-fn modifier(word: &str) -> bool {
-    matches!(
-        word,
-        "pub" | "export" | "private" | "override" | "inline" | "auto" | "global" | "native"
-    )
-}
 
 pub(super) fn fragment_keyword(word: &str) -> bool { matches!(word, "script" | "impl" | "module") }
 
@@ -57,7 +50,7 @@ impl Parser<'_> {
                 && !fragment_keyword(self.declaration_word())
             {
                 if self.text() == "import" {
-                    imports.push(self.import());
+                    self.import(&mut imports);
                 } else if let Some(member) = self.member() {
                     members.push(member);
                 }
@@ -92,7 +85,7 @@ impl Parser<'_> {
             let word = token.text(self.source);
             if token.kind == K::At {
                 words.next_if(|name| name.kind == K::Ident);
-            } else if !modifier(word) {
+            } else if !is_modifier(word) {
                 return word;
             }
         }
@@ -111,7 +104,7 @@ impl Parser<'_> {
                     self.missing("expected annotation name");
                 }
                 self.finish();
-            } else if modifier(self.text()) {
+            } else if is_modifier(self.text()) {
                 result.keywords.push(self.word());
             } else {
                 return result;
@@ -119,24 +112,55 @@ impl Parser<'_> {
         }
     }
 
-    fn import(&mut self) -> Import {
+    fn import(&mut self, imports: &mut Vec<Import>) {
         let start = self.start();
         self.begin(K::ImportDecl);
         self.bump();
-        let mut path = vec![self.name("expected an import path")];
-        while self.eat(K::Dot) {
-            path.push(self.name("expected name after '.'"));
+        let owner = self.name("expected an import path");
+        let qualified = self.eat(K::Dot);
+        if qualified && self.at(K::LBrace) {
+            self.begin(K::ImportGroup);
+            self.bump();
+            loop {
+                let start = self.start();
+                let member = self.name("expected an imported member");
+                let alias = self.import_alias();
+                if !member.text.is_empty() {
+                    imports.push(Import {
+                        path: vec![owner.clone(), member],
+                        alias,
+                        range: self.range(start),
+                    });
+                }
+                if !self.eat(K::Comma) || self.at(K::RBrace) {
+                    break;
+                }
+            }
+            self.expect(K::RBrace, "expected '}' after imported members");
+            self.finish();
+            self.expect(K::Semicolon, "expected ';' after import");
+        } else {
+            let mut path = vec![owner];
+            if qualified {
+                path.push(self.name("expected name after '.'"));
+                while self.eat(K::Dot) {
+                    path.push(self.name("expected name after '.'"));
+                }
+            }
+            let alias = self.import_alias();
+            self.expect(K::Semicolon, "expected ';' after import");
+            imports.push(Import {
+                path,
+                alias,
+                range: self.range(start),
+            });
         }
-        let alias = self
-            .eat_word("as")
-            .then(|| self.name("expected import alias"));
-        self.expect(K::Semicolon, "expected ';' after import");
         self.finish();
-        Import {
-            path,
-            alias,
-            range: self.range(start),
-        }
+    }
+
+    fn import_alias(&mut self) -> Option<crate::Name> {
+        self.eat_word("as")
+            .then(|| self.name("expected import alias"))
     }
 
     fn member(&mut self) -> Option<Member> {
@@ -165,8 +189,8 @@ impl Parser<'_> {
         self.bump();
         let name = self.name("expected member name");
         let kind = match node {
-            K::FunctionDecl => MemberKind::Function(self.function()),
-            K::EventDecl => MemberKind::Event(self.function()),
+            K::FunctionDecl => MemberKind::Function(self.function(false)),
+            K::EventDecl => MemberKind::Event(self.function(true)),
             K::PropertyDecl => MemberKind::Property(self.property()),
             K::StateDecl => MemberKind::State(self.state()),
             K::EnumDecl => self.enumeration(keyword == "flags"),
@@ -242,7 +266,7 @@ impl Parser<'_> {
         members
     }
 
-    fn function(&mut self) -> Function {
+    fn function(&mut self, event: bool) -> Function {
         self.begin(K::ParameterList);
         let mut parameters = Vec::new();
         if self.expect(K::LParen, "expected '(' before parameters") {
@@ -250,8 +274,12 @@ impl Parser<'_> {
                 let start = self.start();
                 self.begin(K::Parameter);
                 let name = self.name("expected parameter name");
-                self.expect(K::Colon, "expected ':' after parameter name");
-                let ty = self.type_ref(true);
+                let ty = if event && !self.at(K::Colon) {
+                    None
+                } else {
+                    self.expect(K::Colon, "expected ':' after parameter name");
+                    Some(self.type_ref(true))
+                };
                 let default = self.eat(K::Equals).then(|| self.expression(MAX_NESTING));
                 self.finish();
                 parameters.push(Parameter {
@@ -268,7 +296,26 @@ impl Parser<'_> {
         }
         self.finish();
         let return_type = self.eat(K::Colon).then(|| self.type_ref(true));
-        let body = self.body();
+        let body = if event && self.eat(K::Equals) {
+            let name = if self.at(K::String) || self.at(K::UnclosedString) {
+                self.begin(K::LiteralExpr);
+                let token = self.word();
+                self.finish();
+                Expr {
+                    kind: ExprKind::Literal(token.text),
+                    range: token.range,
+                }
+            } else {
+                Expr {
+                    kind: ExprKind::Error,
+                    range: self.missing("expected a string literal for the event name"),
+                }
+            };
+            self.expect(K::Semicolon, "expected ';' after event name");
+            Body::EventName(name)
+        } else {
+            self.body()
+        };
         Function {
             parameters,
             return_type,

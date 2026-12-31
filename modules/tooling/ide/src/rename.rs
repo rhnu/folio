@@ -64,6 +64,11 @@ pub fn prepare_rename(
     }
     let target = crate::symbol_at(view, file, byte).ok_or(RenameError::NoSymbol)?;
     let definition = target.definition.ok_or(RenameError::UnsupportedSymbol)?;
+    if view.analysis.reed_module(file).is_some()
+        || view.analysis.reed_module(definition.file).is_some()
+    {
+        return Err(RenameError::UnsupportedSymbol);
+    }
     let script = view
         .analysis
         .script_at(definition.file, definition.range.start)
@@ -80,6 +85,7 @@ pub fn prepare_rename(
         | Symbol::Enum { .. }
         | Symbol::Variant { .. }
         | Symbol::Form { .. }
+        | Symbol::ModEvent { .. }
             if script.language == SourceLanguage::Reed => {},
         Symbol::Parameter { owner, .. } => {
             let member = crate::symbols::find_member(&script, owner)
@@ -431,6 +437,7 @@ fn renamed_symbol(symbol: &Symbol, target: &Symbol, new_name: &str) -> Symbol {
             | Symbol::Enum { name, .. }
             | Symbol::Variant { name, .. }
             | Symbol::Form { name, .. }
+            | Symbol::ModEvent { name, .. }
             | Symbol::State { name, .. }
             | Symbol::StateMember { name, .. }
             | Symbol::Member { name, .. } = symbol

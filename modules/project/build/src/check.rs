@@ -146,6 +146,7 @@ fn run(
         target = context.target.id(),
         dialect = context.dialect().as_str(),
         fill_missing_arguments = context.fill_missing_arguments,
+        reed_skse = context.reed_skse,
         debug_info = context.debug_info,
         "selected compilation policies"
     );

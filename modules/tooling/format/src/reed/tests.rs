@@ -20,6 +20,35 @@ fn groups_fragments_and_preserves_single_expression_members() {
 }
 
 #[test]
+fn grouped_imports_keep_single_line_lists_and_indent_multiline_members_once() {
+    let text = formatted(
+        "impl S { import Tools . {Read,Write as Send, };import More.{ A,\nB as Next, // note\nC, };fn Update(){} }",
+    );
+    assert!(text.contains("import Tools.{Read, Write as Send,};"));
+    assert!(text.contains("    import More.{\n        A,\n        B as Next, // note\n        C,\n    };\n\n    fn Update() {}"));
+}
+
+#[test]
+fn short_exits_and_event_parameters_remain_on_their_owning_lines() {
+    let text = formatted(
+        r#"module Events{pub event Added(actor:Form?,threadId:Int)="PlayerTrack_Added";}
+        script S{event OnEffectStart( _,caster ){let target=caster else return;let[..,a,b]=X()else return "";}
+        fn Apply(){for x in actors.Reversed(){let y=x else continue;let z=y.Actor else break;}
+        if(Extra.Hand|Extra.Foot)in mask{mask|=More;}if none in actors{mask&=Less;}}}"#,
+    );
+    assert!(
+        text.contains(r#"pub event Added(actor: Form?, threadId: Int) = "PlayerTrack_Added";"#)
+    );
+    assert!(
+        text.contains("event OnEffectStart(_, caster) {\n        let target = caster else return;")
+    );
+    assert!(text.contains(r#"let [.., a, b] = X() else return "";"#));
+    assert!(text.contains("let y = x else continue;\n            let z = y.Actor else break;"));
+    assert!(text.contains("if (Extra.Hand | Extra.Foot) in mask { mask |= More; }"));
+    assert!(text.contains("if none in actors { mask &= Less; }"));
+}
+
+#[test]
 fn file_scope_keeps_imports_local_and_formats_null_guards_and_calls() {
     let source = "impl A;import M.N as Next;import Math;fn Tick(data:Int[]?,other:A?) {let arr=data else{return;};let n=if arr.Length>0{arr[0]}else{0};other?.Set(value=Next(-n),offset=+2);}";
     assert_eq!(
@@ -56,12 +85,12 @@ fn unary_and_binary_operators_brackets_and_parentheses_follow_syntax_roles() {
 
 #[test]
 fn loops_arrays_and_interpolations_use_distinct_delimiters() {
-    let source = r#"script X;fn F(){let xs=[1,2];for(i,x)in xs.rev(){if x==0{continue;}Trace($"{{{i}}}  值={xs[ i ]+1}");break;}for j in ( 0 .. xs.Length ).rev(){xs[j]=j;}}"#;
+    let source = r#"script X;fn F(){let xs=[1,2];for(i,x)in xs.Reversed(){if x==0{continue;}Trace($"{{{i}}}  值={xs[ i ]+1}");break;}for j in ( 0 .. xs.Length ).Reversed(){xs[j]=j;}}"#;
     let text = formatted(source);
-    assert!(text.contains("let xs = [1, 2];\n    for (i, x) in xs.rev() {"));
+    assert!(text.contains("let xs = [1, 2];\n    for (i, x) in xs.Reversed() {"));
     assert!(text.contains("if x == 0 { continue; }"));
     assert!(text.contains("Trace($\"{{{i}}}  值={xs[i] + 1}\");\n        break;"));
-    assert!(text.contains("for j in (0..xs.Length).rev() { xs[j] = j; }"));
+    assert!(text.contains("for j in (0..xs.Length).Reversed() { xs[j] = j; }"));
     let nested = formatted(r#"script X;fn G()=>$"{ { 2 } } {if ok{ $"n={i}" }else{"-"}}";"#);
     assert!(nested.contains(r#"$"{ { 2 } } {if ok { $"n={i}" } else { "-" } }""#));
 }

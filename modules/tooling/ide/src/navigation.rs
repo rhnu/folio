@@ -22,6 +22,7 @@ pub(crate) fn name(symbol: &Symbol) -> &str {
         | Symbol::Enum { name, .. }
         | Symbol::Variant { name, .. }
         | Symbol::Form { name, .. }
+        | Symbol::ModEvent { name, .. }
         | Symbol::State { name, .. }
         | Symbol::StateMember { name, .. }
         | Symbol::PropertyAccessor { name, .. }

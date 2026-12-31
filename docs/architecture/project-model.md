@@ -63,7 +63,14 @@ The optional `[experimental]` table contains only Boolean switches. Both `reed` 
 reed = true
 ```
 
-The optional `[languages.reed]` table requires `experimental.reed = true`, regardless of table order. It currently accepts no fields and can be omitted. The [Reed language](../reed.md) and its settings may change incompatibly.
+The optional `[languages.reed]` table requires `experimental.reed = true`, regardless of table order. Its Boolean `skse` setting defaults to `false`.
+
+```toml
+[languages.reed]
+skse = true
+```
+
+The root setting selects [built-in modules](../reed.md#built-in-modules), runtime flags operations and module event contracts for project analysis, editor buffers and builds. Dependencies remain explicit. Selecting SKSE declarations alone leaves the option off, and enabling it does not fetch declarations or install the runtime. Explicit SDK calls resolve through the selected declarations in either mode. The [build fingerprint](../../modules/project/build/src/fingerprint.rs) includes the option and the selected built-in sources. The [Reed language](../reed.md) and its settings may change incompatibly.
 
 The [source scan](../../modules/project/resolve/src/io/scan.rs) and editor buffers recognize `.psc` unconditionally and `.reed` when Reed is enabled. Extension matching ignores ASCII case. If Reed is disabled, a mixed root selects only Papyrus. A root containing `.reed` files and no `.psc` files reports a configuration error before an empty build could remove previously published scripts. Declaration dependencies keep their own file filters.
 

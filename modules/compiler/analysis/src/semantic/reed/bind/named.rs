@@ -1,10 +1,10 @@
-//! Typed forms and dynamic flags lower to resolved global calls. No synthetic
+//! Typed forms, flags and membership lower to resolved calls. No synthetic
 //! SDK identifier should replace the user's symbol at the same source location.
-use folio_hir::{Argument, CallTarget, Dispatch, NameRef};
+use folio_hir::{Argument, CallTarget, Dispatch, NameRef, StmtId};
 
 use super::{
-    Binder, Binding, E, Entry, ExprId, SourceSpan, Type, ast, constants, display, nullable,
-    places::Access,
+    Binder, Binding, E, Entry, ExprId, Op, ParameterDefault, SourceSpan, Symbol, Type, assignable,
+    ast, constants, display, nullable, places::Access,
 };
 
 impl Binder<'_> {
@@ -52,7 +52,12 @@ impl Binder<'_> {
         synthetic.range.end = synthetic.range.start;
         let id = self.literal(synthetic, source.id.clone());
         let plugin = self.literal(synthetic, source.plugin.clone());
-        let value = self.sdk_call(api, [id, plugin], if *ty == form { at } else { synthetic });
+        let value = self.sdk_call(
+            api,
+            None,
+            [id, plugin],
+            if *ty == form { at } else { synthetic },
+        );
         if *ty == form {
             return value;
         }
@@ -67,16 +72,14 @@ impl Binder<'_> {
         )
     }
 
-    pub(super) fn flag_operation(
+    pub(super) fn set_operation(
         &mut self,
-        left: &ast::Expr,
+        lhs: ExprId,
         op: &str,
         site: SourceSpan,
-        right: &ast::Expr,
+        rhs: ExprId,
         at: SourceSpan,
     ) -> ExprId {
-        let lhs = self.expr(left);
-        let rhs = self.expr(right);
         if self.exits(lhs) {
             return lhs;
         }
@@ -97,6 +100,9 @@ impl Binder<'_> {
         if matches!(ty, Type::Error) || matches!(other, Type::Error) {
             return self.missing(at);
         }
+        if op == "in" && !matches!(other, Type::Enum { flags: true, .. }) {
+            return self.membership(lhs, rhs, &other, site, at);
+        }
         if ty != other || !matches!(ty, Type::Enum { flags: true, .. }) {
             return self.error(
                 site,
@@ -111,7 +117,15 @@ impl Binder<'_> {
         if let (E::Literal(a), E::Literal(b)) = (&self.nodes[lhs].kind, &self.nodes[rhs].kind)
             && let Some(value) = constants::combine_flags(a, op, b)
         {
-            return self.push(at, ty, E::Literal(value), None);
+            let result = if op == "in" { Type::Bool } else { ty };
+            return self.push(at, result, E::Literal(value), None);
+        }
+        if !self.world.reed.skse {
+            return self.error(
+                site,
+                "reed.skse-disabled",
+                "runtime flags operations require skse = true under [languages.reed]",
+            );
         }
         let method = if op == "|" { "LogicalOr" } else { "LogicalAnd" };
         let Some(api) =
@@ -126,31 +140,141 @@ impl Binder<'_> {
         };
         self.coerce(lhs, &Type::Int);
         self.coerce(rhs, &Type::Int);
-        let value = self.sdk_call(api, [lhs, rhs], site);
+        if op == "in" {
+            let (store, bits) = self.needle(lhs);
+            let common = self.sdk_call(api, None, [bits, rhs], site);
+            let test = self.push(
+                at,
+                Type::Bool,
+                E::Binary {
+                    operator: Op::Equal.at(site),
+                    left: common,
+                    right: bits,
+                },
+                None,
+            );
+            return self.finish_membership(store, test);
+        }
+        let value = self.sdk_call(api, None, [lhs, rhs], site);
         self.push(at, ty.clone(), E::Cast { value, target: ty }, None)
     }
 
-    fn sdk_call(&mut self, api: Entry, args: [ExprId; 2], at: SourceSpan) -> ExprId {
-        let mut origin = at;
-        origin.range.end = origin.range.start;
-        let name = NameRef {
-            text: api.info.name.clone(),
-            span: origin,
+    // A method evaluates its receiver first, but in 'item in collection' the
+    // item comes first. A flags test also reads that operand twice.
+    fn needle(&mut self, value: ExprId) -> (Option<StmtId>, ExprId) {
+        if matches!(self.nodes[value].kind, E::Literal(_)) {
+            return (None, value);
+        }
+        if self.ty(value) == Type::None {
+            let stmt = self.nodes.push_stmt(super::Statement::Expression(value));
+            return (
+                Some(stmt),
+                self.literal(self.nodes[value].span, "none".into()),
+            );
+        }
+        let (stmt, saved) = self.save(value, "item");
+        (Some(stmt), saved)
+    }
+
+    fn finish_membership(&mut self, store: Option<StmtId>, test: ExprId) -> ExprId {
+        store.map_or(test, |stmt| self.saved_test(stmt, test))
+    }
+
+    fn membership(
+        &mut self,
+        lhs: ExprId,
+        rhs: ExprId,
+        collection: &Type,
+        site: SourceSpan,
+        at: SourceSpan,
+    ) -> ExprId {
+        if matches!(collection, Type::Nullable(_)) {
+            return self.error(
+                self.nodes[rhs].span,
+                "reed.nullable-receiver",
+                "check the collection for none before using in",
+            );
+        }
+        if let Some(find) =
+            crate::intrinsic_signature("Find", Some((collection, crate::SourceLanguage::Reed)))
+        {
+            self.coerce(lhs, &find.parameters[0].1);
+            let (store, item) = self.needle(lhs);
+            let ParameterDefault::Literal(start) = &find.parameters[1].2 else {
+                unreachable!("array Find has a literal start index");
+            };
+            let index = self.literal(site, start.clone());
+            let symbol = Symbol::Intrinsic {
+                name: find.name.clone(),
+            };
+            let target = CallTarget {
+                name: find.name,
+                dispatch: Dispatch::ArrayFind {
+                    array: rhs,
+                    reverse: false,
+                },
+                parameters: find.parameters.into_iter().map(|(_, ty, _)| ty).collect(),
+            };
+            let found = self.generated_call(target, find.result, symbol, None, [item, index], site);
+            let zero = self.literal(site, "0".into());
+            let test = self.push(
+                at,
+                Type::Bool,
+                E::Binary {
+                    operator: Op::GreaterEqual.at(site),
+                    left: found,
+                    right: zero,
+                },
+                None,
+            );
+            return self.finish_membership(store, test);
+        }
+        if !assignable(self.world, collection, &Type::Script("FormList".into())) {
+            return self.error(
+                site,
+                "reed.membership-type",
+                format!(
+                    "in requires an array, FormList or flags value, found {}",
+                    display(collection)
+                ),
+            );
+        }
+        let form = nullable(Type::Script("Form".into()));
+        let Some(api) = self.world.sdk_member(
+            "FormList",
+            "HasForm",
+            std::slice::from_ref(&form),
+            &Type::Bool,
+            false,
+        ) else {
+            return self.error(
+                site,
+                "reed.form-list-api",
+                "in requires the instance method FormList.HasForm(Form?) returning Bool",
+            );
         };
-        let callee = self.push(
-            origin,
-            api.info.ty.clone(),
-            E::Reference(name.clone()),
-            Some(Binding {
-                symbol: api.symbol.clone(),
-                name,
-                definition: api.info.definition,
-            }),
-        );
-        let target = CallTarget {
-            dispatch: Dispatch::Global {
+        self.coerce(lhs, &form);
+        let (store, item) = self.needle(lhs);
+        let test = self.sdk_call(api, Some(rhs), [item], at);
+        self.finish_membership(store, test)
+    }
+
+    fn sdk_call<const N: usize>(
+        &mut self,
+        api: Entry,
+        receiver: Option<ExprId>,
+        args: [ExprId; N],
+        at: SourceSpan,
+    ) -> ExprId {
+        let dispatch = if receiver.is_some() {
+            Dispatch::Method { receiver }
+        } else {
+            Dispatch::Global {
                 script: api.owner().into(),
-            },
+            }
+        };
+        let target = CallTarget {
+            dispatch,
             name: api.info.name,
             parameters: api
                 .info
@@ -159,6 +283,41 @@ impl Binder<'_> {
                 .map(|(_, ty, _)| ty)
                 .collect(),
         };
+        self.generated_call(
+            target,
+            api.info.ty,
+            api.symbol,
+            api.info.definition,
+            args,
+            at,
+        )
+    }
+
+    fn generated_call<const N: usize>(
+        &mut self,
+        target: CallTarget,
+        result: Type,
+        symbol: Symbol,
+        definition: Option<SourceSpan>,
+        args: [ExprId; N],
+        at: SourceSpan,
+    ) -> ExprId {
+        let mut origin = at;
+        origin.range.end = origin.range.start;
+        let name = NameRef {
+            text: target.name.clone(),
+            span: origin,
+        };
+        let callee = self.push(
+            origin,
+            result.clone(),
+            E::Reference(name.clone()),
+            Some(Binding {
+                symbol,
+                name,
+                definition,
+            }),
+        );
         let arguments = args
             .into_iter()
             .enumerate()
@@ -170,7 +329,7 @@ impl Binder<'_> {
             .collect();
         self.push(
             at,
-            api.info.ty,
+            result,
             E::Call {
                 callee,
                 target: Some(target),

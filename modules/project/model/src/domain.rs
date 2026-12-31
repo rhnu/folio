@@ -64,6 +64,8 @@ pub struct CompilationContext {
     /// Allocated bits and declaration scopes, in canonical order.
     pub user_flags: Vec<UserFlag>,
     pub fill_missing_arguments: bool,
+    /// Enables implicit SKSE operations in Reed. Does not select SDK declarations.
+    pub reed_skse: bool,
     /// Include function and line mappings in PEX without changing source semantics.
     pub debug_info: bool,
 }
@@ -250,6 +252,7 @@ pub struct Metadata {
     pub root: PackageId,
     pub target: String,
     pub fill_missing_arguments: bool,
+    pub reed_skse: bool,
     pub debug_info: bool,
     pub source: String,
     pub output: String,

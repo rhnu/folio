@@ -102,7 +102,10 @@ fn header(node: &folio_reed::SyntaxNode, source: &str) -> Option<String> {
             matches!(child.kind(), K::Block | K::Arrow | K::LBrace | K::Semicolon)
                 || (child.kind() == K::Equals
                     && !constant
-                    && !matches!(node.kind(), K::Parameter | K::Variant | K::FormDecl))
+                    && !matches!(
+                        node.kind(),
+                        K::Parameter | K::Variant | K::FormDecl | K::EventDecl
+                    ))
         })
         .map_or(node.text_range().end(), |item| item.text_range().start());
     let mut result = source.get(start..usize::from(end))?.trim().to_owned();
@@ -138,6 +141,7 @@ fn inferred_position(node: &folio_reed::SyntaxNode, at: SourceSpan) -> Option<us
             .filter(|token| token.kind() == K::RParen)
             .map(|token| token_range(&token).end),
         K::LetCondition | K::LocalStmt | K::BindingDecl | K::ForStmt => Some(at.range.end),
+        K::Parameter if node.first_token()?.text() != "_" => Some(at.range.end),
         _ => None,
     }
 }
@@ -159,7 +163,10 @@ pub fn inferred_type_hints(
             || matches!(item.ty, Type::Error | Type::None | Type::Void | Type::Never)
             || !matches!(
                 item.symbol,
-                Symbol::Local { .. } | Symbol::Member { .. } | Symbol::StateMember { .. }
+                Symbol::Local { .. }
+                    | Symbol::Member { .. }
+                    | Symbol::StateMember { .. }
+                    | Symbol::Parameter { .. }
             )
         {
             continue;
@@ -193,6 +200,42 @@ pub(crate) fn parameter_label(
         &declaration_node(&parse, parameter.span.range)?,
         view.text(parameter.span.file)?,
     )
+}
+
+/// Abbreviated event headers bind local names. A caller must use the inherited
+/// parameter names, including slots the handler ignores with `_`.
+pub(crate) fn event_signature(
+    view: &AnalysisView,
+    member: &folio_hir::MemberFact,
+) -> Option<(String, Vec<String>)> {
+    if !matches!(member.kind, HirKind::Function { event: true, .. }) {
+        return None;
+    }
+    view.definition_id(member.span)?;
+    let parse = view.reed_parse(member.span.file)?;
+    let event = declaration_node(&parse, member.span.range)?;
+    let parameters = event.children().find(|n| n.kind() == K::ParameterList)?;
+    if !parameters.children().any(|p| {
+        p.kind() == K::Parameter
+            && (p.first_token().is_some_and(|t| t.text() == "_")
+                || !p.children().any(|n| n.kind() == K::TypeRef))
+    }) {
+        return None;
+    }
+    let name = spelling(view, member.span)?;
+    let labels = member
+        .parameters
+        .iter()
+        .map(|p| {
+            crate::presentation::typed_parameter(
+                &p.name,
+                &p.ty,
+                &p.default,
+                folio_hir::SourceLanguage::Reed,
+            )
+        })
+        .collect::<Vec<_>>();
+    Some((format!("event {name}({})", labels.join(", ")), labels))
 }
 
 pub(crate) fn source_hover(
@@ -232,10 +275,10 @@ pub(crate) fn source_hover(
         source: folio_hir::SourceLanguage::Reed,
         type_info,
         declaration,
-        documentation: if matches!(symbol, Symbol::Form { .. }) {
-            help::completion("form")
-        } else {
-            None
+        documentation: match symbol {
+            Symbol::Form { .. } => help::completion("form"),
+            Symbol::ModEvent { .. } => Some(help::event_contract().into()),
+            _ => None,
         },
         language: None,
         symbol: Some(symbol.clone()),
@@ -366,6 +409,7 @@ fn classify(
         Symbol::Enum { .. } => Token::Enum,
         Symbol::Variant { .. } => return (Token::EnumMember, true),
         Symbol::Form { .. } => return (Token::Variable, true),
+        Symbol::ModEvent { .. } => return (Token::Event, true),
         Symbol::Parameter { .. } => return (Token::Parameter, true),
         Symbol::Local { .. }
         | Symbol::Member {
@@ -415,6 +459,13 @@ fn token_range(token: &folio_reed::SyntaxToken) -> TextRange {
     TextRange {
         start: usize::from(range.start()),
         end: usize::from(range.end()),
+    }
+}
+
+fn type_token(name: &str) -> Token {
+    match name {
+        "Int" | "Bool" | "Float" | "String" => Token::Type,
+        _ => Token::Class,
     }
 }
 
@@ -485,6 +536,9 @@ pub(crate) fn semantic_tokens(
                 MemberKind::Function(_) if namespace => {
                     add(member.name.range, Token::Function, true, false);
                 },
+                MemberKind::Event(_) if namespace => {
+                    add(member.name.range, Token::Event, true, true);
+                },
                 _ => {},
             }
         }
@@ -507,14 +561,7 @@ pub(crate) fn semantic_tokens(
             continue;
         }
         match node.kind() {
-            K::TypeRef => {
-                let kind = if matches!(token.text(), "Int" | "Bool" | "Float" | "String") {
-                    Token::Type
-                } else {
-                    Token::Class
-                };
-                add(range, kind, false, false);
-            },
+            K::TypeRef => add(range, type_token(token.text()), false, false),
             K::LocalStmt | K::ForStmt | K::LetCondition | K::ArrayPattern => {
                 let mutable = node.kind() == K::LocalStmt
                     && node.first_token().is_some_and(|t| t.text() == "var");

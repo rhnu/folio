@@ -31,9 +31,11 @@ To use [Reed](docs/reed.md) on its own or alongside Papyrus, add this switch to 
 reed = true
 ```
 
-Folio always recognizes `.psc` files and includes `.reed` files when this switch is on. The optional `[languages.reed]` table requires this switch. It currently accepts no fields. Reed settings may change incompatibly between releases.
+Folio always recognizes `.psc` files and includes `.reed` files when this switch is on. Reed provides [Creation Kit helpers](docs/reed.md#built-in-modules) by default. Projects that use the optional SKSE modules, runtime flags operations or typed ModEvent registrations can set `skse = true` under `[languages.reed]`. Supply the SDK declarations separately. Reed settings may change incompatibly between releases.
 
-A `.reed` file can declare multiple scripts. Each `script` produces one PEX and owns its storage. An `impl` can add methods in another file. A `module` supplies helpers to its callers. Reed uses braces, case-sensitive names, expression blocks and nullable references. Only exported interfaces are visible to Papyrus. When porting a Papyrus field, use [`@unmangled`](docs/reed.md#preserving-field-names) to keep its storage name in PEX. The experimental language may change incompatibly.
+A `.reed` file can declare multiple scripts. Each `script` produces one PEX and owns its storage. An `impl` can add methods in another file. A `module` supplies helpers to its callers. Reed uses braces, case-sensitive names, expression blocks and nullable references. Only exported interfaces are visible to Papyrus. When porting a Papyrus field, use [`@unmangled`](docs/reed.md#preserving-field-names) to keep its storage name in PEX.
+
+While Reed is experimental, releases may replace or remove syntax without keeping the old spelling. The [language design principles](docs/reed.md#language-design-principles) favor a few composable rules and Creation Kit naming conventions.
 
 Reed supports [array literals and string interpolation](docs/reed.md#array-literals-and-interpolation). Use [`for` loops](docs/reed.md#iteration) to traverse arrays and integer ranges in either direction. Both `for` and `while` support `break` and `continue`.
 

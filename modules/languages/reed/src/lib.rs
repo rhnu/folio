@@ -7,7 +7,7 @@ mod parser;
 mod syntax;
 
 pub use ast::*;
-pub use lexer::{KEYWORDS, LexToken, is_identifier, is_keyword, lex};
+pub use lexer::{KEYWORDS, LexToken, is_identifier, is_keyword, is_modifier, lex};
 pub use parser::parse;
 pub use syntax::{
     NameOperator, Parse, ReedLanguage, SyntaxElement, SyntaxError, SyntaxErrorKind, SyntaxKind,

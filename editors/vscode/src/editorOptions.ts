@@ -45,7 +45,7 @@ export function isRange(value: unknown): value is ProtocolRange {
 
 /** Virtual declarations are identified by project and script, independently of the active tab. */
 export function declarationProject(uri: string): string | undefined {
-  return /^folio-declaration:\/([a-zA-Z0-9-]+)\/[^/?#\\]+\.psc$/.exec(uri)?.[1];
+  return /^folio-declaration:\/([a-zA-Z0-9-]+)\/[^/?#\\]+\.(?:psc|reed)$/.exec(uri)?.[1];
 }
 
 /** Restricts navigation to source documents and Folio's read-only declarations. */
@@ -61,11 +61,14 @@ export function isLocation(value: unknown): value is ProtocolLocation {
 }
 
 /** An unavailable provider must replace an open snapshot, rather than leave stale API text. */
-export function declarationText(value: unknown): string {
-  if (value === null) { return '; Selected declaration is unavailable in the current project.\n'; }
+export function declarationText(value: unknown, language: 'papyrus' | 'reed' = 'papyrus'): string {
+  if (value === null) {
+    return language === 'reed' ? '// Selected module is unavailable in the current project.\n'
+      : '; Selected declaration is unavailable in the current project.\n';
+  }
   if (!value || typeof value !== 'object') { throw new Error('The Folio language server returned an invalid declaration document.'); }
   const content = value as { text?: unknown; languageId?: unknown };
-  if (typeof content.text !== 'string' || content.languageId !== 'papyrus') {
+  if (typeof content.text !== 'string' || content.languageId !== language) {
     throw new Error('The Folio language server returned an invalid declaration document.');
   }
   return content.text;

@@ -7,8 +7,14 @@ use super::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
     Read,
+    /// Only the resolved SKSE registration operation can consume a contract.
+    EventName,
     Write,
     Update,
+}
+
+impl Access {
+    fn writes(self) -> bool { matches!(self, Self::Write | Self::Update) }
 }
 
 impl Binder<'_> {
@@ -54,9 +60,16 @@ impl Binder<'_> {
         if name.text == "self" {
             return self.expr(expr);
         }
-        if let Some(qualifier) = self.world.qualifier(self.scope, &name.text)
-            && let Some(super::super::Owner { symbol, definition }) = self.world.owner(qualifier)
-        {
+        if let Some(qualifier) = self.world.qualifier(self.scope, &name.text) {
+            let Some(super::super::Owner { symbol, definition }) = self.world.owner(qualifier)
+            else {
+                if let Some(message) = self.world.disabled_module(qualifier)
+                    && !self.scope.imports.contains_key(&name.text)
+                {
+                    return self.error(at, "reed.skse-disabled", message);
+                }
+                return self.expr(expr);
+            };
             let ty = Type::Script(qualifier.to_owned());
             self.facts
                 .record(at, symbol.clone(), ty.clone(), definition, false);
@@ -129,7 +142,7 @@ impl Binder<'_> {
             return self.local(name, &local, access);
         }
         if name.text == "self" {
-            if self.global || access != Access::Read {
+            if self.global || access.writes() {
                 return self.error(
                     at,
                     "reed.instance-required",
@@ -176,7 +189,7 @@ impl Binder<'_> {
     fn local(&mut self, name: &ast::Name, local: &Local, access: Access) -> ExprId {
         let at = self.at(name.range);
         let d = &local.declaration;
-        if access != Access::Read && !local.mutable {
+        if access.writes() && !local.mutable {
             self.facts.conflict(
                 at,
                 "reed.immutable",
@@ -192,7 +205,7 @@ impl Binder<'_> {
                 Some(d.span),
             );
         }
-        let narrowed = access == Access::Read
+        let narrowed = !access.writes()
             && self.flow.present.contains(&d.symbol)
             && matches!(d.ty, Type::Nullable(_));
         let ty = if narrowed {
@@ -231,7 +244,7 @@ impl Binder<'_> {
         let here = self.at(name.range);
         let kind = self.nodes[receiver].receiver_kind();
         match ty {
-            Type::Array(_) if name.text == "Length" && access == Access::Read => {
+            Type::Array(_) if name.text == "Length" && !access.writes() => {
                 let name = reference(self.file, name);
                 let symbol = Symbol::Intrinsic {
                     name: name.text.clone(),
@@ -297,7 +310,7 @@ impl Binder<'_> {
         }
         if !entry.visible(caller)
             || (access != Access::Write && !entry.readable(caller))
-            || (access != Access::Read && !entry.writable(caller))
+            || (access.writes() && !entry.writable(caller))
         {
             self.facts.conflict(
                 here,
@@ -329,6 +342,13 @@ impl Binder<'_> {
                 );
             }
             return self.read_form(script, name, &entry.info.ty, at);
+        }
+        if matches!(entry.symbol, Symbol::ModEvent { .. }) && access != Access::EventName {
+            return self.error(
+                here,
+                "reed.mod-event-context",
+                "pass a module event directly as the event name of the SKSE RegisterForModEvent method",
+            );
         }
         if let Some(constant) = &entry.constant {
             if matches!(kind, Some(ReceiverKind::Instance | ReceiverKind::SelfRef)) {

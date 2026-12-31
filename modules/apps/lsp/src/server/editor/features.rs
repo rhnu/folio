@@ -28,6 +28,11 @@ impl QueryContext {
             return Ok(empty_answer(method));
         };
         let positions = view.positions(file).expect("project source");
+        if view.analysis().reed_module(file).is_some()
+            && matches!(method, "textDocument/completion" | "textDocument/codeLens")
+        {
+            return Ok(empty_answer(method));
+        }
         let result = match method {
             "textDocument/completion" => return self.completion(params, file, &positions),
             "textDocument/signatureHelp" => {

@@ -13,19 +13,19 @@ pub(super) struct Residency {
 }
 
 impl Residency {
-    pub fn open_declaration(&mut self, id: &str, owner: String) {
+    pub fn open_declaration(&mut self, id: &str, uri: String) {
         self.declarations
             .entry(id.to_owned())
             .or_default()
-            .insert(owner);
+            .insert(uri);
         if self.idle.as_deref() == Some(id) {
             self.idle = None;
         }
     }
 
-    pub fn close_declaration(&mut self, id: &str, owner: &str) {
+    pub fn close_declaration(&mut self, id: &str, uri: &str) {
         if let Some(open) = self.declarations.get_mut(id) {
-            open.remove(owner);
+            open.remove(uri);
             if open.is_empty() {
                 self.declarations.remove(id);
             }

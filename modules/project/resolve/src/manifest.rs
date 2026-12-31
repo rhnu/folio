@@ -110,10 +110,11 @@ struct RawPapyrus {
     fill_missing_arguments: Option<Spanned<bool>>,
 }
 
-/// The table is an opt-in language namespace. It currently accepts no settings.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawReed {}
+struct RawReed {
+    skse: Option<Spanned<bool>>,
+}
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -218,7 +219,7 @@ pub fn parse(source: &str, input: &str) -> Result<Manifest, ManifestError> {
             &mut fields,
         ),
     };
-    if let Some(table) = languages.reed {
+    let reed = if let Some(table) = languages.reed {
         if !experimental.reed {
             return Err(invalid(
                 source,
@@ -228,8 +229,11 @@ pub fn parse(source: &str, input: &str) -> Result<Manifest, ManifestError> {
             ));
         }
         fields.insert("languages.reed".into(), span(source, table.span()));
-    }
-    let compilation = compilation_settings(source, build, languages.papyrus.0, &mut fields)?;
+        table.into_inner().0
+    } else {
+        RawReed::default()
+    };
+    let compilation = compilation_settings(source, build, languages.papyrus.0, reed, &mut fields)?;
     let dependencies = parse_dependencies(source, dependencies, &mut fields)?;
     let lint_rules = parse_lint_rules(source, lint.rules, &mut fields)?;
     Ok(Manifest {
@@ -263,6 +267,7 @@ fn compilation_settings(
     source: &str,
     build: RawBuild,
     papyrus: RawPapyrus,
+    reed: RawReed,
     fields: &mut BTreeMap<String, SourceSpan>,
 ) -> Result<CompilationContext, ManifestError> {
     let target = if let Some(value) = build.target {
@@ -294,6 +299,7 @@ fn compilation_settings(
             false,
             fields,
         ),
+        reed_skse: boolean(source, "languages.reed.skse", reed.skse, false, fields),
         debug_info: boolean(source, "build.debug-info", build.debug_info, true, fields),
     })
 }

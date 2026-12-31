@@ -564,6 +564,11 @@ impl QueryContext {
     }
 
     fn file(&self, uri: &str) -> Option<FileId> {
+        if presentation::virtual_project(uri) == Some(self.project_id.as_str())
+            && let Some((owner, folio_hir::SourceLanguage::Reed)) = presentation::virtual_owner(uri)
+        {
+            return self.project.view.analysis().reed_module_file(&owner);
+        }
         if let Some(path) = self.opened.path(uri) {
             return self.project.documents.paths.get(path).copied();
         }
@@ -595,8 +600,15 @@ impl QueryContext {
     }
 
     fn source_location(&self, span: SourceSpan) -> Option<Value> {
-        let path = self.project.documents.files.get(&span.file)?;
-        let uri = self.opened.uri(path)?;
+        let uri = if let Some(module) = self.project.view.analysis().reed_module(span.file) {
+            if !self.virtual_documents {
+                return None;
+            }
+            std::borrow::Cow::Owned(presentation::module_uri(&self.project_id, module.name))
+        } else {
+            let path = self.project.documents.files.get(&span.file)?;
+            self.opened.uri(path)?
+        };
         let range = self
             .project
             .view
@@ -613,8 +625,11 @@ impl QueryContext {
     }
 
     fn document_source(&self, uri: &str) -> Option<ExternalDocument> {
-        if let Some(owner) = presentation::virtual_owner(uri) {
-            return self.generated_source(&owner);
+        if let Some((owner, language)) = presentation::virtual_owner(uri) {
+            return match language {
+                folio_hir::SourceLanguage::Reed => None,
+                folio_hir::SourceLanguage::Papyrus(_) => self.generated_source(&owner),
+            };
         }
         let documents = &self.project.documents;
         let owner = if let Some(path) = self.opened.path(uri) {

@@ -4,7 +4,7 @@ use folio_hir::{Argument, CallTarget, Dispatch};
 
 use super::{
     super::Import, Binder, Binding, E, Entry, ExprId, ParameterDefault, ReceiverKind, SourceSpan,
-    Symbol, Type, ast, display, reference,
+    Symbol, Type, ast, display, places::Access, reference,
 };
 
 struct Callable {
@@ -12,11 +12,23 @@ struct Callable {
     symbol: Symbol,
     definition: Option<SourceSpan>,
     dispatch: Dispatch,
+    registers_mod_event: bool,
     result: Type,
     parameters: Vec<(String, Type, ParameterDefault)>,
 }
 
 impl Binder<'_> {
+    /// An implicit receiver and a parent dispatch both act on the current instance.
+    pub(super) fn method_owner(&self, receiver: Option<ExprId>) -> &str {
+        if let Some(id) = receiver
+            && self.nodes[id].receiver_kind() != ReceiverKind::Parent
+            && let Type::Script(name) = self.nodes[id].result_type()
+        {
+            return name;
+        }
+        &self.scope.owner
+    }
+
     /// These forms select declarations in the owning script's namespaces.
     /// The argument is a reference for navigation, never an evaluated operand.
     fn runtime_name(
@@ -66,7 +78,13 @@ impl Binder<'_> {
             );
             return self.missing(at);
         }
-        self.literal(at, format!("\"{}\"", entry.runtime()).into())
+        let id = self.literal(at, format!("\"{}\"", entry.runtime()).into());
+        self.nodes[id].binding = Some(Binding {
+            name: reference(self.file, name),
+            symbol: entry.symbol,
+            definition: entry.info.definition,
+        });
+        id
     }
 
     fn state_name(
@@ -96,25 +114,26 @@ impl Binder<'_> {
             );
         }
         let site = self.at(name.range);
-        let Some((state, definition)) = unit.names.state_declarations.get_key_value(&name.text)
-        else {
+        let Some((declaring, definition)) = self.world.state_declaration(owner, &name.text) else {
             return self.error(
                 site,
                 "reed.unknown-state",
                 format!("no state {} declared in {owner}", name.text),
             );
         };
-        self.facts.record(
-            site,
-            Symbol::State {
-                script: owner.clone(),
-                name: state.clone(),
-            },
-            Type::Void,
-            Some(*definition),
-            false,
-        );
-        self.literal(at, format!("\"{state}\"").into())
+        let symbol = Symbol::State {
+            script: declaring.into(),
+            name: name.text.clone(),
+        };
+        self.facts
+            .record(site, symbol.clone(), Type::Void, Some(definition), false);
+        let id = self.literal(at, format!("\"{}\"", name.text).into());
+        self.nodes[id].binding = Some(Binding {
+            name: reference(self.file, name),
+            symbol,
+            definition: Some(definition),
+        });
+        id
     }
 
     pub(super) fn call(
@@ -177,6 +196,14 @@ impl Binder<'_> {
         );
         let mut seen = vec![false; target.parameters.len()];
         let arguments = self.arguments(&target, args, &mut seen);
+        if target.registers_mod_event {
+            self.check_mod_event(receiver, &arguments);
+        }
+        if matches!(&target.symbol, Symbol::Intrinsic { name } if name == "GotoState")
+            && let Some(state) = arguments.iter().find(|arg| arg.parameter == Some(0))
+        {
+            self.check_state_target(receiver, state.value);
+        }
         let mut defaults = vec![None; target.parameters.len()];
         for (index, (param, ty, default)) in target.parameters.iter().enumerate() {
             if seen[index] {
@@ -257,7 +284,16 @@ impl Binder<'_> {
                 }
             };
             let expected = parameter.map(|index| &target.parameters[index].1);
-            let value = self.expr_expected(&arg.value, expected);
+            let value = if target.registers_mod_event
+                && parameter == Some(0)
+                && matches!(
+                    &arg.value.kind,
+                    ast::ExprKind::Name(_) | ast::ExprKind::Member { safe: false, .. }
+                ) {
+                self.place(&arg.value, Access::EventName)
+            } else {
+                self.expr_expected(&arg.value, expected)
+            };
             if let Some(index) = parameter {
                 let (parameter_name, ty, _) = &target.parameters[index];
                 if std::mem::replace(&mut seen[index], true) {
@@ -330,10 +366,20 @@ impl Binder<'_> {
             {
                 imported = true;
                 entry = self.world.entry(owner, member, true);
+                if entry.is_none() && self.world.unavailable_helper(owner, member).is_some() {
+                    // The import already names the unavailable SDK operation.
+                    return None;
+                }
             }
         }
         if let Some(entry) = entry {
             return self.member_call(entry, receiver, receiver_kind, imported, here);
+        }
+        if let Some(Type::Script(owner)) = &receiver_ty
+            && let Some(message) = self.world.unavailable_helper(owner, &name.text)
+        {
+            self.facts.error(here, "reed.library-api", message);
+            return None;
         }
         if let Some(intrinsic) = crate::intrinsic_signature(
             &name.text,
@@ -343,39 +389,7 @@ impl Binder<'_> {
         ) && intrinsic.callable
             && intrinsic.name == name.text
         {
-            if (receiver.is_none() && self.global)
-                || matches!(
-                    receiver_kind,
-                    Some(ReceiverKind::Script | ReceiverKind::Parent)
-                )
-            {
-                self.facts.error(
-                    here,
-                    "reed.instance-required",
-                    "this operation needs an instance",
-                );
-                return None;
-            }
-            let dispatch = if let Some(array) =
-                receiver.filter(|_| matches!(receiver_ty, Some(Type::Array(_))))
-            {
-                Dispatch::ArrayFind {
-                    array,
-                    reverse: name.text == "RFind",
-                }
-            } else {
-                Dispatch::Method { receiver }
-            };
-            return Some(Callable {
-                symbol: Symbol::Intrinsic {
-                    name: intrinsic.name.clone(),
-                },
-                name: intrinsic.name,
-                definition: None,
-                dispatch,
-                result: intrinsic.result,
-                parameters: intrinsic.parameters,
-            });
+            return self.intrinsic_call(intrinsic, receiver, receiver_kind, here);
         }
         let owner = receiver_ty.as_ref().map_or_else(|| caller.clone(), display);
         self.facts.error(
@@ -387,6 +401,46 @@ impl Binder<'_> {
             ),
         );
         None
+    }
+
+    fn intrinsic_call(
+        &mut self,
+        intrinsic: crate::IntrinsicSignature,
+        receiver: Option<ExprId>,
+        kind: Option<ReceiverKind>,
+        at: SourceSpan,
+    ) -> Option<Callable> {
+        if (receiver.is_none() && self.global)
+            || matches!(kind, Some(ReceiverKind::Script | ReceiverKind::Parent))
+        {
+            self.facts.error(
+                at,
+                "reed.instance-required",
+                "this operation needs an instance",
+            );
+            return None;
+        }
+        let dispatch = if let Some(array) =
+            receiver.filter(|&id| matches!(self.nodes[id].result_type(), Type::Array(_)))
+        {
+            Dispatch::ArrayFind {
+                array,
+                reverse: intrinsic.name == "RFind",
+            }
+        } else {
+            Dispatch::Method { receiver }
+        };
+        Some(Callable {
+            symbol: Symbol::Intrinsic {
+                name: intrinsic.name.clone(),
+            },
+            name: intrinsic.name,
+            registers_mod_event: false,
+            definition: None,
+            dispatch,
+            result: intrinsic.result,
+            parameters: intrinsic.parameters,
+        })
     }
 
     fn member_call(
@@ -454,6 +508,7 @@ impl Binder<'_> {
         };
         let foreign_result = entry.foreign_result(kind);
         Some(Callable {
+            registers_mod_event: entry.registers_mod_event(),
             name: entry.runtime().to_owned(),
             symbol: entry.symbol,
             definition: entry.info.definition,

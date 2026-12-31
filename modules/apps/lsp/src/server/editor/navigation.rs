@@ -10,9 +10,16 @@ impl QueryContext {
     pub(super) fn navigation(&self, method: &str, params: &Value) -> QueryResult {
         let view = &self.project.view;
         if method == "folio/declarationContent" {
-            let Some(owner) = params["uri"].as_str().and_then(presentation::virtual_owner) else {
+            let uri = params["uri"].as_str().unwrap_or("");
+            let Some((owner, language)) = presentation::virtual_owner(uri) else {
                 return Err((-32602, "invalid declaration document URI".into()));
             };
+            if language == SourceLanguage::Reed {
+                return Ok(self
+                    .file(uri)
+                    .and_then(|file| view.analysis().text(file))
+                    .map_or(Value::Null, |text| json!({"text":text,"languageId":"reed"})));
+            }
             return Ok(self.generated_source(&owner).map_or(
                 Value::Null,
                 |source| json!({"text":source.into_text(),"languageId":"papyrus"}),
@@ -145,6 +152,9 @@ impl QueryContext {
             .and_then(|symbol| folio_ide::definition_of(view, symbol))
             && view.analysis().language(at.file) == Some(SourceLanguage::Reed)
         {
+            if let Some(module) = view.analysis().reed_module(at.file) {
+                return Some(format!("Folio Reed library  /  {}.reed", module.name));
+            }
             let origin = self.project.documents.files.get(&at.file).map(|path| {
                 let loaded = resolved.loaded();
                 let manifest = &loaded.root.manifest;
@@ -176,6 +186,7 @@ impl QueryContext {
                 | Symbol::Enum { .. }
                 | Symbol::Variant { .. }
                 | Symbol::Form { .. }
+                | Symbol::ModEvent { .. }
         ) {
             return None;
         }

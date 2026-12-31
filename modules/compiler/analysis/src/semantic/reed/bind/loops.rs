@@ -156,19 +156,19 @@ impl Binder<'_> {
     /// bound changes a field or local used in the lower bound.
     fn bounds(&mut self, iterable: &ast::Expr, statements: &mut Block) -> Option<Bounds> {
         use ast::ExprKind as X;
-        let rev = match &iterable.kind {
+        let reversed = match &iterable.kind {
             X::Call { callee, arguments } if arguments.is_empty() => match &callee.kind {
                 X::Member {
                     receiver,
                     name,
                     safe: false,
-                } if name.text == "rev" => Some((receiver.as_ref(), name)),
+                } if name.text == "Reversed" => Some((receiver.as_ref(), name)),
                 _ => None,
             },
             _ => None,
         };
-        let source = rev.map_or(iterable, |(receiver, _)| receiver);
-        let mut reverse = rev.is_some();
+        let source = reversed.map_or(iterable, |(receiver, _)| receiver);
+        let mut reverse = reversed.is_some();
         if let X::Range { start, end } = &source.kind {
             let start = self.expr(start);
             self.coerce(start, &Type::Int);
@@ -184,10 +184,10 @@ impl Binder<'_> {
             });
         }
 
-        let value = if let Some((receiver, name)) = rev {
+        let value = if let Some((receiver, name)) = reversed {
             let owner = self.receiver(receiver);
             if matches!(base(&self.ty(owner)), Type::Script(_)) {
-                // A script's ordinary rev method keeps its declared meaning.
+                // A script's ordinary Reversed method keeps its declared meaning.
                 reverse = false;
                 self.call(Some(owner), name, &[], self.at(iterable.range))
             } else {

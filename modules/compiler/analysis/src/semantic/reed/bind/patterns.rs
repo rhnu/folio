@@ -202,7 +202,7 @@ impl Binder<'_> {
         bindings
     }
 
-    fn saved_test(&mut self, store: StmtId, test: ExprId) -> ExprId {
+    pub(super) fn saved_test(&mut self, store: StmtId, test: ExprId) -> ExprId {
         self.push(
             self.nodes[test].span,
             Type::Bool,

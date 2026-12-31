@@ -23,7 +23,8 @@ pub(crate) fn intrinsic_hover(
     intrinsic_in(name, receiver.map(|(ty, _)| ty), language)
 }
 
-pub(crate) fn intrinsic_parameter(
+/// Render a parameter when the declaration has no complete source spelling.
+pub(crate) fn typed_parameter(
     name: &str,
     ty: &Type,
     default: &ParameterDefault,
@@ -48,7 +49,7 @@ pub(crate) fn intrinsic_in(
     let parameters = signature
         .parameters
         .iter()
-        .map(|(name, ty, default)| intrinsic_parameter(name, ty, default, language))
+        .map(|(name, ty, default)| typed_parameter(name, ty, default, language))
         .collect::<Vec<_>>()
         .join(", ");
     let ty = crate::display_type(&signature.result);

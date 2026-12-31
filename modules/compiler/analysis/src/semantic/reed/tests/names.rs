@@ -3,6 +3,70 @@ use folio_hir::ExpressionKind;
 use super::{FileId, Type, codes, edit, host, valid};
 
 #[test]
+fn grouped_import_resolves_its_shared_owner_once() {
+    let source = "script A; import Unknown.{One, Two};";
+    assert_eq!(codes(&host(&[source]).view(), 0), ["reed.unknown-import"]);
+}
+
+#[test]
+fn state_names_follow_the_declaring_script_through_aliases_and_ancestors() {
+    let base = "script Base; state Ready {}";
+    let child = "script Child: Base; fn Start() { GotoState(stateof(Ready)); }";
+    let caller = "script Other; import Child as Target; state Ready {}
+        fn Run(target: Target, text: String) {
+            let stateName = stateof(Target.Ready);
+            target.GotoState(stateName);
+            let active = stateof(Base.Ready) == target.GetState();
+            let idle = target.GetState() != stateName;
+            GotoState(text);
+            GotoState(\"\");
+        }";
+    let mut project = host(&[base, child, caller]);
+    let view = project.view();
+    valid(&view);
+    let definition = view
+        .definition(FileId(2), caller.find("Target.Ready").unwrap() + 7)
+        .unwrap();
+    assert_eq!(definition.file, FileId(0));
+    assert_eq!(definition.range.start, base.find("Ready").unwrap());
+    project
+        .apply_batch([edit(0, 2, "script Base; state Other {}")])
+        .unwrap();
+    assert!(
+        codes(&project.view(), 2)
+            .iter()
+            .any(|code| code == "reed.unknown-state")
+    );
+}
+
+#[test]
+fn checked_state_targets_distinguish_two_scripts_with_the_same_state() {
+    for body in [
+        "GotoState(stateof(B.Ready));",
+        "self.GotoState(asNewState = stateof(B.Ready));",
+        "other?.GotoState(stateof(Ready));",
+        "if GetState() == stateof(B.Ready) { return; }",
+        "if stateof(Ready) != target.GetState() { return; }",
+        "let stateName = stateof(B.Ready); let name = stateName; GotoState(name);",
+        "let current = GetState(); if current == stateof(B.Ready) { return; }",
+    ] {
+        let source = format!("script A; state Ready {{}} fn F(target: B, other: B?) {{ {body} }}");
+        let other = "script B; state Ready {}";
+        let view = host(&[&source, other]).view();
+        assert_eq!(codes(&view, 0), ["reed.state-target"], "{body}");
+    }
+}
+
+#[test]
+fn a_custom_function_with_a_state_method_name_is_an_ordinary_call() {
+    let source = "script A;
+        fn GotoState(name: String) {}
+        fn GetState(): String => \"Any\";
+        fn F() { GotoState(stateof(B.Ready)); if GetState() == stateof(B.Ready) { return; } }";
+    valid(&host(&[source, "script B; state Ready {}"]).view());
+}
+
+#[test]
 fn runtime_names_preserve_dispatch_spelling_and_reference_the_declaration() {
     let parent = "script Base; export fn Refresh() {}";
     let child = "script Listener : Base;

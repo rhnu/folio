@@ -4,6 +4,16 @@ Folio compiles Reed (`.reed`) and Skyrim Papyrus (`.psc`) to Skyrim SE PEX. Each
 
 The language is **experimental**. Its syntax, checks and generated internal names can change incompatibly between releases. Keep the source of every participating script and rebuild the project together. Use a stable Papyrus interface for external scripts.
 
+## Language design principles
+
+Reed favors a small set of rules that compose naturally in Skyrim scripts. **Experimental Reed makes no source compatibility guarantee.** Revise or remove existing syntax when a clearer rule covers its uses. Aim for one idiomatic way to express each operation. Keep distinctions that affect behavior, such as whether the timer in `Utility.Wait` or `Utility.WaitMenuMode` advances while a menu is open.
+
+- **Start with real scripts.** Compare the proposed change with the clearest version using existing expressions, control flow, imports and [modules](#modules-and-inline-calls). Show what becomes easier to read or harder to get wrong, which cases still need explicit code and which older forms the change replaces.
+- **Prefer composition.** Use the original SDK name for a direct call. Put reusable combinations in ordinary module functions. Add language rules when the compiler needs to understand something a function cannot express, such as a binding's scope, a checked runtime name or an evaluation that must be skipped. Keep the Creation Kit as the baseline and make extensions that introduce SKSE calls an explicit project choice.
+- **Make names recognizable.** Use lowercase keywords and annotations. Follow Creation Kit conventions for new APIs. Use PascalCase for scripts, modules, types, states, properties, functions, methods and events. Use camelCase for parameters and locals. Preserve established acronyms and the exact spelling of external declarations. Reed resolves names case-sensitively. Naming conventions never rewrite identifiers.
+- **Replace superseded forms together.** Remove the old spelling and migrate affected sources, compiler checks, formatting, editor support, examples and tests in the same change. Prior experimental use alone warrants no alias, compatibility mode or deprecation period.
+- **Review runtime contracts separately.** A source rewrite can affect Papyrus callers, native bindings, CK records, [saved fields](#preserving-field-names) and [suspended functions](papyrus/runtime.md#instance-and-member-changes). Check their names, signatures and storage explicitly. Preserve evaluation order, call counts, state dispatch and suspension behavior when a rewrite promises equivalent behavior.
+
 ## A mixed project
 
 Enable Reed in the [root manifest](architecture/project-model.md#experimental-reed-sources). The same switch works for Reed-only projects. The example uses the `Quest` type from the project's Creation Kit declarations.
@@ -13,7 +23,14 @@ Enable Reed in the [root manifest](architecture/project-model.md#experimental-re
 reed = true
 ```
 
-The optional `[languages.reed]` table requires `experimental.reed = true`. It currently accepts no fields. Reed language settings have no stability guarantee.
+Reed includes [Creation Kit helpers](#built-in-modules) by default. For SKSE helpers, dynamic [flags](#flags) or [module events](#typed-modevent-registrations), add the following table to the root manifest.
+
+```toml
+[languages.reed]
+skse = true
+```
+
+This optional table requires `experimental.reed = true`. The option defaults to `false`. Choose CK and SKSE declarations through the usual project dependencies. Explicit SDK calls use those declarations in either mode. The switch does not install SKSE or detect its presence in a running game.
 
 Place these three files in the configured source directory, normally `Source/Scripts`.
 
@@ -32,7 +49,7 @@ script Shop : Quest {
     property Counter: Charges?;
 
     export fn Buy(): Bool {
-        let source = Counter else { return false; };
+        let source = Counter else return false;
         source.TrySpend(1)
     }
 }
@@ -89,6 +106,8 @@ fn CanSpendOne() => Allowed(1, Remaining);
 
 The same file-scoped form works for `script Example;` and `module Helpers;`. It cannot be mixed with top-level blocks. An import belongs to its own declaration. A local binding or visible member with the same name as a module or script takes precedence in a qualified expression. Two parts of a script may use the same alias for different global functions or constants.
 
+Group several members from one owner with `import Debug.{Trace, Notification as Notify};`. Each member can have its own alias. The final comma is optional. A group has the same visibility and conflict rules as individual imports.
+
 - Declare each script once. The primary declaration sets the name, parent and instance storage. A file may also contain unrelated declarations.
 - An `impl` contributes to a Reed script in the same root project. It may add functions, events, states, constants and computed or manual properties. A dependency or Papyrus source cannot supply the missing primary.
 - Use exact spelling, including names from Papyrus APIs, types, parameters and argument labels. Papyrus callers keep case-insensitive lookup. Script names, state names and exported interfaces must be distinguishable in Skyrim's case-insensitive namespaces.
@@ -102,7 +121,14 @@ The same file-scoped form works for `script Example;` and `module Helpers;`. It 
 | `pub` | Yes | Yes | No |
 | `export` | Yes | Yes | Yes |
 
-The table applies to functions and properties. Fields are private. Constants, enumerations and form references may be private or `pub`. Use `global fn` for a function that needs no script instance. A native declaration needs an external implementation and ends with a semicolon.
+The table applies to functions with Reed bodies and to properties. Fields are private. Constants, enumerations and form references may be private or `pub`. Use `global fn` for a function that needs no script instance. A native declaration supplies an external entry point and ends with a semicolon. Both forms export their runtime name automatically. An explicit visibility modifier is an error.
+
+```text
+script Device;
+
+native fn Reset();
+global native fn FindDevice(id: Int): Device?;
+```
 
 A property has automatic storage by default. A declaration such as `private set;` narrows one accessor while retaining writable storage. A `=>` property computes a value on each read. With manual accessors, implement each available accessor and keep any storage in the primary declaration.
 
@@ -118,6 +144,21 @@ script Meter {
 ```
 
 Use `@editor` on a writable automatic property to preserve its name and make it configurable in the Creation Kit. This annotation is independent of source visibility. The runtime property name stays reserved in descendants of either language, even with different capitalization or a private parent property. Other properties are hidden from the editor. The compiler enforces access using project declarations. A PEX file alone cannot describe all three access levels or prevent name-based calls in the game.
+
+### Creation Kit conditions
+
+Use `@conditional` on the script and on each stored value that CK conditions should inspect. An automatic property's backing variable receives the flag. A computed property or a manual accessor has no such storage. The annotation leaves access, editor visibility and name generation unchanged.
+
+```text
+@conditional
+script Progress : Quest;
+
+@conditional @unmangled
+var started: Bool;
+
+@conditional @editor
+export property StageNumber: Int;
+```
 
 ### Preserving field names
 
@@ -140,7 +181,7 @@ Keep the owning script, field spelling and type consistent with the old PEX. Add
 impl Shop;
 
 fn GetCost(actor: Actor?): Int {
-    let target = actor else { return 0; };
+    let target = actor else return 0;
     let multiplier = if target.IsInCombat() { 2 } else { 1 };
     target.GetLevel() * multiplier
 }
@@ -148,7 +189,7 @@ fn GetCost(actor: Actor?): Int {
 
 Use `let` for a binding that cannot be reassigned, `var` for a mutable binding and `const` for a compile-time value. A local must be initialized on every continuing path before use. Instance initializers and parameter defaults require representable compile-time values.
 
-- Local bindings and private constants can infer their type. Parameters, fields, properties and public constants require an explicit type.
+- Local bindings and private constants can infer their type. Parameters, fields, properties and public constants require an explicit type, except for parameters supplied by a known [event contract](#events-inheritance-and-states).
 - Use `: Type` after the parameter list for a value result. Only a private `=>` function can infer a value result. Annotate recursive functions when inference cannot determine a type. Omit the result type for a procedure.
 - Ordinary conditions require `Bool`. An [`if let`](#conditional-bindings-and-array-patterns) condition tests a binding instead. The two continuing arms of a value-producing `if` must have a common type. A `return` inside an expression exits the function. Use named arguments such as `Allowed(available = Remaining, amount = 1)`. Arguments run in written order.
 - Use `Int`, `Float`, `Bool`, `String`, script names and one-dimensional arrays such as `Int[]`. Allocate with `new Int[8]`. Skyrim's array length and storage limits still apply. Object array slots may contain `none`.
@@ -174,11 +215,11 @@ An interpolated string starts with `$"`. Write an expression inside each pair of
 script RosterReader;
 
 fn Inspect(input: Actor[]?) {
-    let actors = input else { return; };
-    for (index, slot) in actors.rev() {
-        let actor = slot else { continue; };
+    let actors = input else return;
+    for (index, slot) in actors.Reversed() {
+        let actor = slot else continue;
         if actor.IsDead() { break; }
-        Debug.Trace($"Actor {index} is {actor.GetDisplayName()}");
+        Debug.Trace($"Actor {index} is level {actor.GetLevel()}");
     }
 }
 
@@ -193,7 +234,7 @@ fn Fill(values: Int[], limit: Int) {
 - Use `for value in items` for elements or `for (index, value) in items` for zero-based indices and elements. Loop bindings are immutable and visible only inside the body. Object slots remain nullable. Check an absent array before iteration.
 - Reed evaluates the array expression and length once. Each iteration reads the current slot of that array. Writes through aliases to later slots are visible. Reassigning the original variable does not redirect the loop.
 - `for i in start..end` evaluates both `Int` bounds once, from left to right. It includes `start`, excludes `end`, and skips the body if `start >= end`.
-- Use `items.rev()` or `(start..end).rev()` as the loop source to visit the same indices in reverse order. This preserves array indices and allocates no reversed copy. Ranges and this use of `.rev()` are confined to a `for` header.
+- Use `items.Reversed()` or `(start..end).Reversed()` as the loop source to visit the same indices in reverse order. This preserves array indices and allocates no reversed copy. Ranges and this use of `.Reversed()` are confined to a `for` header. A script method named `Reversed` remains an ordinary method call.
 - Inside a `for` or `while` body, `break;` leaves the innermost loop and `continue;` starts its next iteration. Either can exit a `let ... else` guard. The words `for`, `in`, `break` and `continue` are reserved.
 
 ### Match and enumerations
@@ -252,15 +293,30 @@ const Both = Access.Read | Access.Write;
 
 fn CanRead(bits: Int): Bool {
     let mask = bits as Access;
-    (mask & Access.Read) == Access.Read
+    Access.Read in mask
 }
 
-fn GrantWrite(mask: Access): Access => mask | Access.Write;
+fn GrantWrite(bits: Int): Access {
+    var mask = bits as Access;
+    mask |= Access.Write;
+    mask &= Both;
+    mask
+}
 ```
 
 A flag is zero or a single bit. Combine or intersect masks of the same type with `|` or `&`. Intersection binds more tightly. An explicit cast from `Int` keeps all bits, including unknown bits. A match on a mask requires a fallback. In a pattern write `(Access.Read | Access.Write)` to match the combined constant, or `Access.Read | Access.Write` to match either individual value.
 
-Folio folds constant masks at compile time. Runtime union and intersection require the corresponding SKSE `Math.LogicalOr` and `Math.LogicalAnd` declarations and implementations.
+Folio folds constant masks and membership tests without an SDK. Runtime masks require `skse = true` and the matching SDK declarations and implementations. Union uses `Math.LogicalOr`. Intersection and membership use `Math.LogicalAnd`. Each compound assignment evaluates the target receiver or array and index once, reads the current value, evaluates the right side and writes back once.
+
+### Membership
+
+`item in collection` produces a `Bool`. Each operand runs once, from left to right. Check a nullable collection before using it. The operation shares the precedence of equality.
+
+| Example | Meaning |
+| --- | --- |
+| `none in actors` | An object array has an empty slot. The array search starts at index zero and succeeds when `Find` returns a nonnegative index. Use `Find` or `RFind` directly when the index matters. |
+| `spell in allowed` | For a `FormList`, call the selected CK instance method `allowed.HasForm(spell)`. The item must be assignable to `Form?`. |
+| `Both in mask` | The two operands share a flags type. All bits in `Both` must be present in `mask`. A zero mask on the left always matches. |
 
 ### Typed form references
 
@@ -270,7 +326,7 @@ script Rewards;
 form Ward: Spell = "Rewards.esp" @ 0x801;
 
 fn Give(player: Actor) {
-    let spell = Ward else { return; };
+    let spell = Ward else return;
     player.AddSpell(spell);
 }
 ```
@@ -285,7 +341,7 @@ An `Actor[]` holds `Actor?` slots. Both `actors.Find(none)` and `actors.RFind(no
 
 Use `Actor?` or `Actor[]?` when a reference can be absent. Uninitialized reference storage requires a nullable type. Papyrus callers can pass `None`, so script and array inputs to exported functions, events and writable properties must use `?`. Check the input before passing it to a Reed helper that requires a present value. A getter with a restricted setter can still return a non-null reference. A dynamically dispatched exported method can run a Papyrus override. Its reference result is nullable at the call site, as are reference results from native functions. Direct `parent` calls and global functions with Reed bodies preserve their declared result types. A cast that can fail produces a nullable reference.
 
-A local checked against `none` can be used as present on the matching path. Reassignment invalidates this fact. Store a property read in a local to check and reuse the same value. The `else` block of `let ... else` must exit on every path.
+A local checked against `none` can be used as present on the matching path. Reassignment invalidates this fact. Store a property read in a local to check and reuse the same value. Use `let player = CK.AsPlayer(caster) else return;` when a missing value only needs an early exit. A single `return` with or without a value, `continue` or `break` can follow `else` directly. Use a block for logging or other work before leaving. Every path through it must exit.
 
 ```text
 script StorageReader {
@@ -307,7 +363,7 @@ Use `if let` when both paths can continue. A single name tests a nullable refere
 script RosterReader;
 
 fn Describe(actor: Actor?): String =>
-    if let member = actor { member.GetDisplayName() } else { "Empty slot" };
+    if let member = actor { $"Level {member.GetLevel()}" } else { "Empty slot" };
 
 fn ShowPair(actors: Actor[]?) {
     if let [first, second] = actors {
@@ -316,14 +372,14 @@ fn ShowPair(actors: Actor[]?) {
 }
 
 fn Changed(history: String[]?): Bool {
-    let [.., previous, current] = history else { return false; };
+    let [.., previous, current] = history else return false;
     previous != current
 }
 ```
 
 An array pattern accepts a present or nullable array. A missing array fails the match. Without `..`, the length must match exactly. A single `..` skips zero or more slots at the beginning, middle or end. For instance, `[first, .., last]` requires at least two slots. No slice is allocated. Reed checks the length before reading any slots and reads the selected values once in source order.
 
-Bindings are immutable and must have distinct names. Object slots keep their nullable type even after a successful match. With `let [a, b] = input else { return; };`, the failure block must leave the current path. The names are available to the rest of the enclosing block.
+Bindings are immutable and must have distinct names. Object slots keep their nullable type even after a successful match. With `let [a, b] = input else return;`, a successful match makes the names available to the rest of the enclosing block.
 
 ### Deferred cleanup
 
@@ -337,7 +393,7 @@ fn Request(target: ObjectReference?) {
     busy = true;
     defer { busy = false; }
 
-    let station = target else { return; };
+    let station = target else return;
     station.Activate(Game.GetPlayer());
 }
 ```
@@ -365,6 +421,17 @@ script Child : Lifecycle {
 
 Use `event` for a known engine callback. Folio checks lifecycle signatures and looks up other callbacks in the selected engine declarations. For example, `ActiveMagicEffect` supplies `OnEffectStart(target: Actor?, caster: Actor?)`. Declare a new external entry with `export event`. A PEX-derived callable may lack its event or function classification. Supply a source declaration or an appropriate declaration bundle to resolve the contract.
 
+An implementation with a known contract can omit parameter types. Keep every slot in order. A local name such as `caster` binds that slot, while `_` discards it locally. The shorthand preserves the contract's parameter names and types in the external signature. New exported events require explicit names and types.
+
+```text
+script PlayerEffect : ActiveMagicEffect;
+
+event OnEffectStart(_, caster) {
+    let player = CK.AsPlayer(caster) else return;
+    Debug.Trace($"Player level {player.GetLevel()}");
+}
+```
+
 An inherited implementation requires `override fn` or `override event` and inherits visibility. A state implementation uses the matching declaration without a visibility or override modifier. Use `auto state` to select an initial state. `parent` qualifies an inherited method call.
 
 ### Checked runtime names
@@ -383,15 +450,49 @@ script Listener : Quest {
 }
 ```
 
-In a callable body, `nameof` resolves an exported instance function or event of the current script, including inherited entries. `stateof` resolves a named state declared in the script or an `impl`. Use `stateof(Listener.Active)` to select a state on a specific Reed script. Use `GotoState("")` for the unnamed state.
+In a callable body, `nameof` resolves an exported instance function or event of the current script, including inherited entries. `stateof` resolves a named state declared in the script or an `impl`. Use `other.GotoState(stateof(Listener.Active))` when `other` is a `Listener` or a descendant. The same owner check applies to either side of `==` and `!=` with `GetState()`. Immutable local aliases retain this check. Dynamic strings are still allowed. Use `GotoState("")` for the unnamed state.
 
-Both expressions compile to the exact runtime `String`. They never invoke a callback or change the current state. The compiler checks the referenced declaration. The sending mod still determines the event name and the arguments supplied at runtime. Navigation and verified rename follow the references. Review external consumers and ordinary strings separately. The words `defer`, `nameof` and `stateof` are reserved.
+Both expressions compile to the exact runtime `String`. They never invoke a callback or change the current state. Navigation and verified rename follow the references. Review external consumers and ordinary strings separately.
+
+### Typed ModEvent registrations
+
+With `skse = true`, a module can describe the event name and ordered payload supplied by another mod. Pass the declaration directly to the SKSE `RegisterForModEvent` method and use `nameof` for the receiving event.
+
+```text
+module SceneEvents {
+    pub event Started(actor: Form?, threadId: Int) = "SceneStarted";
+}
+
+script SceneListener : Quest {
+    event OnInit() {
+        RegisterForModEvent(SceneEvents.Started, nameof(OnSceneStart));
+    }
+
+    export event OnSceneStart(actor: Form?, threadId: Int) {
+        Debug.Trace($"Scene {threadId} started");
+    }
+}
+```
+
+Folio checks the receiver, callback kind, parameter count and ordered types. Registration still passes two strings. No listener script or registration call is generated by the module itself. The sender defines the actual wire name and payload, so use its exact spelling and types. Ordinary string registrations remain available for dynamic names and carry no payload contract.
 
 ## Modules and inline calls
 
-A module can contain constants, enumerations, form references and functions. Use `pub` to make them available outside that module. Its functions run in the consuming script. Small calls normally expand in place. A larger or recursive helper can remain as one generated global function shared within that script.
+A module can contain constants, enumerations, form references, functions and optional [event contracts](#typed-modevent-registrations). Use `pub` to make them available outside that module. Its functions run in the consuming script. Small calls normally expand in place. A larger or recursive helper can remain as one generated global function shared within that script.
 
 Use `inline` to require expansion. Mandatory expansion must have a statically known target and fit the compiler budget. Recursive mandatory calls, dynamic dispatch and state replacements are errors. On a script, this feature is restricted to private functions with bodies. Arguments are evaluated once, and a return in an expanded function returns to its caller.
+
+### Built-in modules
+
+Folio ships [read-only Reed sources](../modules/compiler/analysis/src/library/) that follow the same qualification and import rules. A project owner with the same exact name takes precedence. Built-in modules produce no standalone PEX. A project that never uses a helper needs no SDK declarations for that helper.
+
+| Availability | Member | Behavior |
+| --- | --- | --- |
+| Reed | `CK.AsPlayer(target: ObjectReference?): Actor?` | Returns `none` for a missing target. Otherwise calls `Game.GetPlayer()` once and returns the player on an identity match. Always expands inline. |
+| Reed with SKSE | `Menus.Dialogue`, `Menus.Crafting` | String constants for `UI.IsMenuOpen`. |
+| Reed with SKSE | `CameraStates.Dragon` | Skyrim SE camera state ID `12` for `Game.GetCameraState()`. |
+
+Use the SDK names for direct calls. For example, write `UI.IsMenuOpen(Menus.Dialogue)`. The SKSE script name remains available to the project's own SDK declarations.
 
 ## Tools and artifacts
 

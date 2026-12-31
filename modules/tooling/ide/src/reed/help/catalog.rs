@@ -35,13 +35,13 @@ fn declaration(text: &str) -> Option<Entry> {
         ),
         "module" => entry(
             "module",
-            "Groups constants, enums, flags, form references and functions for use in other code. A module has no instance or separate PEX.",
+            "Groups constants, enums, flags, form references, event contracts and helper functions. A module has no instance or separate PEX.",
             "module Limits {\n    pub const Max: Int = 10;\n}",
         ),
         "import" => entry(
             "import",
-            "Brings a name into the current script, impl or module fragment. Use as to choose a local alias.",
-            "import Limits.Max as Limit;",
+            "Brings selected names into this script, impl or module fragment. Group members from the same owner in braces and use as to choose aliases.",
+            "import Limits.{Min, Max as Limit};",
         ),
         "as" => entry(
             "as",
@@ -75,8 +75,8 @@ fn declaration(text: &str) -> Option<Entry> {
         ),
         "native" => entry(
             "native",
-            "Declares a callable implemented externally. End the declaration with a semicolon.",
-            "export global native fn Refresh();",
+            "Declares an externally implemented callable and exports its runtime name. Omit export and end the declaration with a semicolon.",
+            "global native fn Refresh();",
         ),
         "inline" => entry(
             "inline",
@@ -90,8 +90,8 @@ fn declaration(text: &str) -> Option<Entry> {
         ),
         "event" => entry(
             "event",
-            "Implements a known callback. Use export event to declare a new external event.",
-            "event OnInit() { Refresh(); }",
+            "Implements a known callback. A known contract supplies omitted parameter types and allows _ for unused slots. Use export event with a full signature for a new external entry.",
+            r#"event OnEffectStart(_, caster) { Debug.Trace($"Caster {caster}"); }"#,
         ),
         "property" => entry(
             "property",
@@ -121,7 +121,7 @@ fn named_declaration(text: &str) -> Option<Entry> {
         ),
         "flags" => entry(
             "flags",
-            "Declares an Int mask. Each name represents zero or one bit. Combine flags of the same type with | and intersect them with &. Convert an Int mask explicitly with as.",
+            "Declares an Int mask. Each name represents zero or one bit. Use | for union, & for intersection and in to test all selected bits. Constant operations fold at compile time. Runtime operations require skse = true in [languages.reed] and the corresponding Math API.",
             "flags Access: Int { Read = 1, Write = 2 }\nconst Both = Access.Read | Access.Write;",
         ),
         "form" => entry(
@@ -147,8 +147,8 @@ fn control(text: &str) -> Option<Entry> {
         ),
         "let" => entry(
             "let",
-            "Binds a value once. A local can infer its type. Add an exiting else block to unwrap a nullable reference.",
-            "let actor = target else { return; };",
+            "Binds a value once. A local can infer its type. To unwrap a nullable reference, add an else exit or a block that exits on every path.",
+            "let actor = target else return;",
         ),
         "var" => entry(
             "var",
@@ -177,8 +177,8 @@ fn control(text: &str) -> Option<Entry> {
         ),
         "else" => entry(
             "else",
-            "Handles a failed condition or pattern. The else block of a let declaration must exit on every path.",
-            "if active { Start(); } else { Stop(); }",
+            "Handles a failed condition or pattern. After let, use return, break, continue or a block that exits on every path.",
+            "let [choice] = ReadMenu() else return false;",
         ),
         "while" => entry(
             "while",
@@ -188,11 +188,11 @@ fn control(text: &str) -> Option<Entry> {
         "for" => entry(
             "for",
             "Iterates over an array or a half-open Int range. The source is evaluated once. Loop bindings are immutable, and object slots remain nullable.",
-            "for (i, slot) in actors.rev() {\n    if slot == none { continue; }\n    Inspect(i, slot);\n}",
+            "for (i, slot) in actors.Reversed() {\n    if slot == none { continue; }\n    Inspect(i, slot);\n}",
         ),
         "in" => entry(
             "in",
-            "Separates a loop's bindings from its array or range. An array can bind both the original zero-based index and the current element.",
+            "Introduces a loop's array or range. In an expression, tests membership in an array, FormList or flags mask.",
             "for i in 0..count { Visit(i); }",
         ),
         "break" => entry(
@@ -203,7 +203,7 @@ fn control(text: &str) -> Option<Entry> {
         "continue" => entry(
             "continue",
             "Skips the rest of this iteration and starts the next one in the innermost loop.",
-            "let actor = slot else { continue; };",
+            "let actor = slot else continue;",
         ),
         "return" => entry(
             "return",
@@ -217,12 +217,12 @@ fn control(text: &str) -> Option<Entry> {
         ),
         "nameof" => entry(
             "nameof",
-            "Produces the runtime String name of an exported instance function or event declared or inherited by this script. The external callback signature still requires a separate check.",
-            r#"RegisterForModEvent("SceneStart", nameof(OnSceneStart));"#,
+            "Produces the runtime name of an exported instance function or event declared or inherited by this script. A typed module event lets RegisterForModEvent check the callback signature.",
+            "RegisterForModEvent(SlppEvents.PlayerAdded, nameof(OnSceneAdd));",
         ),
         "stateof" => entry(
             "stateof",
-            "Produces the runtime String name of a declared state. Qualify the name with its Reed script to refer to another script's state.",
+            "Produces a declared or inherited state's runtime name. Qualify the state with its Reed script for a different receiver. GotoState and comparisons with GetState check ownership.",
             "GotoState(stateof(Ready));\nlet name = stateof(Tracker.Busy);",
         ),
         _ => return None,
@@ -267,6 +267,11 @@ fn value(text: &str) -> Option<Entry> {
 
 pub(super) fn annotation(text: &str) -> Option<Entry> {
     Some(match text {
+        "conditional" => entry(
+            "@conditional",
+            "Exposes script storage to Creation Kit conditions. Mark both the script and an instance field or writable automatic property. Use @editor for editor configuration or @unmangled to preserve a field name.",
+            "@conditional\nscript Tracker : Quest {\n    @conditional\n    @unmangled\n    var isReady: Bool;\n}",
+        ),
         "hidden" => entry(
             "@hidden",
             "Hides the script in the Creation Kit. Member access remains a separate choice.",
@@ -310,11 +315,37 @@ pub(super) fn alias() -> Entry {
     )
 }
 
+pub(super) fn event_contract() -> Entry {
+    entry(
+        "event",
+        "Associates a Mod event name with its callback parameters. Use the contract in RegisterForModEvent with nameof to check the handler. Enable skse = true in [languages.reed]. The sending mod determines the runtime payload.",
+        r#"module SlppEvents {
+    pub event PlayerAdded(actor: Form?, threadId: Int) = "PlayerTrack_Added";
+}"#,
+    )
+}
+
+pub(super) fn ignored_slot() -> Entry {
+    entry(
+        "_",
+        "Keeps a known event parameter in the runtime signature without binding a local name. Supply one slot for every parameter.",
+        r#"event OnEffectStart(_, caster) { Debug.Trace($"Caster {caster}"); }"#,
+    )
+}
+
+pub(super) fn membership() -> Entry {
+    entry(
+        "in",
+        "Searches an array with Find, checks a FormList with HasForm or tests whether a mask contains all specified bits. Dynamic mask tests require skse = true in [languages.reed] and Math.LogicalAnd.",
+        "if none in actors { return; }\nif (Extra.Hand | Extra.Foot) in mask { Report(); }",
+    )
+}
+
 pub(super) fn reverse() -> Entry {
     entry(
-        "rev()",
+        "Reversed()",
         "Visits an array or range in reverse order without creating a copy. Array indices keep their original values.",
-        "for i in (0..count).rev() { Visit(i); }",
+        "for i in (0..count).Reversed() { Visit(i); }",
     )
 }
 
@@ -330,7 +361,7 @@ pub(super) fn pattern() -> Entry {
     entry(
         "[..]",
         "Matches a present array of exactly the indicated length. One .. can skip zero or more slots without copying. Object elements remain nullable.",
-        "let [.., previous, current] = history else { return; };",
+        "let [.., previous, current] = history else return;",
     )
 }
 
@@ -376,13 +407,13 @@ pub(super) fn operator(kind: K, parent: K) -> Option<Entry> {
         ),
         K::Pipe => entry(
             "|",
-            "Combines the set bits of two masks of the same flags type. Runtime operands require Math.LogicalOr.",
+            "Combines bits of the same flags type. Runtime operands require skse = true in [languages.reed] and Math.LogicalOr.",
             "let both = Access.Read | Access.Write;",
         ),
         K::Amp => entry(
             "&",
-            "Keeps the bits set in both masks of the same flags type. Runtime operands require Math.LogicalAnd.",
-            "let canRead = (permissions & Access.Read) == Access.Read;",
+            "Keeps bits set in both masks of the same flags type. Runtime operands require skse = true in [languages.reed] and Math.LogicalAnd.",
+            "let shared = permissions & allowed;",
         ),
         K::Arrow => entry(
             "=>",
@@ -476,6 +507,7 @@ fn comparison(kind: K) -> Option<Entry> {
 
 fn arithmetic(kind: K, parent: K) -> Option<Entry> {
     Some(match kind {
+        K::Equals if parent == K::EventDecl => event_contract(),
         K::Equals if parent == K::Argument => entry(
             "=",
             "Supplies an argument by its parameter name. Arguments run in written order.",
@@ -511,6 +543,16 @@ fn arithmetic(kind: K, parent: K) -> Option<Entry> {
             "%=",
             "Assigns the integer remainder back to the same location.",
             "index %= size;",
+        ),
+        K::PipeEq => entry(
+            "|=",
+            "Adds the selected bits to a writable mask. Requires skse = true in [languages.reed] and Math.LogicalOr.",
+            "permissions |= Access.Write;",
+        ),
+        K::AmpEq => entry(
+            "&=",
+            "Retains only the selected bits in a writable mask. Requires skse = true in [languages.reed] and Math.LogicalAnd.",
+            "permissions &= Access.Read;",
         ),
         K::Plus if parent == K::UnaryExpr => entry(
             "+",
@@ -575,6 +617,7 @@ fn punctuation(kind: K, parent: K) -> Option<Entry> {
             "let result = Twice(n + 1);",
         ),
         K::LBrace | K::RBrace if parent == K::MatchExpr => word("match")?,
+        K::LBrace | K::RBrace if parent == K::ImportGroup => word("import")?,
         K::LBrace | K::RBrace if parent == K::EnumDecl => entry(
             "{}",
             "Lists named variants and their Int values. Separate the variants with commas.",

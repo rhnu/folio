@@ -15,7 +15,7 @@ fn extension(word: &str) -> Option<(K, u8)> {
         "&" => (K::BinaryExpr, 13),
         "|" => (K::BinaryExpr, FLAG_UNION_POWER),
         "<" | "<=" | ">" | ">=" => (K::BinaryExpr, 9),
-        "==" | "!=" => (K::BinaryExpr, 7),
+        "==" | "!=" | "in" => (K::BinaryExpr, 7),
         "&&" => (K::BinaryExpr, 5),
         "||" => (K::BinaryExpr, 3),
         "??" => (K::BinaryExpr, 1),
@@ -253,7 +253,7 @@ impl Parser<'_> {
                 let body = if braced {
                     self.block(remaining)
                 } else {
-                    self.arm_body(remaining)
+                    self.unbraced_body(remaining)
                 };
                 self.finish();
                 arms.push(MatchArm {

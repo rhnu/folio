@@ -2,6 +2,299 @@ use super::{FileId, SourceLanguage, completion, hover, semantic_tokens, sources}
 use crate::SemanticTokenKind;
 
 #[test]
+fn import_group_completion_and_rename_follow_each_member_independently() {
+    let api = "module Tools; pub fn Read(): Int => 1; pub fn Save() {} fn Secret() {}";
+    let source = "script Counter; import Tools.{Read, /* alias */ Save as Write,}; fn Run() { Write(); Read(); }";
+    let view = sources(&[api, source]);
+    let file = FileId(1);
+    for needle in ["Read,", "Save as", "};"] {
+        let at = source.find(needle).unwrap();
+        let options = completion(view.analysis(), file, at, &|| false).unwrap();
+        let names: Vec<_> = options.iter().map(|option| option.label.as_str()).collect();
+        assert_eq!(names, ["Read", "Save"]);
+    }
+    let alias = source.rfind("Write").unwrap();
+    let def = super::definition(&view, file, alias).unwrap();
+    assert_eq!(def.range.start, api.find("Save").unwrap());
+    let edits = super::rename(&view, file, source.find("Save").unwrap(), "Store").unwrap();
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0].span, def);
+    assert_eq!(edits[1].span.range.start, source.find("Save").unwrap());
+    let edits = super::rename(&view, file, source.find("Read").unwrap(), "Fetch").unwrap();
+    assert_eq!(edits.len(), 3);
+    assert_eq!(edits[2].span.range.start, source.rfind("Read").unwrap());
+}
+
+#[test]
+fn guards_masks_and_condition_storage_have_contextual_help() {
+    let source = "@conditional script Tracker;
+        @conditional @unmangled var ready: Bool;
+        flags Bits: Int { A = 1, B = 2 }
+        fn Run(items: Tracker[]?) {
+            let actors = items else return;
+            var mask = Bits.A;
+            mask |= Bits.B;
+            mask &= Bits.A;
+            for actor in actors { if none in actors { break; } }
+        }";
+    let view = sources(&[source]);
+    let file = FileId(0);
+    let inspect = |s: &str| hover(&view, file, source.find(s).unwrap()).unwrap();
+    assert_eq!(inspect("conditional").declaration, "@conditional");
+    assert_ne!(
+        inspect("in actors { if").documentation,
+        inspect("in actors { break").documentation
+    );
+    for op in ["|=", "&="] {
+        let item = inspect(op);
+        assert_eq!(item.declaration, op);
+        assert!(item.language.unwrap().example.is_some());
+    }
+    let items = completion(view.analysis(), file, 3, &|| false).unwrap();
+    assert!(items.iter().any(|item| item.label == "conditional"));
+}
+
+#[test]
+fn inherited_event_slot_names_show_inferred_types_without_binding_discarded_inputs() {
+    let source = "script Listener; export event OnSignal(sender: Listener?, id: Int) {}
+        state Ready { event OnSignal(_, number) { let message = number; } }";
+    let view = sources(&[source]);
+    let file = FileId(0);
+    let ignored = source.find('_').unwrap();
+    let binding = source.find("number").unwrap();
+    let read = source.rfind("number").unwrap();
+    assert_eq!(hover(&view, file, ignored).unwrap().declaration, "_");
+    assert_eq!(
+        super::definition(&view, file, read).unwrap().range.start,
+        binding
+    );
+    let info = hover(&view, file, read).unwrap();
+    assert_eq!(info.type_info.unwrap().value(), "Int");
+    let hints = crate::inferred_type_hints(
+        view.analysis(),
+        file,
+        folio_source::TextRange {
+            start: ignored,
+            end: source.find("let").unwrap(),
+        },
+    );
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0].byte, binding + "number".len());
+    assert_eq!(hints[0].label, ": Int");
+}
+
+#[test]
+fn compound_flag_assignments_require_writable_completion_candidates() {
+    let source = "script Demo; flags Access: Int { Read = 1 } fn Change() {
+        var mask = Access.Read;
+        let maskLimit = Access.Read;
+        mask |= Access.Read;
+        mask &= maskLimit;
+    }";
+    let view = sources(&[source]);
+    for op in ["mask |=", "mask &="] {
+        let at = source.find(op).unwrap() + 2;
+        let items = completion(view.analysis(), FileId(0), at, &|| false).unwrap();
+        assert!(items.iter().any(|item| item.label == "mask"));
+        assert!(!items.iter().any(|item| item.label == "maskLimit"));
+    }
+}
+
+#[test]
+fn calls_to_short_event_implementations_show_the_inherited_argument_names() {
+    let base = "script Base; export event Received(sender: Base?, id: Int) {}";
+    let child = "script Listener : Base; override event Received(_, number) {}
+        fn Announce() { Received(none, 3); }";
+    let view = sources(&[base, child]);
+    let file = FileId(1);
+    assert!(
+        !view.analysis().has_errors(),
+        "{:?}",
+        view.analysis().project_diagnostics()
+    );
+    let at = child.find("none").unwrap();
+    let signature = super::signature_help(&view, file, at).unwrap();
+    assert_eq!(signature.parameters, ["sender: Base?", "id: Int"]);
+    assert!(signature.label.contains("Received(sender: Base?, id: Int)"));
+    let hints = crate::parameter_hints(
+        view.analysis(),
+        file,
+        folio_source::TextRange {
+            start: at,
+            end: child.len(),
+        },
+    );
+    assert_eq!(
+        hints
+            .iter()
+            .map(|hint| hint.label.as_str())
+            .collect::<Vec<_>>(),
+        ["sender:", "id:"]
+    );
+}
+
+fn reed_host(source: &str) -> super::AnalysisHost {
+    let mut host = super::AnalysisHost::new();
+    host.apply_batch([super::InputEdit::Upsert {
+        file: FileId(0),
+        revision: super::Revision(1),
+        source: super::SourceContent::Text(source.into(), SourceLanguage::Reed),
+    }])
+    .unwrap();
+    host
+}
+
+#[test]
+fn skse_controls_library_and_module_event_completion_without_hiding_script_events() {
+    let source = r#"module Events {
+        pub event Added(id: Int) = "Added";
+        pub const Count: Int = 1;
+    }
+    script Listener {
+        import Events.{Added as Signal, Count};
+        event OnInit() { let n = Events.Count; }
+    }"#;
+    let mut host = reed_host(source);
+    for enabled in [false, true, false] {
+        host.set_reed_skse(enabled);
+        let view = host.view();
+        let options = |needle: &str| {
+            completion(&view, FileId(0), source.find(needle).unwrap(), &|| false).unwrap()
+        };
+        let owners = options("Events.Count");
+        let contains = |name: &str| owners.iter().any(|item| item.label == name);
+        assert!(contains("CK"));
+        for name in ["Menus", "CameraStates", "Signal"] {
+            assert_eq!(contains(name), enabled, "{name}");
+        }
+        for needle in ["Added as", "Count; }"] {
+            let items = options(needle);
+            assert!(items.iter().any(|item| item.label == "Count"));
+            assert_eq!(items.iter().any(|item| item.label == "Added"), enabled);
+        }
+        let script = options("event OnInit");
+        assert!(script.iter().any(|item| item.label == "event"));
+        let module = options("event Added");
+        assert!(!module.iter().any(|item| item.label == "native"));
+        let event = module.iter().find(|item| item.label == "event");
+        assert_eq!(event.is_some(), enabled);
+        if let Some(event) = event {
+            assert!(
+                event
+                    .documentation
+                    .as_ref()
+                    .unwrap()
+                    .contains("RegisterForModEvent")
+            );
+        }
+    }
+}
+
+#[test]
+fn native_and_explicit_visibility_do_not_suggest_each_other() {
+    let unfinished = "script Bridge; global native";
+    let view = sources(&[unfinished]);
+    let words = completion(view.analysis(), FileId(0), unfinished.len(), &|| false).unwrap();
+    assert!(words.iter().any(|item| item.label == "native"));
+    for prefix in ["export", "pub", "private"] {
+        let source = format!("script Bridge; {prefix} /* access */ global na");
+        let view = sources(&[&source]);
+        let items = completion(view.analysis(), FileId(0), source.len(), &|| false).unwrap();
+        assert!(!items.iter().any(|item| item.label == "native"), "{prefix}");
+    }
+    let source = "script Bridge; native fn Read(): Int; global native fn Store();";
+    let view = sources(&[source]);
+    let options = |needle: &str| {
+        completion(
+            view.analysis(),
+            FileId(0),
+            source.find(needle).unwrap(),
+            &|| false,
+        )
+        .unwrap()
+    };
+    for needle in ["fn Read", "global native", "fn Store"] {
+        let items = options(needle);
+        assert!(items.iter().any(|item| item.label == "fn"));
+        assert!(
+            items
+                .iter()
+                .all(|item| !matches!(item.label.as_str(), "export" | "pub" | "private"))
+        );
+    }
+    assert!(
+        options("native fn Store")
+            .iter()
+            .any(|item| item.label == "native")
+    );
+}
+
+#[test]
+fn native_members_complete_as_exports_for_reed_and_papyrus_without_skse() {
+    let api = "script Bridge; native fn Read(): Int; global native fn Store();
+        pub global fn Internal() {} fn Hidden() {}";
+    let reed = "script Caller; fn Save(b: Bridge) { Bridge.Store(); let value = b.Read(); }";
+    let papyrus = "ScriptName Client\nFunction Save(Bridge b)\n Bridge.Store()\n Int value = b.Read()\nEndFunction\n";
+    let view = super::project([
+        (api, SourceLanguage::Reed),
+        (reed, SourceLanguage::Reed),
+        (
+            papyrus,
+            SourceLanguage::Papyrus(folio_papyrus::PapyrusDialect::Skyrim),
+        ),
+    ]);
+    for (file, source) in [(FileId(1), reed), (FileId(2), papyrus)] {
+        let has = |needle: &str, name: &str| {
+            completion(view.analysis(), file, source.find(needle).unwrap(), &|| {
+                false
+            })
+            .unwrap()
+            .iter()
+            .any(|item| item.label == name)
+        };
+        assert!(has("Store", "Store") && !has("Store", "Read"));
+        assert!(has("Read", "Read") && !has("Read", "Hidden"));
+        assert_eq!(has("Store", "Internal"), file == FileId(1));
+    }
+}
+
+#[test]
+fn module_event_registration_links_to_its_contract_and_preserves_the_runtime_string() {
+    let source = r#"module Events {
+        pub event Added(actor: Form?, id: Int) = "Added";
+    }
+    script Form { native fn RegisterForModEvent(eventName: String, callback: String); }
+    script Listener : Form {
+        export event OnAdd(actor: Form?, id: Int) {}
+        event OnInit() { RegisterForModEvent(Events.Added, nameof(OnAdd)); }
+    }"#;
+    let file = FileId(0);
+    let mut host = reed_host(source);
+    host.set_reed_skse(true);
+    let view = super::IdeSnapshot::new(host.view(), false);
+    assert!(
+        !view.analysis().has_errors(),
+        "{:?}",
+        view.analysis().project_diagnostics()
+    );
+    let at = source.rfind("Added").unwrap();
+    let info = hover(&view, file, at).unwrap();
+    assert_eq!(
+        info.declaration,
+        r#"pub event Added(actor: Form?, id: Int) = "Added""#
+    );
+    assert!(
+        semantic_tokens(&view, file)
+            .iter()
+            .any(|token| token.range.start == at && token.kind == SemanticTokenKind::Event)
+    );
+    let edits = super::rename(&view, file, at, "Joined").unwrap();
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0].span.range.start, source.find("Added").unwrap());
+    assert_eq!(edits[1].span.range.start, at);
+}
+
+#[test]
 fn match_and_mask_operators_explain_their_own_syntactic_role() {
     let source = r#"script Panel;
         enum Mode: Int { Auto = 0, Manual = 1 }
@@ -97,7 +390,7 @@ fn keyword_highlighting_and_help_cover_patterns_cleanup_names_and_iteration() {
         fn Run(items: Int[]?) {
             defer { active = false; }
             if let [first, .., last] = items {
-                for i in (first..last).rev() {
+                for i in (first..last).Reversed() {
                     if i < 0 { continue; }
                     if i > 5 { break; }
                     let label = $"state {stateof(Ready)} at {i}";
@@ -130,7 +423,7 @@ fn keyword_highlighting_and_help_cover_patterns_cleanup_names_and_iteration() {
         inspect(".., last").documentation,
         inspect("..last").documentation
     );
-    assert_eq!(inspect("rev()").declaration, "rev()");
+    assert_eq!(inspect("Reversed()").declaration, "Reversed()");
     assert_eq!(inspect("unmangled").declaration, "@unmangled");
     assert!(inspect("state {").declaration.contains("String"));
     assert!(inspect("i}").declaration.starts_with("for i in"));
@@ -149,11 +442,11 @@ fn contextual_words_do_not_hide_symbols_or_leak_into_text() {
             get => count;
             set(get) { count = get; }
         }
-        fn rev(): Int[] => [count];
+        fn Reversed(): Int[] => [count];
         fn Run() {
             let label = "defer";
             let msg = $"for {self.Count}";
-            for i in self.rev() { count += i; }
+            for i in self.Reversed() { count += i; }
         }"#;
     let view = sources(&[source]);
     let file = FileId(0);
@@ -162,13 +455,13 @@ fn contextual_words_do_not_hide_symbols_or_leak_into_text() {
     assert!(inspect("get =>").documentation.is_some());
     assert!(inspect("set(").documentation.is_some());
     assert!(inspect("get;").language.is_none());
-    assert!(inspect("rev() {").declaration.contains("fn rev"));
+    assert!(inspect("Reversed() {").declaration.contains("fn Reversed"));
     let receiver = inspect("self.Count");
     assert_eq!(receiver.declaration, "self: Tracker");
     assert!(receiver.symbol.is_some());
     assert!(receiver.documentation.is_some());
     let tokens = semantic_tokens(&view, file);
-    for needle in ["get)", "for {", "defer", "rev() {"] {
+    for needle in ["get)", "for {", "defer", "Reversed() {"] {
         let start = source.find(needle).unwrap();
         assert!(
             !tokens

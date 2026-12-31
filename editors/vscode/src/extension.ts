@@ -194,8 +194,8 @@ class FolioSession {
       command: launch.command, args, options: { cwd: folder?.uri.fsPath ?? path.dirname(manifest) },
     };
     const options: LanguageClientOptions = {
-      // Rust handles manifest opt-in and provider selection. API documents remain Papyrus.
-      documentSelector: [...sourceSelectors, { scheme: 'folio-declaration', language: 'papyrus' }],
+      // Read-only SDK declarations and embedded Reed modules use their own syntax.
+      documentSelector: [...sourceSelectors, ...sourceSelectors.map(({ language }) => ({ scheme: 'folio-declaration', language }))],
       workspaceFolder: folder,
       outputChannel: this.output,
       revealOutputChannelOn: RevealOutputChannelOn.Error,

@@ -48,6 +48,8 @@ impl Modifiers {
 pub struct Import {
     pub path: Vec<Name>,
     pub alias: Option<Name>,
+    /// Grouped imports share the same owner span. Each member's range covers
+    /// its own name and optional alias inside the braces.
     pub range: TextRange,
 }
 
@@ -116,7 +118,8 @@ pub struct Function {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Parameter {
     pub name: Name,
-    pub ty: TypeRef,
+    /// Event implementations can take their parameter types from a known contract.
+    pub ty: Option<TypeRef>,
     pub default: Option<Expr>,
     pub range: TextRange,
 }
@@ -125,6 +128,8 @@ pub struct Parameter {
 pub enum Body {
     /// Semicolon alone, as in a native declaration or `private set;`.
     Declaration,
+    /// An event contract names a runtime event with a string literal after `=`.
+    EventName(Expr),
     Expr(Expr),
     Block(Block),
 }

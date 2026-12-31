@@ -152,7 +152,7 @@ fn virtual_exports_and_native_results_may_return_none() {
     let view = host(&[base, child, invalid]).view();
     assert_eq!(codes(&view, 2), ["reed.nullable-receiver"]);
     let native =
-        "script Api; export native global fn Values():Int[]; pub fn Read():Int => Values().Length;";
+        "script Api; global native fn Values():Int[]; pub fn Read():Int => Values().Length;";
     let view = host(&[native]).view();
     assert_eq!(codes(&view, 0), ["reed.nullable-receiver"]);
     let safe = "impl Base;

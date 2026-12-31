@@ -18,6 +18,10 @@ function position(value: ProtocolPosition): vscode.Position {
   return new vscode.Position(value.line, value.character);
 }
 
+function declarationLanguage(uri: vscode.Uri): 'reed' | 'papyrus' {
+  return uri.path.toLowerCase().endsWith('.reed') ? 'reed' : 'papyrus';
+}
+
 function range(value: ProtocolRange): vscode.Range {
   return new vscode.Range(position(value.start), position(value.end));
 }
@@ -39,14 +43,18 @@ export class DeclarationDocuments implements vscode.TextDocumentContentProvider,
 
   async provideTextDocumentContent(uri: vscode.Uri, token: vscode.CancellationToken): Promise<string> {
     const client = this.activeClient();
-    if (!client) { return '; Declaration unavailable. Reopen a project source to refresh this view.\n'; }
+    const language = declarationLanguage(uri);
+    if (!client) {
+      const comment = language === 'reed' ? '//' : ';';
+      return `${comment} Declaration unavailable. Reopen a project source to refresh this view.\n`;
+    }
     const read = this.refreshes.begin(uri.toString());
     const cancelled = () => token.isCancellationRequested || client !== this.activeClient();
     let text: string;
     try {
       text = declarationText(await client.sendRequest<unknown>(
         'folio/declarationContent', { uri: read.uri }, token,
-      ));
+      ), language);
     } catch (error) {
       const action = this.refreshes.fail(read, error, cancelled());
       if (action === 'error') { throw error; }
@@ -116,8 +124,8 @@ export function registerNavigation(
       throw new Error('Folio navigation received an invalid source range.');
     }
     let document = await vscode.workspace.openTextDocument(uri);
-    if (uri.scheme === 'folio-declaration' && document.languageId !== 'papyrus') {
-      document = await vscode.languages.setTextDocumentLanguage(document, 'papyrus');
+    if (uri.scheme === 'folio-declaration' && document.languageId !== declarationLanguage(uri)) {
+      document = await vscode.languages.setTextDocumentLanguage(document, declarationLanguage(uri));
     }
     await vscode.window.showTextDocument(document, {
       preview: true,

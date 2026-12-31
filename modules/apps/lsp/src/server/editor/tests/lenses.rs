@@ -46,7 +46,7 @@ fn papyrus_hides_empty_counts_and_links_only_instance_methods_to_implementations
 #[test]
 fn reed_lenses_include_compile_time_declarations_and_link_impl_to_its_script() {
     let source = r#"script Form {}
-        script Game { export global native fn GetFormFromFile(id: Int, plugin: String): Form?; }
+        script Game { global native fn GetFormFromFile(id: Int, plugin: String): Form?; }
         script Demo {
             enum Mode: Int { Idle = 0, Run = 1 }
             flags Tags: Int { Read = 1, Write = 2 }

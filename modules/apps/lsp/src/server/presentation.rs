@@ -259,6 +259,10 @@ pub(super) fn virtual_uri(project: &str, owner: &str) -> String {
     format!("folio-declaration:/{project}/{}.psc", encode(owner))
 }
 
+pub(super) fn module_uri(project: &str, name: &str) -> String {
+    format!("folio-declaration:/{project}/{}.reed", encode(name))
+}
+
 /// The project component is an opaque identifier, never a filesystem path.
 pub(super) fn virtual_project(uri: &str) -> Option<&str> {
     let (project, _) = uri.strip_prefix("folio-declaration:/")?.split_once('/')?;
@@ -269,14 +273,19 @@ pub(super) fn virtual_project(uri: &str) -> Option<&str> {
     .then_some(project)
 }
 
-pub(super) fn virtual_owner(uri: &str) -> Option<String> {
+pub(super) fn virtual_owner(uri: &str) -> Option<(String, SourceLanguage)> {
     virtual_project(uri)?;
-    let (_, encoded) = uri
-        .strip_prefix("folio-declaration:/")?
-        .strip_suffix(".psc")?
-        .split_once('/')?;
+    let (_, path) = uri.strip_prefix("folio-declaration:/")?.split_once('/')?;
+    let (encoded, extension) = path.rsplit_once('.')?;
+    let language = if extension.eq_ignore_ascii_case("reed") {
+        SourceLanguage::Reed
+    } else if extension.eq_ignore_ascii_case("psc") {
+        SourceLanguage::default()
+    } else {
+        return None;
+    };
     let owner = percent_decode(encoded)?;
-    (!owner.is_empty() && !owner.contains(['/', '\\', '?', '#'])).then_some(owner)
+    (!owner.is_empty() && !owner.contains(['/', '\\', '?', '#'])).then_some((owner, language))
 }
 
 #[cfg(test)]

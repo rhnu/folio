@@ -25,6 +25,14 @@ fn build_identity_uses_the_effective_settings_even_when_tables_are_omitted() {
     let reed = key("[experimental]\nreed=true");
     assert_ne!(default, reed);
     assert_eq!(reed, key("[languages.reed]\n[experimental]\nreed=true"));
+    assert_eq!(
+        reed,
+        key("[languages.reed]\nskse=false\n[experimental]\nreed=true")
+    );
+    assert_ne!(
+        reed,
+        key("[languages.reed]\nskse=true\n[experimental]\nreed=true")
+    );
 }
 
 #[test]

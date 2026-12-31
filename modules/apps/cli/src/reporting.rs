@@ -233,8 +233,8 @@ pub(super) fn print_metadata(output: &mut impl Write, metadata: &Metadata) -> Re
     .map_err(CliError::Output)?;
     writeln!(
         output,
-        "  fill missing arguments: {}; PEX debug info: {}",
-        metadata.fill_missing_arguments, metadata.debug_info
+        "  fill missing arguments: {}  PEX debug info: {}  Reed SKSE: {}",
+        metadata.fill_missing_arguments, metadata.debug_info, metadata.reed_skse
     )
     .map_err(CliError::Output)?;
     writeln!(

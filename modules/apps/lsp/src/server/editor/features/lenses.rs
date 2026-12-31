@@ -78,6 +78,7 @@ impl QueryContext {
                             | Symbol::Enum { .. }
                             | Symbol::Variant { .. }
                             | Symbol::Form { .. }
+                            | Symbol::ModEvent { .. }
                     )
                 {
                     add(item.span, &item.symbol, false);

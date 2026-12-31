@@ -31,9 +31,11 @@ folio verify
 reed = true
 ```
 
-Folio 始终识别 `.psc` 文件。开启 Reed 后还会读取 `.reed` 文件。可选的 `[languages.reed]` 表要求先开启此开关，目前只接受空表。Reed 配置项在后续版本中可能发生不兼容的变化。
+Folio 始终识别 `.psc` 文件。开启 Reed 后还会读取 `.reed` 文件，默认提供 [Creation Kit 内建模块](docs/reed.md#built-in-modules)。使用可选的 SKSE 模块、动态掩码运算或带类型检查的 ModEvent 注册时，在 `[languages.reed]` 下设置 `skse = true`。项目仍需单独提供所用的 SDK 声明。Reed 配置项在后续版本中可能发生不兼容的变化。
 
-一个 `.reed` 文件可以声明多个脚本。每个 `script` 对应一份 PEX，并声明该脚本的实例存储。`impl` 可以从其他文件补充方法，`module` 为调用方提供工具函数。Reed 使用大括号，名称区分大小写，支持块表达式和可空引用。Papyrus 只能访问显式导出的接口。迁移 Papyrus 实例字段时，可以用 [`@unmangled`](docs/reed.md#preserving-field-names) 保留它在 PEX 中的存储名。Reed 仍处于实验阶段，后续版本可能引入不兼容的改动。
+一个 `.reed` 文件可以声明多个脚本。每个 `script` 对应一份 PEX，并声明该脚本的实例存储。`impl` 可以从其他文件补充方法，`module` 为调用方提供工具函数。Reed 使用大括号，名称区分大小写，支持块表达式和可空引用。Papyrus 只能访问显式导出的接口。迁移 Papyrus 实例字段时，可以用 [`@unmangled`](docs/reed.md#preserving-field-names) 保留它在 PEX 中的存储名。
+
+Reed 在实验期内不承诺源码兼容。新版本可以替换或删除语法，无需保留旧写法。[语言设计原则](docs/reed.md#language-design-principles)强调用少量规则组合出常见操作，并沿用 Creation Kit 的命名习惯。
 
 Reed 支持[数组字面量和字符串插值](docs/reed.md#array-literals-and-interpolation)。用 [`for` 循环](docs/reed.md#iteration)可以正序或逆序遍历数组和整数范围。`for` 和 `while` 都支持 `break` 和 `continue`。
 

@@ -203,7 +203,19 @@ impl<'a> Reuse<'a> {
         let previous = self.previous?;
         let owner = previous.world.reed.units.get(job.part.name())?;
         let script = &previous.units.get(&owner.id)?.script;
-        if script.members.get(old.member.0)? != member {
+        // An abbreviated event reuses the runtime parameter names from its
+        // contract. Renaming a same-width local alias can leave the complete
+        // MemberFact and body text unchanged while redirecting a local use.
+        if script.members.get(old.member.0)? != member
+            || (matches!(
+                member.kind,
+                super::HirMemberKind::Function { event: true, .. }
+            ) && !Arc::ptr_eq(&old.text, text)
+                && member.parameters.iter().any(|parameter| {
+                    let range = parameter.span.range;
+                    old.text.get(range.start..range.end) != text.get(range.start..range.end)
+                }))
+        {
             return None;
         }
         // Every recorded owner and ancestor is unchanged. Reuse the checked
@@ -239,6 +251,7 @@ impl<'a> Reuse<'a> {
                 | Symbol::Enum { script, .. }
                 | Symbol::Variant { script, .. }
                 | Symbol::Form { script, .. }
+                | Symbol::ModEvent { script, .. }
                 | Symbol::State { script, .. }
                 | Symbol::StateMember { script, .. }
                 | Symbol::SelfReceiver { script }

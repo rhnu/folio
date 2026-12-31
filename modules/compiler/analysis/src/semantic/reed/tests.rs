@@ -5,8 +5,10 @@ use folio_source::{FileId, Revision};
 use crate::{AnalysisHost, AnalysisView, InputEdit, SourceContent, SourceLanguage};
 
 mod defer;
+mod events;
 mod exports;
 mod inference;
+mod library;
 mod literals;
 mod loops;
 mod matching;

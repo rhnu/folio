@@ -7,6 +7,58 @@ use crate::{
 };
 
 #[test]
+fn reed_library_expands_the_guard_without_a_new_script_or_helper_call() {
+    use folio_skyrim_ir::Op;
+    let source = "script ObjectReference {}
+        script Actor : ObjectReference {}
+        script Game { global native fn GetPlayer(): Actor?; }
+        script Demo {
+            global native fn Subject(): ObjectReference?;
+            export global fn MatchPlayer(): Actor? => CK.AsPlayer(Subject());
+        }";
+    let project = crate::tests::with_reed_sources(&[("Demo", source)]);
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let target = target_plan(&snapshot, None, &|| false).unwrap();
+    target.decision_keys(snapshot.view()).unwrap();
+    assert!(
+        target
+            .scripts
+            .values()
+            .all(|(_, script)| script.name != "CK")
+    );
+    let (_, demo) = target
+        .scripts
+        .values()
+        .find(|(_, script)| script.name == "Demo")
+        .unwrap();
+    let function = demo
+        .functions
+        .iter()
+        .find(|f| f.name == "MatchPlayer")
+        .unwrap();
+    let calls = function
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, block)| {
+            block
+                .instructions
+                .iter()
+                .filter_map(move |op| match &op.op {
+                    Op::CallStatic { script, name, .. } => {
+                        Some((i, script.as_str(), name.as_str()))
+                    },
+                    _ => None,
+                })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 2);
+    assert_eq!((calls[0].1, calls[0].2), ("Demo", "Subject"));
+    assert_eq!((calls[1].1, calls[1].2), ("Game", "GetPlayer"));
+    assert_ne!(calls[0].0, calls[1].0);
+}
+
+#[test]
 fn emission_errors_preserve_warnings_from_the_same_target_plan() {
     let source = format!(
         "ScriptName Root\nFunction Take(Int n)\nEndFunction\nFunction Run()\n{} Take()\nEndFunction\n",

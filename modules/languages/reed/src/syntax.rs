@@ -15,7 +15,7 @@ macro_rules! syntax_kinds {
 }
 
 syntax_kinds! {
-    Root, ScriptDecl, ImplDecl, ModuleDecl, ImportDecl, Annotation,
+    Root, ScriptDecl, ImplDecl, ModuleDecl, ImportDecl, ImportGroup, Annotation,
     FunctionDecl, EventDecl, PropertyDecl, Accessor, BindingDecl, StateDecl, EnumDecl, Variant, FormDecl,
     ParameterList, Parameter, TypeRef, Block, LocalStmt, LetCondition, ArrayPattern, AssignStmt,
     ReturnStmt, DeferStmt, WhileStmt, ForStmt, BreakStmt, ContinueStmt, ExprStmt, TailExpr,
@@ -27,7 +27,7 @@ syntax_kinds! {
     InterpolationStart, InterpolationEnd, InterpolationOpen, InterpolationClose, StringChunk,
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Dot, DotDot, SafeDot, Comma, Colon,
     Semicolon, At, Question, Coalesce, Arrow, Equals, PlusEq, MinusEq, StarEq,
-    SlashEq, PercentEq, EqEq, NotEq, LessEq, GreaterEq, AndAnd, OrOr,
+    SlashEq, PercentEq, PipeEq, AmpEq, EqEq, NotEq, LessEq, GreaterEq, AndAnd, OrOr,
     Plus, Minus, Star, Slash, Percent, Less, Greater, Bang, Pipe, Amp,
 }
 
@@ -102,17 +102,39 @@ impl NameOperator {
 impl Parse {
     pub fn syntax(&self) -> SyntaxNode { SyntaxNode::new_root(self.green.clone()) }
 
-    /// Identify the argument being completed even when the name is still empty.
-    pub fn name_argument(&self, start: usize) -> Option<(NameOperator, Option<SyntaxToken>)> {
+    fn previous_significant(&self, start: usize) -> Option<SyntaxToken> {
         let root = self.syntax();
         let offset = start.try_into().ok()?;
         if offset > root.text_range().end() {
             return None;
         }
-        let mut open = root.token_at_offset(offset).left_biased()?;
-        while open.kind().is_trivia() {
-            open = open.prev_token()?;
+        let mut token = root.token_at_offset(offset).left_biased()?;
+        while token.kind().is_trivia() {
+            token = token.prev_token()?;
         }
+        Some(token)
+    }
+
+    /// Resolve the owner spelling at an import member edit, including an empty
+    /// group or a trailing comma where no member has been parsed yet.
+    pub fn import_owner(&self, start: usize) -> Option<SyntaxToken> {
+        use SyntaxKind as K;
+        let separator = self.previous_significant(start)?;
+        let parent = separator.parent()?;
+        let import = match (separator.kind(), parent.kind()) {
+            (K::Dot, K::ImportDecl) => parent,
+            (K::LBrace | K::Comma, K::ImportGroup) => parent.parent()?,
+            _ => return None,
+        };
+        import
+            .children_with_tokens()
+            .filter_map(SyntaxElement::into_token)
+            .find(|token| token.kind() == K::Ident && token.text() != "import")
+    }
+
+    /// Identify the argument being completed even when the name is still empty.
+    pub fn name_argument(&self, start: usize) -> Option<(NameOperator, Option<SyntaxToken>)> {
+        let open = self.previous_significant(start)?;
         let (call, qualifier) = match open.kind() {
             SyntaxKind::LParen => (open.parent()?, None),
             SyntaxKind::Dot => {

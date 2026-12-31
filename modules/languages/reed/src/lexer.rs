@@ -23,6 +23,13 @@ pub const KEYWORDS: &[&str] = &[
 
 pub fn is_keyword(text: &str) -> bool { KEYWORDS.contains(&text) }
 
+pub fn is_modifier(word: &str) -> bool {
+    matches!(
+        word,
+        "pub" | "export" | "private" | "override" | "inline" | "auto" | "global" | "native"
+    )
+}
+
 pub fn is_identifier(text: &str) -> bool {
     let mut bytes = text.bytes();
     matches!(bytes.next(), Some(b'_' | b'a'..=b'z' | b'A'..=b'Z'))
@@ -143,6 +150,8 @@ fn token(source: &str) -> (K, usize) {
         Some(b"*=") => K::StarEq,
         Some(b"/=") => K::SlashEq,
         Some(b"%=") => K::PercentEq,
+        Some(b"|=") => K::PipeEq,
+        Some(b"&=") => K::AmpEq,
         _ => K::Unknown,
     };
     if pair != K::Unknown {

@@ -1,0 +1,4 @@
+// Skyrim SE camera state IDs returned by Game.GetCameraState().
+module CameraStates;
+
+pub const Dragon: Int = 12;

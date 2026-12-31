@@ -18,6 +18,7 @@ fn parses_minimal_and_preserves_field_offsets() {
     assert_eq!(manifest.source_path.value, "Source/Scripts");
     assert_eq!(manifest.output_path.value, "Scripts");
     assert!(!manifest.compilation.fill_missing_arguments);
+    assert!(!manifest.compilation.reed_skse);
     assert!(manifest.compilation.debug_info);
     let span = &manifest.fields["package.name"];
     assert_eq!(&MINIMAL[span.start..span.end], "\"mod-a\"");
@@ -101,7 +102,17 @@ fn reed_settings_require_opt_in_and_reject_unknown_options() {
         parse("folio.toml", &enabled).unwrap().compilation
     );
     assert!(manifest.experimental.reed);
+    let with_skse = format!("{with_table}skse = true");
+    let project = parse("folio.toml", &with_skse).unwrap();
+    assert!(project.compilation.reed_skse);
+    assert_eq!(
+        project.dependencies,
+        [] as [folio_project_model::DependencySpec; 0]
+    );
+    let span = &project.fields["languages.reed.skse"];
+    assert_eq!(&with_skse[span.start..span.end], "true");
     for invalid in [
+        "[languages.reed]\nskse = 'yes'",
         "[languages.reed]\nfill-missing-arguments = true",
         "[languages]\nreed = true",
         "[languages]\nreed = []",

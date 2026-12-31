@@ -1,0 +1,11 @@
+// Skyrim Creation Kit helpers.
+module CK;
+
+// A missing target skips the lookup. A missing player also produces none.
+pub inline fn AsPlayer(target: ObjectReference?): Actor? {
+    if target == none {
+        return none;
+    }
+    let player = Game.GetPlayer();
+    if target == player { player } else { none }
+}

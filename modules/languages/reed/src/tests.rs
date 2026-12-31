@@ -1,6 +1,8 @@
+mod declarations;
+
 use crate::{
-    Body, ExprKind, FragmentKind, MemberKind, Parse, StmtKind, SyntaxErrorKind, SyntaxKind,
-    is_identifier, lex, parse,
+    Body, ExprKind, MemberKind, Parse, StmtKind, SyntaxErrorKind, SyntaxKind, is_identifier, lex,
+    parse,
 };
 
 fn checked(text: &str) -> Parse {
@@ -36,70 +38,78 @@ fn tokens_keep_utf8_comments_escapes_and_operator_boundaries() {
 }
 
 #[test]
-fn fragments_are_located_and_own_their_imports_and_members() {
-    let source = r"// 不生成脚本
-        module Tools { pub inline fn Add(x: Int): Int => x + 1; }
-        @hidden script Charges : Quest {
-            @editor export property Remaining: Int = 3 { private set; }
-        }
-        impl Charges {
-            import Tools.Add as Next;
-            pub property IsEmpty: Bool => Remaining == 0;
-        }
-        impl Charges { import Debug.Trace as Log; }
-        script Other {}
-    ";
-    let parsed = checked(source);
-    let [tools, charges, first, second, other] = parsed.fragments.as_slice() else {
-        panic!()
-    };
-    assert_eq!(tools.kind, FragmentKind::Module);
-    assert!(tools.members[0].modifiers.has("inline"));
-    assert_eq!(charges.parent.as_ref().unwrap().text, "Quest");
-    assert!(charges.modifiers.annotated("hidden"));
-    assert_eq!(
-        &source[charges.name.range.start..charges.name.range.end],
-        "Charges"
+fn direct_guard_exits_share_the_declaration_terminator() {
+    let parsed = checked(
+        r#"script S; fn Read() {
+        let [.., a, b] = X() else return "";
+        let x = next else return;
+        let y = other else continue;
+        let z = last else break;
+    }"#,
     );
-    assert_eq!(charges.imports.len(), 0);
-    assert!(charges.members[0].modifiers.annotated("editor"));
-    let MemberKind::Property(stored) = &charges.members[0].kind else {
+    let MemberKind::Function(function) = &parsed.fragments[0].members[0].kind else {
         panic!()
     };
-    assert!(stored.initializer.is_some());
-    assert!(stored.accessors[0].modifiers.has("private"));
-    assert_eq!(first.kind, FragmentKind::Impl);
-    assert_eq!(first.imports[0].alias.as_ref().unwrap().text, "Next");
-    assert_eq!(second.imports[0].alias.as_ref().unwrap().text, "Log");
-    let MemberKind::Property(calculated) = &first.members[0].kind else {
+    let Body::Block(block) = &function.body else {
         panic!()
     };
-    assert!(calculated.computed.is_some());
-    assert_eq!(other.name.text, "Other");
+    let exits: Vec<_> = block
+        .statements
+        .iter()
+        .map(|s| {
+            let (StmtKind::Destructure { otherwise, .. }
+            | StmtKind::Local {
+                otherwise: Some(otherwise),
+                ..
+            }) = &s.kind
+            else {
+                panic!()
+            };
+            &otherwise.statements[0].kind
+        })
+        .collect();
+    assert!(matches!(
+        exits.as_slice(),
+        [
+            StmtKind::Return(Some(_)),
+            StmtKind::Return(None),
+            StmtKind::Continue,
+            StmtKind::Break
+        ]
+    ));
 }
 
 #[test]
-fn file_scoped_fragments_extend_to_eof_and_cannot_mix() {
-    for keyword in ["script", "impl", "module"] {
-        let source = format!("{keyword} Example; import Tools;\n// trailing\n");
-        let parsed = checked(&source);
-        assert!(parsed.fragments[0].file_scoped);
-        assert_eq!(parsed.fragments[0].range.end, source.len());
+fn membership_binds_after_flag_union_and_before_boolean_conjunction() {
+    let parsed = checked(
+        "script S; fn Has() {
+        mask |= A;
+        mask &= B;
+        A | B in mask && none in actors
+    }",
+    );
+    let MemberKind::Function(function) = &parsed.fragments[0].members[0].kind else {
+        panic!()
+    };
+    let Body::Block(block) = &function.body else {
+        panic!()
+    };
+    for (stmt, operator) in block.statements.iter().zip(["|=", "&="]) {
+        assert!(matches!(&stmt.kind, StmtKind::Assign { op, .. } if op == operator));
     }
-    for source in [
-        "script A; impl A {}",
-        "module X {} script A;",
-        "impl A; impl A;",
-    ] {
-        let parsed = parse(source);
-        assert!(
-            parsed
-                .errors
-                .iter()
-                .any(|e| e.kind == SyntaxErrorKind::MixedScopes)
-        );
-        assert_eq!(parsed.fragments.len(), 2);
-    }
+    let ExprKind::Binary {
+        op, left, right, ..
+    } = &block.tail.as_ref().unwrap().kind
+    else {
+        panic!()
+    };
+    assert_eq!(op, "&&");
+    assert!(matches!(&right.kind, ExprKind::Binary { op, .. } if op == "in"));
+    let ExprKind::Binary { op, left, .. } = &left.kind else {
+        panic!()
+    };
+    assert_eq!(op, "in");
+    assert!(matches!(&left.kind, ExprKind::Binary { op, .. } if op == "|"));
 }
 
 #[test]
@@ -118,7 +128,7 @@ fn statements_keep_early_exit_and_tail_values_distinct() {
     let MemberKind::Function(cost) = &members[0].kind else {
         panic!()
     };
-    assert!(cost.parameters[0].ty.nullable);
+    assert!(cost.parameters[0].ty.as_ref().unwrap().nullable);
     let Body::Block(block) = &cost.body else {
         panic!()
     };
@@ -149,49 +159,6 @@ fn statements_keep_early_exit_and_tail_values_distinct() {
     };
     assert!(block.tail.is_none());
     assert_eq!(block.statements.len(), 1);
-}
-
-#[test]
-fn parse_accessors_states_and_papyrus_operations() {
-    let parsed = checked(
-        r#"script Child : Base {
-        global native fn Resolve(id: Int = -1): Actor?;
-        var data: Int[];
-        property First: Int {
-            get => data[0];
-            set(next) { data[0] = next; }
-        }
-        override fn Start() {
-            self.data = new Int[5];
-            while data[0] < 5 { data[0] += 1; }
-            parent.Start();
-        }
-        auto state Active {
-            override event OnInit() { Debug.Trace("ready"); }
-        }
-    }"#,
-    );
-    let items = &parsed.fragments[0].members;
-    let MemberKind::Function(function) = &items[0].kind else {
-        panic!()
-    };
-    assert!(items[0].modifiers.has("native"));
-    assert!(function.parameters[0].default.is_some());
-    let MemberKind::Binding(binding) = &items[1].kind else {
-        panic!()
-    };
-    assert!(binding.ty.as_ref().unwrap().array);
-    let MemberKind::Property(property) = &items[2].kind else {
-        panic!()
-    };
-    assert_eq!(
-        property.accessors[1].parameter.as_ref().unwrap().text,
-        "next"
-    );
-    let MemberKind::State(state) = &items[4].kind else {
-        panic!()
-    };
-    assert!(matches!(&state[0].kind, MemberKind::Event(_)));
 }
 
 #[test]
@@ -248,9 +215,9 @@ fn preserve_labels_safe_receivers_and_expression_precedence() {
 fn for_bindings_ranges_and_transfers_preserve_source_order() {
     let parsed = checked(
         "script X; fn Run() {
-            for (i, item) in [1, 2, 3,].rev() { continue; }
+            for (i, item) in [1, 2, 3,].Reversed() { continue; }
             for n in -1..size + 2 { break; }
-            for j in (0..size).rev() {}
+            for j in (0..size).Reversed() {}
         }",
     );
     let MemberKind::Function(function) = &parsed.fragments[0].members[0].kind else {
@@ -276,7 +243,7 @@ fn for_bindings_ranges_and_transfers_preserve_source_order() {
     let ExprKind::Member { receiver, name, .. } = &callee.kind else {
         panic!()
     };
-    assert_eq!(name.text, "rev");
+    assert_eq!(name.text, "Reversed");
     assert!(matches!(&receiver.kind, ExprKind::Array(items) if items.len() == 3));
     let StmtKind::For {
         index: None,
@@ -356,55 +323,6 @@ fn pattern_bindings_keep_rest_position_and_source_ranges() {
         panic!()
     };
     assert!(matches!(&condition.pattern, Some(crate::Pattern::Array(p)) if p.rest == Some(0)));
-}
-
-#[test]
-fn typed_declarations_keep_variant_values_and_form_operands_located() {
-    let text = r#"module Shared;
-        pub enum Channel: Int { All = -1, First = 0, }
-        flags Mode: Int { Read = 1, Write = 2 }
-        form Reward: Spell = "奖品.esp" /* local */ @ 0x951;
-        fn Has(flags: Mode, form: Form?) => flags & Mode.Read | Mode.Write == flags;
-    "#;
-    let parsed = checked(text);
-    let members = &parsed.fragments[0].members;
-    let MemberKind::Enum {
-        flags: false,
-        base,
-        variants,
-    } = &members[0].kind
-    else {
-        panic!()
-    };
-    assert_eq!(base.name.text, "Int");
-    assert_eq!(variants[0].name.text, "All");
-    let range = variants[0].value.range;
-    assert_eq!(&text[range.start..range.end], "-1");
-    assert!(matches!(
-        &members[1].kind,
-        MemberKind::Enum { flags: true, .. }
-    ));
-    let MemberKind::Form { ty, plugin, id } = &members[2].kind else {
-        panic!()
-    };
-    assert_eq!(ty.name.text, "Spell");
-    assert_eq!(&text[plugin.range.start..plugin.range.end], r#""奖品.esp""#);
-    assert_eq!(&text[id.range.start..id.range.end], "0x951");
-    let MemberKind::Function(function) = &members[3].kind else {
-        panic!()
-    };
-    let Body::Expr(expr) = &function.body else {
-        panic!()
-    };
-    let ExprKind::Binary { op, left, .. } = &expr.kind else {
-        panic!()
-    };
-    assert_eq!(op, "==");
-    let ExprKind::Binary { op, left, .. } = &left.kind else {
-        panic!()
-    };
-    assert_eq!(op, "|");
-    assert!(matches!(&left.kind, ExprKind::Binary { op, .. } if op == "&"));
 }
 
 #[test]
@@ -489,6 +407,14 @@ fn malformed_input_retains_later_members_and_fragments() {
             .any(|n| n.kind() == SyntaxKind::Error)
     );
     for invalid in [
+        "script X; import Owner.{};",
+        "script X; import Owner.{A,, B};",
+        "script X; import Owner.{A as };",
+        "script X; import Owner.{A, B} as Both;",
+        "script X; fn F(value) {}",
+        "module X; pub event Added() = Name;",
+        "script X; fn F() { let a = x else DoSomething(); }",
+        "script X; fn F() { let [a] = x else break }",
         "script X { fn F(){ x()\ny(); } }",
         "impl X; fn F() => \"unterminated\n;",
         "script X { fn F() { return 0 } }",

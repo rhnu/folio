@@ -121,6 +121,8 @@ impl Writer {
             expanded
         } else if right.kind() == K::Comment {
             multiline
+        } else if expanded && left.kind() == K::Comma && parent(left) == Some(K::ImportGroup) {
+            true
         } else {
             boundary.is_some() || annotation || (comment && multiline)
         };
@@ -161,13 +163,21 @@ fn parent(token: &SyntaxToken) -> Option<K> { token.parent().map(|node| node.kin
 /// Empty braces stay adjacent. A short expression, guard or method that was
 /// already written on one line can stay inline if it contains no nested blocks.
 fn compact_block(open: &SyntaxToken, source: &str) -> bool {
-    let Some(block) = open.parent().filter(|node| node.kind() == K::Block) else {
+    let Some(block) = open
+        .parent()
+        .filter(|node| matches!(node.kind(), K::Block | K::ImportGroup))
+    else {
         return false;
     };
     let range = block.text_range();
     let text = &source[usize::from(range.start())..usize::from(range.end())];
-    !text.contains(['\r', '\n'])
-        && block.children().nth(1).is_none()
+    if text.contains(['\r', '\n']) {
+        return false;
+    }
+    if block.kind() == K::ImportGroup {
+        return true;
+    }
+    block.children().nth(1).is_none()
         && !block
             .descendants()
             .skip(1)
@@ -184,8 +194,8 @@ fn start_of_item(token: &SyntaxToken) -> Option<K> {
         .parent()?
         .ancestors()
         .take_while(|node| node.text_range().start() == at)
-        // A direct arm body shares the line with its pattern and arrow.
-        .filter(|node| node.parent().is_none_or(|owner| owner.kind() != K::MatchArm))
+        // Direct arms and guard exits share a line with their introducer.
+        .filter(|node| node.parent().is_none_or(|owner| !matches!(owner.kind(), K::MatchArm | K::LocalStmt)))
         .map(|node| node.kind())
         .find(|kind| {
             matches!(
@@ -247,6 +257,11 @@ fn separate_groups(left: &SyntaxToken, next: Option<K>) -> bool {
 
 fn space(left: &SyntaxToken, right: &SyntaxToken) -> bool {
     let (a, b) = (left.kind(), right.kind());
+    if (a == K::LBrace && parent(left) == Some(K::ImportGroup))
+        || (b == K::RBrace && parent(right) == Some(K::ImportGroup))
+    {
+        return false;
+    }
     if b == K::Colon {
         return parent(right) == Some(K::ScriptDecl);
     }

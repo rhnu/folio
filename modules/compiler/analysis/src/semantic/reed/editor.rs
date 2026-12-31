@@ -68,7 +68,13 @@ pub(in super::super) fn completion_candidates(
     let qualifier = before
         .strip_suffix("?.")
         .or_else(|| before.strip_suffix('.').filter(|s| !s.ends_with('.')));
-    if let Some((operator, script)) = parse.name_argument(source.len()) {
+    if let Some(owner) = parse.import_owner(source.len()) {
+        // Import paths select the declared owner, even when an instance field
+        // or a local alias shadows its name in ordinary expressions.
+        if world.owner(owner.text()).is_some() {
+            collector.members(owner.text(), None, Some(ReceiverKind::Script), true)?;
+        }
+    } else if let Some((operator, script)) = parse.name_argument(source.len()) {
         match operator {
             ast::NameOperator::Callback if script.is_none() => {
                 collector.callbacks_only = true;
@@ -130,23 +136,24 @@ struct Collector<'a> {
 
 impl Collector<'_> {
     fn states(&mut self, qualifier: Option<&str>) -> Result<(), AnalysisCancelled> {
-        let Some((owner, unit)) = self.world.reed.state_owner(self.scope, qualifier) else {
+        let Some((owner, _)) = self.world.reed.state_owner(self.scope, qualifier) else {
             return Ok(());
         };
-        for (name, definition) in prefix_entries(&unit.names.state_declarations, self.prefix) {
-            self.cancel.check()?;
-            self.names.insert(
-                name.clone(),
-                vec![CompletionCandidate {
-                    spelling: Some(name.clone()),
-                    symbol: Symbol::State {
-                        script: owner.clone(),
-                        name: name.clone(),
-                    },
-                    ty: Type::Void,
-                    definition: Some(*definition),
-                }],
-            );
+        for (script, unit) in self.world.state_lineage(owner) {
+            for (name, definition) in prefix_entries(&unit.names.state_declarations, self.prefix) {
+                self.cancel.check()?;
+                self.names.entry(name.clone()).or_insert_with(|| {
+                    vec![CompletionCandidate {
+                        spelling: Some(name.clone()),
+                        symbol: Symbol::State {
+                            script: script.into(),
+                            name: name.clone(),
+                        },
+                        ty: Type::Void,
+                        definition: Some(*definition),
+                    }]
+                });
+            }
         }
         Ok(())
     }
@@ -317,6 +324,7 @@ impl Collector<'_> {
         let is_global = entry.info.global || entry.constant.is_some();
         if !name.starts_with(self.prefix)
             || self.shadows(name, entry)
+            || (!self.world.reed.skse && matches!(entry.symbol, Symbol::ModEvent { .. }))
             || (self.callbacks_only && !entry.external_callback())
             || (global && !is_global)
             || (receiver.is_some() && global != is_global)

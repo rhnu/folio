@@ -66,7 +66,7 @@ fn enum_variants_keep_their_definition_and_type_through_aliases() {
 #[test]
 fn typed_form_hover_and_navigation_show_the_record_and_nullable_read() {
     let sdk = "script Form {} script Spell : Form { pub fn Use() {} }
-        script Game { export global native fn GetFormFromFile(id: Int, plugin: String): Form?; }";
+        script Game { global native fn GetFormFromFile(id: Int, plugin: String): Form?; }";
     let client = r#"script Panel;
         form Shield: Spell = "Magic.esp" @ 0x801;
         form Reward: Form = "Magic.esp" @ 0x802;
@@ -197,9 +197,9 @@ fn runtime_names_offer_only_matching_declarations_and_track_renames_across_state
 #[test]
 fn iteration_completion_and_interpolation_references_follow_the_source_scope() {
     let source = r#"script S; fn Run(values: Int[], count: Int) {
-        for (i, value) in values.rev() { let msg = $"item {i}: {value}"; }
+        for (i, value) in values.Reversed() { let msg = $"item {i}: {value}"; }
         for k in 0..count { let size = values.Length; }
-        for j in (0..count).rev() {}
+        for j in (0..count).Reversed() {}
     }"#;
     let view = sources(&[source]);
     let file = FileId(0);
@@ -211,8 +211,8 @@ fn iteration_completion_and_interpolation_references_follow_the_source_scope() {
             .collect::<Vec<_>>()
     };
     for (at, expected) in [
-        (source.find("rev").unwrap(), "rev"),
-        (source.rfind("rev").unwrap(), "rev"),
+        (source.find("Reversed").unwrap(), "Reversed"),
+        (source.rfind("Reversed").unwrap(), "Reversed"),
         (source.find("..count").unwrap() + 4, "count"),
         (source.find("{value}").unwrap() + 4, "value"),
     ] {
@@ -226,7 +226,7 @@ fn iteration_completion_and_interpolation_references_follow_the_source_scope() {
         Vec::<String>::new()
     );
     let outside = labels(source.find("Length").unwrap());
-    assert!(!outside.iter().any(|label| label == "rev"));
+    assert!(!outside.iter().any(|label| label == "Reversed"));
     let use_site = source.find("{value}").unwrap() + 1;
     let edits = rename(&view, file, use_site, "amount").unwrap();
     assert_eq!(edits.len(), 2);

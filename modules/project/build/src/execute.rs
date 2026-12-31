@@ -117,12 +117,18 @@ impl TargetPlan {
         let mut decisions = Vec::new();
         for (name, (_, ir)) in &self.scripts {
             for decision in &ir.decisions {
-                let source = view.sources.get(&decision.source.file).ok_or_else(|| {
-                    BuildError::InvalidSelection(format!(
-                        "target decision in {name} has no project source"
-                    ))
-                })?;
-                decisions.push(DecisionKey::new(name, &source.display_path, decision));
+                let file = decision.source.file;
+                let source = view
+                    .sources
+                    .get(&file)
+                    .map(|source| source.display_path.as_str())
+                    .or_else(|| view.analysis.reed_module(file).map(|module| module.path))
+                    .ok_or_else(|| {
+                        BuildError::InvalidSelection(format!(
+                            "target decision in {name} has no project source"
+                        ))
+                    })?;
+                decisions.push(DecisionKey::new(name, source, decision));
             }
         }
         Ok(decisions)

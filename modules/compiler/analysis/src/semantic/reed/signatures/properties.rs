@@ -13,7 +13,7 @@ impl<'a> Collector<'a, '_> {
             part,
             &member.modifiers,
             &["pub", "private", "export"],
-            &["editor"],
+            &["editor", "conditional"],
             self.facts,
         );
         if self.module() {
@@ -28,6 +28,10 @@ impl<'a> Collector<'a, '_> {
         let ty = self.ty(&property.ty);
         let editor = member.modifiers.annotated("editor");
         let (auto, read, write) = self.property_access(member, property, access);
+        let mut flags = self.storage_flags(member, auto);
+        if !editor {
+            flags.push("Hidden".into());
+        }
         // Uninitialized automatic storage already requires a nullable type.
         if write == Some(Access::Export) && (!auto || property.initializer.is_some()) {
             self.exported_input(&property.ty, &ty);
@@ -77,11 +81,7 @@ impl<'a> Collector<'a, '_> {
                     auto,
                     read_only: false,
                 },
-                flags: if editor {
-                    Vec::new()
-                } else {
-                    vec!["Hidden".into()]
-                },
+                flags,
                 initial_literal,
                 span: at,
                 parameters: Vec::new(),

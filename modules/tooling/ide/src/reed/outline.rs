@@ -1,6 +1,7 @@
 //! Outline labels come from source syntax so an open buffer and a cached file agree.
 use folio_reed::{
-    BindingKind, Expr, ExprKind, FragmentKind, Function, Member, MemberKind, Name, Parse, TypeRef,
+    BindingKind, Body, Expr, ExprKind, FragmentKind, Function, Member, MemberKind, Name, Parse,
+    TypeRef,
 };
 use folio_source::TextRange;
 
@@ -48,7 +49,11 @@ fn signature(function: &Function) -> String {
         .parameters
         .iter()
         .map(|p| {
-            let mut label = format!("{}: {}", p.name.text, type_label(&p.ty));
+            let mut label = p.name.text.clone();
+            if let Some(ty) = &p.ty {
+                label.push_str(": ");
+                label.push_str(&type_label(ty));
+            }
             if let Some(default) = &p.default {
                 label.push_str(" = ");
                 label.push_str(&value_label(default));
@@ -61,6 +66,10 @@ fn signature(function: &Function) -> String {
     if let Some(result) = &function.return_type {
         label.push_str(": ");
         label.push_str(&type_label(result));
+    }
+    if let Body::EventName(name) = &function.body {
+        label.push_str(" = ");
+        label.push_str(&value_label(name));
     }
     label
 }

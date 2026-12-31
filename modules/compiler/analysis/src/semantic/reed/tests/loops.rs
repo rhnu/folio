@@ -6,7 +6,7 @@ fn iteration_preserves_nullable_slots_and_scopes_bindings_to_the_body() {
         fn Seen(index: Int, found: Actor) {}
         fn Scan(input: Actor[]?) {
             let actors = input else { return; };
-            for (i, slot) in actors.rev() {
+            for (i, slot) in actors.Reversed() {
                 let found = slot else { continue; };
                 Seen(i, found);
             }
@@ -14,7 +14,7 @@ fn iteration_preserves_nullable_slots_and_scopes_bindings_to_the_body() {
                 if slot == none { break; }
                 Seen(0, slot);
             }
-            for offset in (1..actors.Length).rev() {
+            for offset in (1..actors.Length).Reversed() {
                 for i in 0..offset {
                     if i == 2 { break; }
                 }
@@ -90,17 +90,17 @@ fn breaks_join_the_condition_exit_and_inner_transfers_stay_local() {
 }
 
 #[test]
-fn a_script_method_named_rev_is_an_ordinary_array_producer() {
+fn a_script_method_named_reversed_is_an_ordinary_array_producer() {
     let source = "script Source;
-        fn rev(): Int[] => [1, 2];
-        fn Run() { for item in self.rev() {} }";
+        fn Reversed(): Int[] => [1, 2];
+        fn Run() { for item in self.Reversed() {} }";
     let view = host(&[source]).view();
     valid(&view);
     assert_eq!(
-        view.definition(FileId(0), source.rfind("rev").unwrap())
+        view.definition(FileId(0), source.rfind("Reversed").unwrap())
             .unwrap()
             .range
             .start,
-        source.find("rev").unwrap()
+        source.find("Reversed").unwrap()
     );
 }

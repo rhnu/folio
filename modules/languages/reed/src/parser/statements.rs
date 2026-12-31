@@ -4,7 +4,7 @@ use crate::{ArrayPattern, Block, Expr, ExprKind, Stmt, StmtKind};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Context {
     Block,
-    MatchArm,
+    Unbraced,
 }
 
 impl Parser<'_> {
@@ -54,12 +54,12 @@ impl Parser<'_> {
         }
     }
 
-    /// An unbraced arm admits one expression, assignment or transfer. Its
-    /// separator belongs to the enclosing match, outside the body's range.
-    pub(super) fn arm_body(&mut self, remaining: usize) -> Block {
+    /// A direct match arm or guard exit leaves its separator to the enclosing
+    /// construct. Both have the same scope as a single-statement block.
+    pub(super) fn unbraced_body(&mut self, remaining: usize) -> Block {
         let start = self.start();
         let mut tail = None;
-        let statement = self.statement(remaining, &mut tail, Context::MatchArm);
+        let statement = self.statement(remaining, &mut tail, Context::Unbraced);
         Block {
             statements: statement.into_iter().collect(),
             tail,
@@ -80,7 +80,7 @@ impl Parser<'_> {
                 self.bump();
                 let value = if self.at(K::Semicolon)
                     || self.at(K::RBrace)
-                    || (context == Context::MatchArm && self.at(K::Comma))
+                    || (context == Context::Unbraced && self.at(K::Comma))
                 {
                     None
                 } else {
@@ -170,7 +170,7 @@ impl Parser<'_> {
             self.expect(K::Equals, "expected '=' after array pattern");
             let value = self.expression(remaining);
             if !self.eat_word("else") {
-                self.missing("array destructuring requires an 'else' block");
+                self.missing("array destructuring requires an 'else' exit");
             }
             let otherwise = self.failure_block(remaining);
             self.expect(K::Semicolon, "expected ';' after local declaration");
@@ -193,9 +193,14 @@ impl Parser<'_> {
     }
 
     fn failure_block(&mut self, remaining: usize) -> Block {
-        if remaining == 0 {
+        let transfer = matches!(self.text(), "return" | "break" | "continue");
+        if remaining == 0 || (!transfer && !self.at(K::LBrace)) {
             let start = self.start();
-            self.nesting_error();
+            if remaining == 0 {
+                self.nesting_error();
+            } else {
+                self.missing("expected a block, return, break or continue after 'else'");
+            }
             return Block {
                 statements: Vec::new(),
                 tail: None,
@@ -203,7 +208,11 @@ impl Parser<'_> {
             };
         }
         let siblings = std::mem::take(&mut self.height);
-        let block = self.block(remaining - 1);
+        let block = if transfer {
+            self.unbraced_body(remaining - 1)
+        } else {
+            self.block(remaining - 1)
+        };
         self.height = siblings.max(self.height + 1);
         block
     }
@@ -246,7 +255,10 @@ impl Parser<'_> {
     ) -> Option<StmtKind> {
         let checkpoint = self.mark();
         let expr = self.expression(remaining);
-        if matches!(self.text(), "=" | "+=" | "-=" | "*=" | "/=" | "%=") {
+        if matches!(
+            self.text(),
+            "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "|=" | "&="
+        ) {
             self.wrap(checkpoint, K::AssignStmt);
             let token = self.current().expect("assignment operator");
             self.bump();
@@ -260,7 +272,7 @@ impl Parser<'_> {
                 op_range: token.range,
                 value,
             })
-        } else if self.at(K::RBrace) || context == Context::MatchArm {
+        } else if self.at(K::RBrace) || context == Context::Unbraced {
             self.wrap(checkpoint, K::TailExpr);
             *tail = Some(Box::new(expr));
             self.finish();

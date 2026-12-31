@@ -140,7 +140,7 @@ fn papyrus_callables_coexist_with_properties_and_locals_shadow_both() {
 #[test]
 fn called_result_accounts_for_native_virtual_and_direct_parent_dispatch() {
     let api = "script Base; export fn Values(): Int[] => new Int[1];
-        export native global fn Vendor(): Int[];
+        global native fn Vendor(): Int[];
         export global fn Visible(): Int[] => new Int[1];";
     let source = "script Child: Base; fn Use() {
         Values(); parent.Values(); Base.Vendor(); Base.Visible();

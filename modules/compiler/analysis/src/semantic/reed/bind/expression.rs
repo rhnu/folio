@@ -212,8 +212,10 @@ impl Binder<'_> {
         right: &ast::Expr,
         at: SourceSpan,
     ) -> ExprId {
-        if matches!(token, "|" | "&") {
-            return self.flag_operation(left, token, location, right, at);
+        if matches!(token, "|" | "&" | "in") {
+            let lhs = self.expr(left);
+            let rhs = self.expr(right);
+            return self.set_operation(lhs, token, location, rhs, at);
         }
         let Some(op) = binary_operator(token) else {
             return self.missing(at);
@@ -241,6 +243,9 @@ impl Binder<'_> {
         let a = self.ty(left);
         let b = self.ty(right);
         let equality = matches!(op, Op::Equal | Op::NotEqual);
+        if equality && a == Type::String && b == Type::String {
+            self.check_state_comparison(left, right);
+        }
         let ordering = matches!(
             op,
             Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual

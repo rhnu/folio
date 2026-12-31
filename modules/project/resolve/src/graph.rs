@@ -12,7 +12,7 @@ use folio_project_model::{
 };
 use tracing::{debug, info, instrument};
 
-pub const METADATA_SCHEMA: u32 = 7;
+pub const METADATA_SCHEMA: u32 = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolveError {
@@ -151,6 +151,7 @@ pub fn resolve(
         root: root_id,
         target: manifest.compilation.target.id().into(),
         fill_missing_arguments: manifest.compilation.fill_missing_arguments,
+        reed_skse: manifest.compilation.reed_skse,
         debug_info: manifest.compilation.debug_info,
         source: manifest.source_path.value.clone(),
         output: manifest.output_path.value.clone(),

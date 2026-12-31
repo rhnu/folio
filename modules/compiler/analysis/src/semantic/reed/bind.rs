@@ -15,6 +15,7 @@ use super::{
 mod calls;
 mod control;
 mod defer;
+mod events;
 mod expression;
 mod inference;
 mod literals;
@@ -24,6 +25,7 @@ mod named;
 mod patterns;
 mod places;
 mod statements;
+mod states;
 
 #[derive(Clone)]
 struct Local {
@@ -58,6 +60,8 @@ struct Binder<'a> {
     nodes: BodyNodes,
     facts: Facts,
     locals: BTreeMap<String, Local>,
+    /// Immutable aliases retain their state source without changing the PEX String ABI.
+    state_aliases: std::collections::HashMap<SourceSpan, ExprId>,
     scoped_locals: Vec<super::ScopedLocal>,
     declarations: Vec<DeclarationFact>,
     flow: Flow,
@@ -196,6 +200,7 @@ impl<'a> Binder<'a> {
             nodes: BodyNodes::default(),
             facts: Facts::default(),
             locals: BTreeMap::new(),
+            state_aliases: std::collections::HashMap::new(),
             scoped_locals: Vec::new(),
             declarations: Vec::new(),
             flow: Flow::default(),
@@ -211,6 +216,10 @@ impl<'a> Binder<'a> {
             let name = text
                 .get(at.range.start..at.range.end)
                 .unwrap_or(&parameter.name);
+            if name == "_" && matches!(member.kind, HirMemberKind::Function { event: true, .. }) {
+                // The VM still passes this slot under its contract name.
+                continue;
+            }
             let symbol = Symbol::Parameter {
                 owner: Box::new(member.symbol.clone()),
                 name: parameter.name.clone(),

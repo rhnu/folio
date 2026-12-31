@@ -4,6 +4,10 @@ use super::*;
 pub(super) mod support;
 
 pub(super) fn with_reed_sources(files: &[(&str, &str)]) -> ResolvedProject {
+    reed_inputs(files).resolve().unwrap()
+}
+
+pub(super) fn reed_inputs(files: &[(&str, &str)]) -> folio_project_resolve::io::LoadedProject {
     let mut loaded = support::fixture("ScriptName Legacy\n", "Legacy");
     loaded.root.manifest.experimental.reed = true;
     loaded.root_key = "C:/workspace/folio.toml".into();
@@ -25,7 +29,7 @@ pub(super) fn with_reed_sources(files: &[(&str, &str)]) -> ResolvedProject {
             .push(input.source_file(loaded.root.manifest.compilation.dialect()));
         loaded.source_inputs.push(input);
     }
-    loaded.resolve().unwrap()
+    loaded
 }
 
 fn source(path: &str, text: &str) -> ProjectSource {
@@ -356,6 +360,40 @@ fn duplicate_project_source_keeps_previous_generation() {
         .sync_sources([source("One.psc", "Scriptname One\n")])
         .unwrap();
     assert_eq!(same.analysis.generation(), first.analysis.generation());
+}
+
+#[test]
+fn reed_library_project_switches_rebind_unchanged_sources() {
+    let script = "script Client; const State = CameraStates.Dragon; fn Current() => State;";
+    let mut loaded = reed_inputs(&[("Client", script)]);
+    let mut service = ProjectAnalysis::new();
+    let baseline = support::resolve(&loaded);
+    let before = service.sync_project(&baseline).unwrap();
+    assert!(
+        before
+            .view()
+            .diagnostics()
+            .iter()
+            .any(|issue| issue.code == "reed.skse-disabled")
+    );
+    loaded.root.manifest.compilation.reed_skse = true;
+    let enabled = service.sync_project(&support::resolve(&loaded)).unwrap();
+    assert_eq!(enabled.view().diagnostics(), [] as [Diagnostic; 0]);
+    assert!(enabled.project().metadata().reed_skse);
+    let after = service.sync_project(&baseline).unwrap();
+    assert!(
+        after
+            .view()
+            .diagnostics()
+            .iter()
+            .any(|issue| issue.code == "reed.skse-disabled")
+    );
+    assert_eq!(enabled.view().diagnostics(), [] as [Diagnostic; 0]);
+    service.sync_project(&support::resolve(&loaded)).unwrap();
+    let isolated = service
+        .sync_sources([source("Client.reed", script)])
+        .unwrap();
+    assert!(!isolated.analysis.reed_skse());
 }
 
 #[test]

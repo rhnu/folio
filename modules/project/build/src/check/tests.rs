@@ -10,6 +10,139 @@ const TOO_LARGE: &str =
     "ScriptName Root\nFunction F()\n Int[] values = new Int[129]\nEndFunction\n";
 
 #[test]
+fn reed_conditional_reaches_only_the_script_and_backing_storage() {
+    use folio_skyrim_ir::SlotId;
+    let source = "@conditional script Task;
+        @conditional @unmangled var active: Bool;
+        @conditional export property Counter: Int;
+        @editor @conditional export property Stage: Int;";
+    let project = crate::tests::with_reed_sources(&[("Task", source)]);
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let mut seen = false;
+    let (_, issues) = analyze(&snapshot, None, &|| false, |_, _, script| {
+        if script.name != "Task" {
+            return;
+        }
+        seen = true;
+        assert_eq!(script.flags, 2);
+        assert_eq!(
+            script
+                .variables
+                .iter()
+                .find(|v| v.name == "active")
+                .unwrap()
+                .flags,
+            2
+        );
+        for (name, visibility) in [("Counter", 1), ("Stage", 0)] {
+            let property = script.properties.iter().find(|p| p.name == name).unwrap();
+            let Some(SlotId::Field(index)) = property.auto_var else {
+                panic!("missing storage for {name}")
+            };
+            assert_eq!(property.flags, visibility);
+            assert_eq!(script.variables[index].flags, 2);
+        }
+    })
+    .unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(seen);
+}
+
+#[test]
+fn membership_and_mask_updates_evaluate_operands_once_in_source_order() {
+    use folio_skyrim_ir::{Op, Value};
+    let source = "script Math {
+        global native fn LogicalOr(a: Int, b: Int): Int;
+        global native fn LogicalAnd(a: Int, b: Int): Int;
+    }
+    script Form {}
+    script FormList : Form { native fn HasForm(item: Form?): Bool; }
+    script Search : FormList {
+        flags Bits: Int { Empty = 0, First = 1, Second = 2 }
+        property Mask: Bits;
+        native fn Read(i: Int): Int;
+        native fn Item(): Form?;
+        inline fn List(): FormList { Read(10); self }
+        inline fn Items(): Bits[] { Read(2); new Bits[2] }
+        inline fn Owner(): Search { Read(8); self }
+        export fn Run() {
+            let found = (Read(1) as Bits) in Items();
+            let included = (Read(3) as Bits) in (Read(4) as Bits);
+            Items()[Read(5)] |= Read(6) as Bits;
+            Owner().Mask &= Read(9) as Bits;
+            let present = Item() in List();
+        }
+    }";
+    let mut inputs = crate::tests::reed_inputs(&[("Search", source)]);
+    inputs.root.manifest.compilation.reed_skse = true;
+    let project = inputs.resolve().unwrap();
+    let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
+    let mut operations = Vec::new();
+    let (_, issues) = analyze(&snapshot, None, &|| false, |_, _, script| {
+        for function in script.functions.iter().filter(|f| f.name == "Run") {
+            let blocks =
+                std::iter::successors(function.blocks.first(), |block| match &block.terminator {
+                    folio_skyrim_ir::Terminator::Goto(next) => function.blocks.get(next.0),
+                    folio_skyrim_ir::Terminator::Return(_) => None,
+                    folio_skyrim_ir::Terminator::Branch { .. } => panic!("unexpected conditional"),
+                });
+            for instruction in blocks
+                .take(function.blocks.len())
+                .flat_map(|b| &b.instructions)
+            {
+                let operation = match &instruction.op {
+                    Op::CallMethod { name, args, .. } if name == "Read" => {
+                        let [Value::Int(id)] = args.as_slice() else {
+                            panic!("invalid Read argument")
+                        };
+                        id.to_string()
+                    },
+                    Op::CallMethod { name, .. } | Op::CallStatic { name, .. } => name.clone(),
+                    Op::ArrayFind {
+                        reverse: false,
+                        start: Value::Int(0),
+                        ..
+                    } => "find".into(),
+                    Op::ArrayGet { .. } => "index".into(),
+                    Op::ArraySet { .. } => "store".into(),
+                    Op::PropertyGet { .. } => "get".into(),
+                    Op::PropertySet { .. } => "set".into(),
+                    _ => continue,
+                };
+                operations.push(operation);
+            }
+        }
+    })
+    .unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(
+        operations,
+        [
+            "1",
+            "2",
+            "find",
+            "3",
+            "4",
+            "LogicalAnd",
+            "2",
+            "5",
+            "index",
+            "6",
+            "LogicalOr",
+            "store",
+            "8",
+            "get",
+            "9",
+            "LogicalAnd",
+            "set",
+            "Item",
+            "10",
+            "HasForm",
+        ]
+    );
+}
+
+#[test]
 fn target_checks_reject_an_out_of_range_size_at_its_literal_even_with_an_invalid_sibling() {
     let mut loaded = support::fixture(TOO_LARGE, "Root");
     loaded
@@ -79,14 +212,14 @@ fn reed_literal_length_uses_the_target_allocation_limit() {
 fn reed_iteration_and_literal_inputs_run_once_in_written_order() {
     use folio_skyrim_ir::Op;
     let source = r#"script S;
-        export native fn Read(id: Int): Int;
+        native fn Read(id: Int): Int;
         export fn Run() {
             let label = $"{Read(1)} / {Read(2)}";
-            for (i, value) in [Read(3), Read(4)].rev() {
+            for (i, value) in [Read(3), Read(4)].Reversed() {
                 if value == i { continue; }
                 break;
             }
-            for k in (Read(5)..Read(6)).rev() { if k == 0 { break; } }
+            for k in (Read(5)..Read(6)).Reversed() { if k == 0 { break; } }
         }"#;
     let project = crate::tests::with_reed_sources(&[("S", source)]);
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
@@ -116,7 +249,7 @@ fn reed_iteration_and_literal_inputs_run_once_in_written_order() {
 fn reed_patterns_evaluate_each_source_once_without_allocating_slices() {
     use folio_skyrim_ir::{Op, Value};
     let source = "script S;
-        export native fn Items(kind: Int): Int[]?;
+        native fn Items(kind: Int): Int[]?;
         export fn Run(): Int {
             let [.., previous, current] = Items(1) else { return 0; };
             if let [first, last] = Items(2) {
@@ -154,7 +287,7 @@ fn reed_patterns_evaluate_each_source_once_without_allocating_slices() {
 #[test]
 fn deferred_locals_and_nested_guards_are_valid_on_each_exit() {
     let source = "script S;
-        export native fn Record(value: Int);
+        native fn Record(value: Int);
         inline fn Read(values: Int[]?): Int {
             defer {
                 let count = values?.Length ?? 0;
@@ -387,7 +520,7 @@ fn cached_target_issues_follow_edited_and_restored_sources() {
 fn match_evaluates_the_subject_once_across_alternatives_and_early_exits() {
     use folio_skyrim_ir::Op;
     let source = "script S;
-        export native fn Choice(): Int;
+        native fn Choice(): Int;
         enum Decision: Int { Unknown = 0, Go = 1, Quit = -1 }
         export fn Run(first: Int, second: Int): Float {
             let kind = match Choice() {
@@ -424,13 +557,13 @@ fn reed_named_values_keep_int_operands_and_resolve_forms_on_each_read() {
     use folio_skyrim_ir::{Op, Value};
     let source = r#"script Form {}
         script Spell : Form {}
-        script Game { export global native fn GetFormFromFile(id: Int, plugin: String): Form?; }
-        script Math { export global native fn LogicalOr(a: Int, b: Int): Int; }
+        script Game { global native fn GetFormFromFile(id: Int, plugin: String): Form?; }
+        script Math { global native fn LogicalOr(a: Int, b: Int): Int; }
         script Catalog {
             form Ward: Spell = "Pack.esp" @ 0xA20;
             enum Phase: Int { Start = 0, Stop = 1 }
             flags Bits: Int { First = 1, Second = 2 }
-            export global native fn Send(value: Int);
+            global native fn Send(value: Int);
             export global fn Run(n: Int) {
                 let active = (n as Bits) | Bits.Second;
                 Send(active);
@@ -439,7 +572,9 @@ fn reed_named_values_keep_int_operands_and_resolve_forms_on_each_read() {
                 let pair = [Ward, Ward];
             }
         }"#;
-    let project = crate::tests::with_reed_sources(&[("Catalog", source)]);
+    let mut inputs = crate::tests::reed_inputs(&[("Catalog", source)]);
+    inputs.root.manifest.compilation.reed_skse = true;
+    let project = inputs.resolve().unwrap();
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
     let mut calls = Vec::new();
     let (_, issues) = analyze(&snapshot, None, &|| false, |_, _, script| {

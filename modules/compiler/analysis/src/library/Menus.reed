@@ -1,0 +1,5 @@
+// Skyrim menu names accepted by the SKSE UI functions.
+module Menus;
+
+pub const Dialogue: String = "Dialogue Menu";
+pub const Crafting: String = "Crafting Menu";
