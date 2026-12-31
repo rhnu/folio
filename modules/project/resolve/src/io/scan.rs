@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, hash_map::Entry};
 
+use folio_project_model::Manifest;
+
 use super::{Arc, Component, LoadError, LoadedSourceInput, Path, PathBuf, SourceEncoding, fs};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,10 +219,29 @@ pub fn verify_snapshots(snapshots: &[InputSnapshot]) -> Result<(), LoadError> {
     })
 }
 
+/// Only a project root observes language opt-ins. SDK and repository scans
+/// always select their declared formats, even when the directories overlap.
+#[derive(Clone, Copy)]
+pub(super) enum FileFilter<'a> {
+    Project(&'a Manifest),
+    Extensions(&'a [&'a str]),
+}
+
+impl FileFilter<'_> {
+    fn includes(self, path: &Path) -> bool {
+        match self {
+            Self::Project(manifest) => manifest.includes_source(path),
+            Self::Extensions(extensions) => path
+                .extension()
+                .is_some_and(|ext| extensions.iter().any(|item| ext.eq_ignore_ascii_case(item))),
+        }
+    }
+}
+
 /// The caller records the declared root's resolution before passing its canonical path.
 pub(super) fn collect_files(
     root: &Path,
-    extensions: &[String],
+    filter: FileFilter<'_>,
     snapshots: &mut Snapshots,
 ) -> Result<Vec<(String, PathBuf)>, LoadError> {
     if !snapshots.directories.contains_key(root) && !root.is_dir() {
@@ -229,18 +250,19 @@ pub(super) fn collect_files(
             reason: "input root is not a directory",
         });
     }
-    walk_files(root, extensions, |path| {
+    walk_files(root, filter, |path| {
         snapshots.directory(path, directory_entries)
     })
 }
 
 fn walk_files(
     root: &Path,
-    extensions: &[String],
+    filter: FileFilter<'_>,
     mut directory_entries: impl FnMut(&Path) -> Result<Arc<[SnapshotEntry]>, LoadError>,
 ) -> Result<Vec<(String, PathBuf)>, LoadError> {
     let mut pending = vec![root.to_owned()];
     let mut files = Vec::new();
+    let mut skipped_reed = false;
     while let Some(directory) = pending.pop() {
         let entries = directory_entries(&directory)?;
         for entry in entries.iter() {
@@ -253,13 +275,7 @@ fn walk_files(
                         reason: "input directory contains a link or unsupported file type",
                     });
                 },
-                SnapshotEntryKind::File
-                    if path.extension().is_some_and(|extension| {
-                        extensions
-                            .iter()
-                            .any(|item| extension.eq_ignore_ascii_case(item))
-                    }) =>
-                {
+                SnapshotEntryKind::File if filter.includes(&path) => {
                     let relative = path
                         .strip_prefix(root)
                         .expect("enumerated under source root")
@@ -271,9 +287,18 @@ fn walk_files(
                         .replace('\\', "/");
                     files.push((relative, path));
                 },
-                SnapshotEntryKind::File => {},
+                SnapshotEntryKind::File => {
+                    skipped_reed |= matches!(filter, FileFilter::Project(_))
+                        && path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("reed"));
+                },
             }
         }
+    }
+    // Publishing an empty selection would remove the last successful PEX files.
+    if files.is_empty() && skipped_reed {
+        return Err(LoadError::ReedDisabled(root.to_owned()));
     }
     files.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(files)
@@ -282,7 +307,7 @@ fn walk_files(
 pub(super) fn collect_sources(
     base: &Path,
     root: &str,
-    extensions: &[String],
+    filter: FileFilter<'_>,
     package_key: &str,
     encoding: SourceEncoding,
     snapshots: &mut Snapshots,
@@ -290,7 +315,7 @@ pub(super) fn collect_sources(
     let declared = base.join(root);
     let canonical_path = canonical_file(&declared)?;
     snapshots.resolution(declared, &canonical_path);
-    let files = collect_files(&canonical_path, extensions, snapshots)?;
+    let files = collect_files(&canonical_path, filter, snapshots)?;
     let mut inputs = Vec::with_capacity(files.len());
     for (relative, path) in files {
         let display_path = if root.is_empty() {

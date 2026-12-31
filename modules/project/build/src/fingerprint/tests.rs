@@ -4,6 +4,30 @@ use super::command_fingerprint;
 use crate::tests::support;
 
 #[test]
+fn build_identity_uses_the_effective_settings_even_when_tables_are_omitted() {
+    let key = |settings: &str| {
+        let mut loaded = support::fixture("ScriptName A\n", "A");
+        loaded.root.manifest = folio_project_resolve::manifest::parse(
+            "folio.toml",
+            &format!("[package]\nname='app'\nversion='1'\n[paths]\nsource='src'\n{settings}"),
+        )
+        .unwrap();
+        command_fingerprint(&loaded.resolve().unwrap(), "compiler", &[])
+    };
+    let default = key("");
+    assert_eq!(
+        default,
+        key(
+            "[build]\ntarget='Skyrim-SE'\ndebug-info=true\n[languages.papyrus]\nfill-missing-arguments=false"
+        )
+    );
+    assert_ne!(default, key("[build]\ndebug-info=false"));
+    let reed = key("[experimental]\nreed=true");
+    assert_ne!(default, reed);
+    assert_eq!(reed, key("[languages.reed]\n[experimental]\nreed=true"));
+}
+
+#[test]
 fn only_selected_dependency_apis_affect_artifact_identity() {
     let key = |changed: Option<&str>| {
         let mut loaded = support::fixture("ScriptName Sky\n", "Sky");

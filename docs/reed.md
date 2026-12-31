@@ -6,12 +6,14 @@ The language is **experimental**. Its syntax, checks and generated internal name
 
 ## A mixed project
 
-Add the following setting to the [root manifest](architecture/project-model.md#experimental-reed-sources). Keep `extensions = ["psc"]` in `[languages.papyrus]`. The example uses the `Quest` type from the project's Creation Kit declarations.
+Enable Reed in the [root manifest](architecture/project-model.md#experimental-reed-sources). The same switch works for Reed-only projects. The example uses the `Quest` type from the project's Creation Kit declarations.
 
 ```toml
 [experimental]
 reed = true
 ```
+
+The optional `[languages.reed]` table requires `experimental.reed = true`. It currently accepts no fields. Reed language settings have no stability guarantee.
 
 Place these three files in the configured source directory, normally `Source/Scripts`.
 

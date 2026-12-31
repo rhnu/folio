@@ -144,9 +144,9 @@ fn run(
     let view = snapshot.view();
     tracing::debug!(
         target = context.target.id(),
-        dialect = context.dialect.as_str(),
+        dialect = context.dialect().as_str(),
         fill_missing_arguments = context.fill_missing_arguments,
-        debug_info = context.build.debug_info,
+        debug_info = context.debug_info,
         "selected compilation policies"
     );
     if cancelled() {

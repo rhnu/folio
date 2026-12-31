@@ -1,19 +1,9 @@
-
 [package]
 name = "folio-editor-example"
 version = "0.1.0"
 
-[languages.papyrus]
-dialect = "skyrim"
-extensions = ["psc"]
-
 [experimental]
 reed = true
-
-[build]
-target = "skyrim-se"
-profile = "dev"
-emit = ["pex"]
 
 [[dependencies]]
 name = "editor-runtime-api"

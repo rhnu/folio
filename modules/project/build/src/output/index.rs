@@ -9,7 +9,6 @@ use super::{
     ArtifactRecord, OutputError, SuccessRecord, UnitRecord, error, is_link, read_verified,
     safe_artifact_name, safe_generation, safe_hex, safe_workspace_path,
 };
-use crate::plan;
 
 /// A damaged internal generation can still identify the last successful publication.
 #[derive(Debug)]
@@ -47,18 +46,31 @@ fn valid_source(source: &str, stem: &str) -> bool {
         })
 }
 
+pub(crate) fn unit_id(package: &PackageId, target: &str) -> String {
+    ownership_id(&(package, target))
+}
+
+fn ownership_id(identity: &impl serde::Serialize) -> String {
+    let bytes = serde_json::to_vec(identity).expect("build identity is serializable");
+    blake3::hash(&bytes).to_hex().to_string()
+}
+
 pub(super) fn valid_unit(unit: &UnitRecord) -> bool {
     let package = PackageId {
         name: unit.package.clone(),
         version: Some(unit.package_version.clone()),
         source: SourceId::Project,
     };
+    let expected = match unit.recorded_profile.as_deref() {
+        None => unit_id(&package, &unit.target),
+        Some("") => return false,
+        Some(profile) => ownership_id(&(&package, &unit.target, profile)),
+    };
     !unit.package.is_empty()
         && !unit.package_version.is_empty()
         && unit.package_source == serde_json::json!({"source_kind":"project"})
         && !unit.target.is_empty()
-        && !unit.profile.is_empty()
-        && unit.unit_id == plan::unit_id(&package, &unit.target, &unit.profile)
+        && unit.unit_id == expected
         && safe_hex(&unit.fingerprint)
         && safe_generation(&unit.generation, &unit.unit_id)
         && valid_artifacts(&unit.artifacts)

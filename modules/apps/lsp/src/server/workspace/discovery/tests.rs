@@ -6,13 +6,6 @@ name="Demo"
 version="1.0.0"
 [paths]
 source="src"
-[languages.papyrus]
-dialect="skyrim"
-extensions=["psc"]
-[build]
-target="skyrim-se"
-profile="dev"
-emit=["pex"]
 "#;
 
 fn layout(source: &str) -> Layout {

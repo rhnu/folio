@@ -636,7 +636,7 @@ impl QueryContext {
                 body: self.project.view.psc_document(
                     owner,
                     text,
-                    self.project.resolved.context().dialect,
+                    self.project.resolved.context().dialect(),
                 ),
                 header: String::new(),
             },

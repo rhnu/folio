@@ -33,7 +33,7 @@ impl Cache {
             if let Some(entry) = slot.lock().expect("file outline").as_mut()
                 && entry.text == source.text
                 && entry.language
-                    == SourceLanguage::for_path(&source.canonical_path, project.context().dialect)
+                    == SourceLanguage::for_path(&source.canonical_path, project.context().dialect())
             {
                 entry.persist(home);
             }

@@ -30,7 +30,7 @@ fn disk_source() -> (ResolvedProject, PathBuf) {
 fn primary_edits_reselect_dependencies_for_both_open_and_saved_reed_files() {
     let mut loaded = project();
     loaded.root_key = "D:/workspace/folio.toml".into();
-    loaded.root.manifest.extensions.push("reed".into());
+    loaded.root.manifest.experimental.reed = true;
     let relative = "Source/Scripts/Bundle.reed";
     let path = PathBuf::from("D:/workspace").join(relative);
     let text = "script External {} script Main {}";
@@ -44,7 +44,7 @@ fn primary_edits_reselect_dependencies_for_both_open_and_saved_reed_files() {
     loaded
         .root
         .source_files
-        .push(source.source_file(loaded.root.manifest.compilation.dialect));
+        .push(source.source_file(loaded.root.manifest.compilation.dialect()));
     loaded.source_inputs.push(source);
     loaded.input_snapshots.push(InputSnapshot::File {
         path: path.clone(),
@@ -65,7 +65,7 @@ fn primary_edits_reselect_dependencies_for_both_open_and_saved_reed_files() {
     let mut syntax = super::super::ParsedRoots::default().edit(Some(&live));
     let mut inputs = disk.loaded().clone();
     inputs.root.source_files[0] =
-        syntax.disk_file(&inputs.source_inputs[0], disk.context().dialect);
+        syntax.disk_file(&inputs.source_inputs[0], disk.context().dialect());
     let reloaded = inputs
         .resolve_editor(BTreeMap::from([(path.clone(), Arc::from(edited))]), syntax)
         .unwrap();

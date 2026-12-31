@@ -109,7 +109,7 @@ impl Server {
         });
         let refresh_declarations = previous
             .is_none_or(|old| !std::ptr::eq(old.resolved.metadata(), next.resolved.metadata()));
-        self.format_dialect = Some(next.resolved.context().dialect);
+        self.format_dialect = Some(next.resolved.context().dialect());
         self.project = Some(next);
         self.loading = false;
         tracing::info!(project=%self.project_id,generation,"LSP project ready");
@@ -266,14 +266,7 @@ impl Server {
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("reed"))
                 && self.project.as_ref().is_some_and(|project| {
-                    !project
-                        .resolved
-                        .loaded()
-                        .root
-                        .manifest
-                        .extensions
-                        .iter()
-                        .any(|ext| ext.eq_ignore_ascii_case("reed"))
+                    !project.resolved.loaded().root.manifest.experimental.reed
                 })
             {
                 continue;

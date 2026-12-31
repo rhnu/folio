@@ -17,11 +17,6 @@ impl PapyrusDialect {
         }
     }
 
-    pub fn from_name(name: &str) -> Option<Self> {
-        name.eq_ignore_ascii_case(Self::Skyrim.as_str())
-            .then_some(Self::Skyrim)
-    }
-
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Skyrim => "skyrim",

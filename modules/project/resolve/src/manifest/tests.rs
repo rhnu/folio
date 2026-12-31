@@ -3,38 +3,34 @@ use super::*;
 const MINIMAL: &str = r#"[package]
 name = "mod-a"
 version = "0.1.0"
-[languages.papyrus]
-dialect = "skyrim"
-extensions = ["psc"]
-[build]
-target = "skyrim-se"
-profile = "dev"
-emit = ["pex"]
 "#;
 
 #[test]
 fn parses_minimal_and_preserves_field_offsets() {
     let manifest = parse("folio.toml", MINIMAL).unwrap();
     assert_eq!(manifest.name, "mod-a");
+    assert_eq!(manifest.version, "0.1.0");
+    assert_eq!(manifest.compilation.target.id(), "skyrim-se");
+    assert_eq!(manifest.compilation.dialect(), PapyrusDialect::Skyrim);
+    assert_eq!(manifest.compilation.user_flags, [] as [UserFlag; 0]);
+    assert!(!manifest.experimental.reed);
+    assert!(!manifest.experimental.pex_dependencies);
     assert_eq!(manifest.source_path.value, "Source/Scripts");
     assert_eq!(manifest.output_path.value, "Scripts");
     assert!(!manifest.compilation.fill_missing_arguments);
-    assert!(manifest.compilation.build.debug_info);
+    assert!(manifest.compilation.debug_info);
     let span = &manifest.fields["package.name"];
     assert_eq!(&MINIMAL[span.start..span.end], "\"mod-a\"");
 }
 
 #[test]
 fn parses_call_and_debug_policies_with_field_positions() {
-    let input = MINIMAL
-        .replace(
-            "extensions = [\"psc\"]",
-            "extensions = [\"psc\"]\nfill-missing-arguments = true",
-        )
-        .replace("emit = [\"pex\"]", "emit = [\"pex\"]\ndebug-info = false");
+    let input = format!(
+        "{MINIMAL}\n[languages.papyrus]\nfill-missing-arguments = true\n[build]\ndebug-info = false"
+    );
     let manifest = parse("folio.toml", &input).unwrap();
     assert!(manifest.compilation.fill_missing_arguments);
-    assert!(!manifest.compilation.build.debug_info);
+    assert!(!manifest.compilation.debug_info);
     for field in [
         "languages.papyrus.fill-missing-arguments",
         "build.debug-info",
@@ -55,26 +51,64 @@ fn reed_is_opted_in_independently_of_pex_dependencies() {
             &format!("{MINIMAL}\n[experimental]\n{settings}"),
         )
     };
-    let defaults = parse("folio.toml", MINIMAL).unwrap();
-    assert_eq!(defaults.extensions, ["psc"]);
     let only_reed = parse_with("reed = true").unwrap();
-    assert_eq!(only_reed.extensions, ["psc", "reed"]);
-    assert!(!only_reed.experimental_pex_dependencies);
-    assert!(only_reed.fields.contains_key("experimental.reed"));
+    assert!(only_reed.experimental.reed);
+    assert!(!only_reed.experimental.pex_dependencies);
     let only_pex = parse_with("reed = false\npex-dependencies = true").unwrap();
-    assert_eq!(only_pex.extensions, ["psc"]);
-    assert!(only_pex.experimental_pex_dependencies);
+    assert!(!only_pex.experimental.reed);
+    assert!(only_pex.experimental.pex_dependencies);
     let both = parse_with("reed = true\npex-dependencies = true").unwrap();
-    assert_eq!(both.extensions, ["psc", "reed"]);
-    assert!(both.experimental_pex_dependencies);
+    assert!(both.experimental.reed);
+    assert!(both.experimental.pex_dependencies);
+    for invalid in ["reed = 'yes'", "pex-dependencies = 1", "reed = {}"] {
+        assert!(parse_with(invalid).is_err());
+    }
 }
 
 #[test]
-fn papyrus_cannot_claim_the_reed_extension_or_repeat_its_own() {
-    for suffix in ["psc", "reed", "REED"] {
-        let input = MINIMAL.replace("[\"psc\"]", &format!("[\"psc\", \"{suffix}\"]"));
+fn manifest_tables_require_named_settings() {
+    for settings in [
+        "experimental = [false, true]",
+        "languages.papyrus = [true]",
+        "build = ['skyrim-se', false]",
+        "dependencies = [['api', 'psc', '../sdk']]",
+    ] {
+        let error = parse("folio.toml", &format!("{settings}\n{MINIMAL}")).unwrap_err();
+        assert!(matches!(error.kind, ManifestErrorKind::Toml(_)));
+        assert!(error.span.is_some());
+    }
+}
+
+#[test]
+fn reed_settings_require_opt_in_and_reject_unknown_options() {
+    for switches in [
+        "",
+        "[experimental]\nreed = false",
+        "[experimental]\npex-dependencies = true",
+    ] {
+        let input = format!("{MINIMAL}\n{switches}\n[languages.reed]\n");
         let error = parse("folio.toml", &input).unwrap_err();
-        assert_eq!(&input[error.span.unwrap()], format!("\"{suffix}\""));
+        assert!(
+            matches!(error.kind, ManifestErrorKind::InvalidValue { field, .. } if field == "languages.reed")
+        );
+        assert!(input[error.span.unwrap()].contains("languages.reed"));
+    }
+    let enabled = format!("{MINIMAL}\n[experimental]\nreed = true\n");
+    let with_table = format!("{enabled}[languages.reed]\n");
+    let manifest = parse("folio.toml", &with_table).unwrap();
+    assert_eq!(
+        manifest.compilation,
+        parse("folio.toml", &enabled).unwrap().compilation
+    );
+    assert!(manifest.experimental.reed);
+    for invalid in [
+        "[languages.reed]\nfill-missing-arguments = true",
+        "[languages]\nreed = true",
+        "[languages]\nreed = []",
+    ] {
+        let error = parse("folio.toml", &format!("{enabled}{invalid}")).unwrap_err();
+        assert!(matches!(error.kind, ManifestErrorKind::Toml(_)));
+        assert!(error.span.is_some());
     }
 }
 
@@ -83,14 +117,14 @@ fn pex_dependency_gate_is_explicit() {
     let dependency =
         "\n[[dependencies]]\nname = \"binary\"\nkind = \"pex\"\npath = \"../Binary/Scripts\"\n";
     let disabled = parse("folio.toml", &format!("{MINIMAL}{dependency}")).unwrap();
-    assert!(!disabled.experimental_pex_dependencies);
+    assert!(!disabled.experimental.pex_dependencies);
     assert_eq!(disabled.dependencies[0].kind, DependencyKind::Pex);
     let enabled = parse(
         "folio.toml",
         &format!("{MINIMAL}\n[experimental]\npex-dependencies = true\n{dependency}"),
     )
     .unwrap();
-    assert!(enabled.experimental_pex_dependencies);
+    assert!(enabled.experimental.pex_dependencies);
 }
 
 #[test]
@@ -185,7 +219,7 @@ fn repo_keys_are_portable_without_parent_traversal() {
 
 #[test]
 fn rejects_unknown_field_with_position() {
-    let input = MINIMAL.replace("profile = \"dev\"", "profiel = \"dev\"");
+    let input = format!("{MINIMAL}\n[build]\ndebgu-info = false");
     let error = parse("folio.toml", &input).unwrap_err();
     assert!(matches!(error.kind, ManifestErrorKind::Toml(_)));
     assert!(error.span.is_some());
@@ -211,11 +245,8 @@ fn custom_source_and_output_are_read_from_one_workspace() {
 }
 
 #[test]
-fn validates_explicit_papyrus_user_flags() {
-    let input = MINIMAL.replace(
-        "extensions = [\"psc\"]",
-        "extensions = [\"psc\"]\nuser-flags = [\"MyFlag\"]",
-    );
+fn validates_build_user_flags() {
+    let input = format!("{MINIMAL}\n[build]\nuser-flags = [\"MyFlag\"]");
     let manifest = parse("folio.toml", &input).unwrap();
     assert_eq!(manifest.compilation.user_flags[0].name, "MyFlag");
     assert_eq!(manifest.compilation.user_flags[0].bit, Some(2));
@@ -239,10 +270,7 @@ fn validates_explicit_papyrus_user_flags() {
 
 #[test]
 fn built_in_flags_cannot_be_redeclared() {
-    let input = MINIMAL.replace(
-        "extensions = [\"psc\"]",
-        "extensions = [\"psc\"]\nuser-flags = [\"hIdDeN\"]",
-    );
+    let input = format!("{MINIMAL}\n[build]\nuser-flags = [\"hIdDeN\"]");
     let error = parse("folio.toml", &input).unwrap_err();
     assert!(matches!(error.kind, ManifestErrorKind::InvalidValue { .. }));
     let range = error.span.expect("flag has source location");
@@ -251,9 +279,11 @@ fn built_in_flags_cannot_be_redeclared() {
 
 #[test]
 fn typed_flags_preserve_explicit_bits_scopes_and_reject_conflicts() {
-    let input = MINIMAL.replace(
-        "extensions = [\"psc\"]",
-        "extensions = [\"psc\"]\nuser-flags = [\"Legacy\", { name = \"ApiTag\", bit = 7, scopes = [\"script\", \"function\"] }]",
+    let input = format!(
+        r#"{MINIMAL}
+[build]
+user-flags = ["Legacy", {{ name = "ApiTag", bit = 7, scopes = ["script", "function"] }}]
+"#
     );
     let manifest = parse("folio.toml", &input).unwrap();
     assert_eq!(manifest.compilation.user_flags[0].bit, Some(7));
@@ -277,8 +307,7 @@ fn typed_flags_preserve_explicit_bits_scopes_and_reject_conflicts() {
 #[test]
 fn target_flag_capacity_reserves_builtin_bits_and_locates_excess() {
     let mut flags: Vec<_> = (0..30).map(|index| format!("Flag{index:02}")).collect();
-    let input =
-        |flags: &[String]| MINIMAL.replace("[build]", &format!("user-flags = {flags:?}\n[build]"));
+    let input = |flags: &[String]| format!("{MINIMAL}\n[build]\nuser-flags = {flags:?}\n");
     let allowed = parse("folio.toml", &input(&flags)).unwrap();
     assert_eq!(allowed.compilation.user_flags.last().unwrap().bit, Some(31));
     flags.push("OneMore".to_owned());
@@ -288,19 +317,21 @@ fn target_flag_capacity_reserves_builtin_bits_and_locates_excess() {
 }
 
 #[test]
-fn language_and_target_are_resolved_once_at_their_source_positions() {
-    let mixed = MINIMAL.replace("skyrim", "Skyrim");
-    let manifest = parse("folio.toml", &mixed).unwrap();
-    assert_eq!(manifest.compilation.dialect.as_str(), "skyrim");
+fn target_selects_the_dialect_and_locates_unsupported_names() {
+    let input = format!("{MINIMAL}\n[build]\ntarget = 'Skyrim-SE'");
+    let manifest = parse("folio.toml", &input).unwrap();
+    assert_eq!(manifest.compilation.dialect(), PapyrusDialect::Skyrim);
     assert_eq!(manifest.compilation.target.id(), "skyrim-se");
-    for (name, unsupported) in [
-        ("\"skyrim\"", "\"future\""),
-        ("\"skyrim-se\"", "\"future-target\""),
-    ] {
-        let invalid = MINIMAL.replace(name, unsupported);
-        let error = parse("folio.toml", &invalid).unwrap_err();
-        assert_eq!(&invalid[error.span.unwrap()], unsupported);
-    }
+    let invalid = input.replace("Skyrim-SE", "unsupported");
+    let error = parse("folio.toml", &invalid).unwrap_err();
+    assert_eq!(&invalid[error.span.unwrap()], "'unsupported'");
+}
+
+#[test]
+fn directory_conflicts_point_to_the_explicit_setting() {
+    let input = format!("{MINIMAL}\n[paths]\nsource = 'Scripts/sub'");
+    let error = parse("folio.toml", &input).unwrap_err();
+    assert_eq!(&input[error.span.unwrap()], "'Scripts/sub'");
 }
 
 #[test]

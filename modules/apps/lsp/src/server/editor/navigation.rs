@@ -69,7 +69,7 @@ impl QueryContext {
             body: self
                 .project
                 .view
-                .declaration_document(owner, self.project.resolved.context().dialect)?,
+                .declaration_document(owner, self.project.resolved.context().dialect())?,
             header: self.declaration_prefix(owner),
         })
     }

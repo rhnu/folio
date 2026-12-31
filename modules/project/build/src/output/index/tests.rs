@@ -6,7 +6,7 @@ fn selection() -> SuccessRecord {
         version: Some("1".into()),
         source: SourceId::Project,
     };
-    let unit_id = plan::unit_id(&package, "skyrim-se", "dev");
+    let unit_id = unit_id(&package, "skyrim-se");
     SuccessRecord {
         schema: 2,
         output: "Scripts".into(),
@@ -17,7 +17,7 @@ fn selection() -> SuccessRecord {
             package_version: "1".into(),
             package_source: serde_json::json!({"source_kind":"project"}),
             target: "skyrim-se".into(),
-            profile: "dev".into(),
+            recorded_profile: None,
             fingerprint: "a".repeat(64),
             clean_decisions: None,
             artifacts: vec![ArtifactRecord {

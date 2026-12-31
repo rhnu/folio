@@ -27,13 +27,6 @@ def main():
     manifest = '''[package]
 name = "invalidation"
 version = "0.1.0"
-[languages.papyrus]
-dialect = "skyrim"
-extensions = ["psc"]
-[build]
-target = "skyrim-se"
-profile = "dev"
-emit = ["pex"]
 [[dependencies]]
 name = "api"
 kind = "psc"
@@ -139,7 +132,7 @@ path = "../lsp-invalidation-api"
         "textDocument": {"uri": uri, "version": 1}, "contentChanges": [{"text": original}],
     })
     assert diagnostics()["version"] == 2
-    manifest_path.write_text(manifest.replace('extensions = ["psc"]', 'extensions = ["psc"]\nfill-missing-arguments = true'))
+    manifest_path.write_text(manifest + "\n[languages.papyrus]\nfill-missing-arguments = true\n")
     watch(manifest_path)
     assert all(item["severity"] != 1 for item in diagnostics()["diagnostics"])
     manifest_path.write_text(manifest)

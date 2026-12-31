@@ -4,17 +4,19 @@
 
 ## Manifest
 
-The manifest uses the current release's fields and defaults, has no schema version, and rejects unknown fields. Projects compile Skyrim Papyrus and optionally experimental Reed sources for the same `skyrim-se` target and PEX format.
+Only `package.name` and `package.version` are required. Both are nonempty strings that identify the root project. The manifest has no schema version. The installed compiler applies its current defaults and rejects unknown fields. Settings use named TOML tables.
 
 The [manifest reader](../../modules/project/resolve/src/manifest.rs) resolves the
-source dialect, compatible target, flag allocation, argument policy and build
-options into a typed [compilation context](../../modules/project/model/src/domain.rs).
+target, flag allocation, argument policy and debug setting into a typed
+[compilation context](../../modules/project/model/src/domain.rs).
 [Project resolution](../../modules/project/resolve/src/io/project.rs) selects
 whole scripts and applies editor buffers before exposing a revision.
 The [analysis snapshot](../../modules/project/build/src/lib.rs) ties those
 selections to the exact text and external declarations used for queries.
 
-The [Papyrus dialect reference](../papyrus/dialects.md) also documents Fallout and Starfield language requirements. Those reference sections do not add accepted manifest dialects or targets. A declaration dependency cannot enable another game's grammar or ABI.
+The default and only supported `build.target` is `skyrim-se`. Its [ABI](../../modules/foundation/profiles/src/lib.rs) selects the Skyrim Papyrus dialect for source files and declarations. Both Papyrus and Reed compile to PEX. The [dialect reference](../papyrus/dialects.md) also documents Fallout and Starfield requirements. A declaration dependency cannot enable another game's grammar or ABI.
+
+The following example includes optional tables to illustrate where each setting belongs.
 
 ```toml
 [package]
@@ -26,45 +28,44 @@ source = "Source/Scripts"
 output = "Scripts"
 
 [languages.papyrus]
-dialect = "skyrim"
-extensions = ["psc"]
-user-flags = ["ProjectFlag"]
 fill-missing-arguments = false
 
 [build]
 target = "skyrim-se"
-profile = "dev"
-emit = ["pex"]
 debug-info = true
+user-flags = ["ProjectFlag"]
 
 [lint.rules]
 "papyrus.prefer-truthy-none-check" = "warning"
 ```
 
-The source and output paths default to `Source/Scripts` and `Scripts`. Both must be relative directories within the project, must not overlap, and must not point into `.folio` or contain symbolic links or other reparse points. Use `/` between components. Empty segments, colons, backslashes and components ending in a space or dot are invalid. The source directory must exist. The build creates the output directory. The build profile contributes to build identity but does not select an optimization level.
+The source and output paths default to `Source/Scripts` and `Scripts`. Both must be relative directories within the project, must not overlap, and must not point into `.folio` or contain symbolic links or other reparse points. Use `/` between components. Empty segments, colons, backslashes and components ending in a space or dot are invalid. The source directory must exist. The build creates the output directory.
 
-`user-flags` declares custom Papyrus flags. A string keeps the shorthand above; a table can set the PEX bit and allowed declaration sites:
+`build.user-flags` defaults to an empty list. It defines custom flags for Papyrus declarations and contributes to the flag table of every generated PEX, including those from Reed. A string declares a flag by name. A table can also specify the bit and allowed declaration sites.
 
 ```toml
+[build]
 user-flags = ["ProjectFlag", { name = "ApiTag", bit = 7, scopes = ["script", "function"] }]
 ```
 
 Allowed scopes are `script`, `property`, `variable`, and `function` (including events). Omitted scopes mean all four. Bits 0 and 1 are reserved for built-in Hidden and Conditional; custom bits must be unique in 2–31. Omitted bits are allocated in case-insensitive name order from unused bits. Names must be ASCII identifiers and cannot redeclare keywords or built-in flags. Duplicate names, bits, scopes, empty scopes, and unsupported fields are errors. Metadata exposes flag definitions as objects. The normalized definitions participate in semantic inputs and build identity. Folio does not load `.flg` files.
 
-`fill-missing-arguments` is disabled by default: omitting a required argument without a default is an error. Enabling it supplies type defaults at the call site and emits a warning without changing the function signature.
+`languages.papyrus.fill-missing-arguments` defaults to `false`. Omitting a required argument is an error. Enabling this option supplies type defaults at Papyrus call sites and emits a warning without changing the function signature. Reed callers must still provide required arguments.
 
-`build.debug-info` defaults to `true` and controls PEX function and line mappings. Both debug information and argument filling contribute to the build fingerprint. Lint severities are `off`, `info`, `warning`, and `error`; they do not change compilation validity for `check` or `build`.
+`build.debug-info` defaults to `true` and controls PEX function and line mappings. Both debug information and argument filling contribute to the build fingerprint. Lint severities are `off`, `info`, `warning`, and `error`. They do not change compilation validity for `check` or `build`.
 
 ## Experimental Reed sources
 
-Add this table to the root project's manifest to scan `.reed` files alongside `.psc` files. If the manifest already has an `[experimental]` table, add just the setting there.
+The optional `[experimental]` table contains only Boolean switches. Both `reed` and `pex-dependencies` default to `false` and work independently. To enable Reed in a mixed or Reed-only project, set `reed` in the root manifest.
 
 ```toml
 [experimental]
 reed = true
 ```
 
-The option defaults to `false`. Keep `[languages.papyrus]` set to `dialect = "skyrim"` and `extensions = ["psc"]`. Listing `reed` under Papyrus or repeating an extension is an error. Each root file uses the frontend selected by its extension. This setting leaves declaration dependencies and the PEX dependency option unchanged. The [Reed language](../reed.md) is experimental and may change incompatibly.
+The optional `[languages.reed]` table requires `experimental.reed = true`, regardless of table order. It currently accepts no fields and can be omitted. The [Reed language](../reed.md) and its settings may change incompatibly.
+
+The [source scan](../../modules/project/resolve/src/io/scan.rs) and editor buffers recognize `.psc` unconditionally and `.reed` when Reed is enabled. Extension matching ignores ASCII case. If Reed is disabled, a mixed root selects only Papyrus. A root containing `.reed` files and no `.psc` files reports a configuration error before an empty build could remove previously published scripts. Declaration dependencies keep their own file filters.
 
 A Reed file can contain several primary `script` declarations. `impl` fragments contribute members to a script in the same project, and `module` declarations supply compile-time helpers. A file containing only these declarations still contributes source text and diagnostics. The [resolver](../../modules/project/resolve/src/graph.rs) registers one provider per primary script and retains the name's source range. The root package's `language` field in metadata is `papyrus` or `reed` for a single language and `null` for mixed sources.
 
@@ -83,7 +84,7 @@ Each `[[dependencies]]` entry declares an independent API source, in manifest or
 | `decl` | Declaration file | Detect JSON or binary `.fdecl` encoding from the contents |
 | `repo` | Logical repository path | Find a declaration file in the local repository, then use the same declaration decoder and analysis path |
 
-`name` is a unique source alias within the manifest; it need not match the declaration contents. Dependencies have no package version field, do not load another project's manifest, and do not resolve transitive dependencies. Filesystem paths for `psc`, `pex`, and `decl` may refer to local inputs outside the project or on another drive. Host paths and portable source identities are stored separately. The `encoding` option applies only to `psc`.
+`name` is a unique source alias within the manifest. It need not match the declaration contents. Dependencies have no package version field, do not load another project's manifest, and do not resolve transitive dependencies. Paths for `psc`, `pex`, and `decl` must be relative to the manifest directory and may use `..` to reach sibling projects. For SDKs on another drive, [generate declarations](#generating-declarations) in the local repository and use a `repo` dependency. The `encoding` option applies only to `psc`.
 
 ```toml
 [[dependencies]]

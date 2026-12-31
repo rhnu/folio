@@ -165,7 +165,7 @@ fn retire(
                 retired = true;
             }
         }
-        // Changing a package version or build profile creates a new unit identity.
+        // Changing the package version or target creates a new unit identity.
         if retired && !selected.units.iter().any(|u| u.unit_id == unit) {
             for dir in [root, build.join(unit)] {
                 if let Err(cause) = fs::remove_dir(&dir) {

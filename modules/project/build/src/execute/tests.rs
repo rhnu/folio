@@ -84,14 +84,13 @@ fn fixture() -> (ProjectPlan, UnitRecord) {
         artifact_path: "Sky.pex".into(),
     };
     let plan = ProjectPlan {
-        schema: 4,
+        schema: 5,
         root: package.clone(),
         output: "Scripts".into(),
         units: vec![BuildUnit {
             id: "abc".into(),
             package,
             target: "skyrim-se".into(),
-            profile: "dev".into(),
             format: "pex-3.2-skyrim-se".into(),
             scripts: vec![script],
         }],
@@ -103,7 +102,7 @@ fn fixture() -> (ProjectPlan, UnitRecord) {
         package_version: "1".into(),
         package_source: serde_json::json!({"source_kind":"project"}),
         target: "skyrim-se".into(),
-        profile: "dev".into(),
+        recorded_profile: None,
         fingerprint: "key".into(),
         clean_decisions: None,
         generation: "abc/generations/g123-abc-0".into(),

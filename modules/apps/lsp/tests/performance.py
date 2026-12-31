@@ -143,13 +143,6 @@ def make_project(root, count, methods, dependencies):
     manifest = '''[package]
 name = "lsp-benchmark"
 version = "0.1.0"
-[languages.papyrus]
-dialect = "skyrim"
-extensions = ["psc"]
-[build]
-target = "skyrim-se"
-profile = "dev"
-emit = ["pex"]
 '''
     if dependencies:
         manifest += '''[[dependencies]]

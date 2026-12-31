@@ -30,18 +30,14 @@ fn declaration_types_keep_spelling_and_allow_only_one_dimension() {
 }
 
 #[test]
-fn project_names_and_wire_profiles_have_separate_domains() {
-    let dialect = PapyrusDialect::from_name("SkYrIm").unwrap();
+fn targets_and_declaration_profiles_select_the_same_dialect() {
+    let target = crate::TargetProfile::from_name("Skyrim-SE").unwrap();
+    let dialect = target.abi.papyrus_dialect();
     assert_eq!(
         PapyrusDialect::from_declaration_profile("papyrus-skyrim"),
         Some(dialect)
     );
-    assert_eq!(PapyrusDialect::from_name("papyrus-skyrim"), None);
     assert_eq!(PapyrusDialect::from_declaration_profile("skyrim"), None);
-    assert!(
-        crate::TargetProfile::from_name("Skyrim-SE")
-            .unwrap()
-            .accepts(dialect)
-    );
+    assert!(target.accepts(dialect));
     assert_eq!(crate::TargetProfile::from_name("skyrim"), None);
 }

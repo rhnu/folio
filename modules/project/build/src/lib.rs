@@ -209,7 +209,7 @@ fn selected_root_sources(project: &ResolvedProject) -> Result<Vec<ProjectSource>
             canonical_path: input.canonical_path.clone(),
             display_path: input.display_path.clone(),
             script_candidate: input.script_candidate.clone(),
-            dialect: project.context().dialect,
+            dialect: project.context().dialect(),
             text: Arc::clone(project.source_text(input)),
         });
     }
@@ -425,7 +425,7 @@ impl ProjectSnapshot {
 fn same_declarations(previous: &ResolvedProject, current: &ResolvedProject) -> bool {
     let old = previous.loaded();
     let new = current.loaded();
-    previous.context().dialect == current.context().dialect
+    previous.context().dialect() == current.context().dialect()
         && old.dependencies.len() == new.dependencies.len()
         && old
             .dependencies

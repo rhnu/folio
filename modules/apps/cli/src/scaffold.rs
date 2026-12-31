@@ -93,9 +93,7 @@ pub(super) fn scaffold(name: &str) -> Result<(String, String), CliError> {
         suffix.push_str(letters.as_str());
     }
     let script = format!("Folio{suffix}");
-    let text = format!(
-        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[languages.papyrus]\ndialect = \"skyrim\"\nextensions = [\"psc\"]\n\n[build]\ntarget = \"skyrim-se\"\nprofile = \"dev\"\nemit = [\"pex\"]\n"
-    );
+    let text = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
     Ok((script, text))
 }
 

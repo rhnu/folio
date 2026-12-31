@@ -94,7 +94,7 @@ impl LoadedProject {
         self,
         buffers: BTreeMap<PathBuf, Arc<str>>,
     ) -> Result<ResolvedProject, LoadError> {
-        let dialect = self.root.manifest.compilation.dialect;
+        let dialect = self.root.manifest.compilation.dialect();
         let mut syntax = RootParser::default();
         for input in &self.source_inputs {
             if input.language(dialect) == SourceLanguage::Reed {
@@ -110,7 +110,7 @@ impl LoadedProject {
         mut syntax: RootParser<'_>,
     ) -> Result<ResolvedProject, LoadError> {
         if !buffers.is_empty() {
-            let dialect = self.root.manifest.compilation.dialect;
+            let dialect = self.root.manifest.compilation.dialect();
             for (index, input) in self.source_inputs.iter().enumerate() {
                 if let Some(text) = buffers.get(&input.canonical_path)
                     && input.language(dialect) == SourceLanguage::Reed
@@ -275,7 +275,7 @@ impl ResolvedProject {
             return false;
         };
         let input = &self.loaded().source_inputs[index];
-        let dialect = self.context().dialect;
+        let dialect = self.context().dialect();
         if input.language(dialect) == SourceLanguage::Reed
             && !syntax::same_text(self.source_text(input), text)
             && self.loaded().root.source_files.get(index)
@@ -510,7 +510,7 @@ fn apply_root_overlays(
             _ => None,
         })
         .unwrap_or(declared);
-    let dialect = manifest.compilation.dialect;
+    let dialect = manifest.compilation.dialect();
     let closed = initial.keys().filter(|path| !buffers.contains_key(*path));
     for path in buffers.keys().chain(closed) {
         if let Some(&index) = roots.get(path) {
@@ -540,12 +540,7 @@ fn apply_root_overlays(
             continue;
         }
         let manifest = &loaded.root.manifest;
-        if !path.extension().is_some_and(|extension| {
-            manifest
-                .extensions
-                .iter()
-                .any(|item| extension.eq_ignore_ascii_case(item))
-        }) {
+        if !manifest.includes_source(path) {
             continue;
         }
         let relative = relative_portable(&directory, path)?;
@@ -638,7 +633,7 @@ fn apply_dependency_overlays(
         let edits = generate(
             GenerationOptions {
                 source: &original.origin.source,
-                dialect: loaded.root.manifest.compilation.dialect,
+                dialect: loaded.root.manifest.compilation.dialect(),
             },
             &inputs,
         )

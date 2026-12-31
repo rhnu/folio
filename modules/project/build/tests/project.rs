@@ -125,14 +125,13 @@ fn fingerprint_tracks_compilation_settings_and_contents() {
     );
     assert_eq!(project_plan(&changed).unwrap().output, "Build/Scripts");
     for mutate in [
-        |ctx: &mut CompilationContext| ctx.build.profile = "release".into(),
         |ctx: &mut CompilationContext| {
             let mut custom = folio_profiles::UserFlag::from("Custom");
             custom.bit = Some(2);
             ctx.user_flags.push(custom);
         },
         |ctx: &mut CompilationContext| ctx.fill_missing_arguments = true,
-        |ctx: &mut CompilationContext| ctx.build.debug_info = false,
+        |ctx: &mut CompilationContext| ctx.debug_info = false,
         |ctx: &mut CompilationContext| ctx.target.max_array_length = 64,
     ] {
         let mut changed = loaded.clone();

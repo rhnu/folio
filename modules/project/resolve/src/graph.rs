@@ -12,7 +12,7 @@ use folio_project_model::{
 };
 use tracing::{debug, info, instrument};
 
-pub const METADATA_SCHEMA: u32 = 6;
+pub const METADATA_SCHEMA: u32 = 7;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolveError {
@@ -130,7 +130,7 @@ pub fn resolve(
         .collect::<Vec<_>>();
     source_files.sort();
     let mut languages = source_files.iter().map(|path| {
-        match SourceLanguage::for_path(Path::new(path), manifest.compilation.dialect) {
+        match SourceLanguage::for_path(Path::new(path), manifest.compilation.dialect()) {
             SourceLanguage::Papyrus(_) => "papyrus",
             SourceLanguage::Reed => "reed",
         }
@@ -144,15 +144,14 @@ pub fn resolve(
         source_root: Some(manifest.source_path.value.clone()),
         source_files,
         language,
-        dialect: Some(manifest.compilation.dialect.as_str().into()),
+        dialect: Some(manifest.compilation.dialect().as_str().into()),
     });
     let metadata = Metadata {
         schema: METADATA_SCHEMA,
         root: root_id,
         target: manifest.compilation.target.id().into(),
-        profile: manifest.compilation.build.profile.clone(),
         fill_missing_arguments: manifest.compilation.fill_missing_arguments,
-        debug_info: manifest.compilation.build.debug_info,
+        debug_info: manifest.compilation.debug_info,
         source: manifest.source_path.value.clone(),
         output: manifest.output_path.value.clone(),
         user_flags: manifest.compilation.user_flags.clone(),
@@ -189,7 +188,7 @@ fn resolve_dependencies(
     let mut resolved_packages = Vec::new();
     let mut edges = Vec::new();
     let mut requirements = Vec::new();
-    let expected_profile = manifest.compilation.dialect.declaration_profile();
+    let expected_profile = manifest.compilation.dialect().declaration_profile();
     info!(
         dependency_count = dependencies.len(),
         "resolving dependency occurrences"
@@ -247,7 +246,7 @@ fn resolve_dependencies(
             source_root: None,
             source_files: Vec::new(),
             language: Some("papyrus".into()),
-            dialect: Some(manifest.compilation.dialect.as_str().into()),
+            dialect: Some(manifest.compilation.dialect().as_str().into()),
         });
         requirements.push(ExternalRequirement {
             package: id.clone(),

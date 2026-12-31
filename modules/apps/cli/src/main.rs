@@ -194,6 +194,7 @@ impl CliError {
                 | LoadError::PscDeclarations { .. }
                 | LoadError::PexDeclarations { .. }
                 | LoadError::ExperimentalDependency { .. }
+                | LoadError::ReedDisabled(_)
                 | LoadError::Resolve(_)
                 | LoadError::InvalidPath { .. }
                 | LoadError::NotFound(_)
@@ -258,6 +259,7 @@ fn project_error_code(error: &LoadError) -> &'static str {
         LoadError::SourceDeclarations { .. } | LoadError::PscDeclarations { .. } => "PSC001",
         LoadError::PexDeclarations { .. } => "PEX001",
         LoadError::ExperimentalDependency { .. } => "PEX002",
+        LoadError::ReedDisabled(_) => "REED002",
         LoadError::Resolve(resolve) => match &resolve.kind {
             ResolveErrorKind::DuplicateDependencyAlias(_) => "RESOLVE002",
             ResolveErrorKind::ProfileMismatch { .. } => "DECL003",

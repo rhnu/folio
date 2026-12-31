@@ -180,7 +180,7 @@ The [PEX backend](../../modules/backends/pex/src/lib.rs) accepts validated Skyri
 If a function declaration or emitted operation comes from another file, including an inlined helper,
 the backend omits the entire line table for that function. Other functions retain their mappings. The independent [PEX codec](../../modules/formats/pex/src/lib.rs) rejects unsupported game IDs, versions, and opcodes. It checks accessor type names by their case-insensitive spelling across string table entries. [External inspection](build-artifacts.md#external-pex) can read structurally valid files even when their counts exceed a packed VM field.
 
-A trailing void `RETURN` is added only when MIR control flow can still reach the end of the function. Expansion decisions and evaluation order are independent of debug line mappings. `build.profile` does not currently select an optimization level.
+A trailing void `RETURN` is added only when MIR control flow can still reach the end of the function. Expansion decisions and evaluation order are independent of debug line mappings.
 
 [Builds and artifacts](build-artifacts.md) defines PEX byte caching and output publication.
 

@@ -4,13 +4,12 @@ use folio_project_model::PackageId;
 use folio_project_resolve::ResolvedProject;
 use serde::Serialize;
 
-/// A package, target and profile have one logical build identity.
+/// A versioned root package and its target identify one build unit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BuildUnit {
     pub id: String,
     pub package: PackageId,
     pub target: String,
-    pub profile: String,
     pub format: String,
     pub scripts: Vec<PlannedScript>,
 }
@@ -53,13 +52,6 @@ impl std::fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
-/// The same identity binds persisted generations to their originating root.
-pub(crate) fn unit_id(package: &PackageId, target: &str, profile: &str) -> String {
-    let identity =
-        serde_json::to_vec(&(package, target, profile)).expect("build identity is serializable");
-    blake3::hash(&identity).to_hex().to_string()
-}
-
 /// Plan only resolver-selected scripts owned by the current workspace.
 ///
 /// # Errors
@@ -69,8 +61,7 @@ pub(crate) fn unit_id(package: &PackageId, target: &str, profile: &str) -> Strin
 /// Panics if the build identity cannot be serialized.
 pub fn project_plan(project: &ResolvedProject) -> Result<ProjectPlan, PlanError> {
     let metadata = project.metadata();
-    let context = project.context();
-    let target = context.target;
+    let target = project.context().target;
     let package = &metadata.root;
     let roots = project.root_scripts();
     let mut scripts = Vec::with_capacity(roots.len());
@@ -95,10 +86,9 @@ pub fn project_plan(project: &ResolvedProject) -> Result<ProjectPlan, PlanError>
     // Resolver selections are unique and sorted by script key. The manifest has one root.
     let version = folio_backend_pex::format_for(target.abi).pex_version();
     let unit = BuildUnit {
-        id: unit_id(package, target.id(), &context.build.profile),
+        id: super::output::unit_id(package, target.id()),
         package: package.clone(),
         target: target.id().to_owned(),
-        profile: context.build.profile.clone(),
         format: format!(
             "pex-{}.{}-{}",
             version.major(),
@@ -108,7 +98,7 @@ pub fn project_plan(project: &ResolvedProject) -> Result<ProjectPlan, PlanError>
         scripts,
     };
     Ok(ProjectPlan {
-        schema: 4,
+        schema: 5,
         root: package.clone(),
         output: metadata.output.clone(),
         units: vec![unit],

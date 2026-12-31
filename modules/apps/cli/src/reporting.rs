@@ -43,7 +43,7 @@ pub(super) fn write_build_json(
         })
         .collect::<Vec<_>>();
     let diagnostics = diagnostics.map_or(&[][..], |report| report.diagnostics.as_slice());
-    let report = serde_json::json!({"schema": 4, "success": outcome.success, "cache": cache, "unchanged": outcome.unchanged, "diagnostics": diagnostics});
+    let report = serde_json::json!({"schema": 5, "success": outcome.success, "cache": cache, "unchanged": outcome.unchanged, "diagnostics": diagnostics});
     write_json(output, &report)
 }
 
@@ -225,11 +225,10 @@ pub(super) fn write_json<T: Serialize>(output: &mut impl Write, value: &T) -> Re
 pub(super) fn print_metadata(output: &mut impl Write, metadata: &Metadata) -> Result<(), CliError> {
     writeln!(
         output,
-        "{} {} -> {} ({})",
+        "{} {} -> {}",
         metadata.root.name,
         metadata.root.version.as_deref().unwrap_or(""),
-        metadata.target,
-        metadata.profile
+        metadata.target
     )
     .map_err(CliError::Output)?;
     writeln!(

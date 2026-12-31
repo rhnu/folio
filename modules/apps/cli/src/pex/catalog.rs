@@ -133,7 +133,7 @@ impl Catalog {
             .root_scripts()
             .filter_map(|selection| {
                 let path = selection.selected.source_path.as_deref()?;
-                (SourceLanguage::for_path(Path::new(path), project.context().dialect)
+                (SourceLanguage::for_path(Path::new(path), project.context().dialect())
                     == SourceLanguage::Reed)
                     .then_some((selection.script.as_str(), path))
             })

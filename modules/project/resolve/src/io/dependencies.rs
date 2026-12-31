@@ -86,7 +86,7 @@ pub(super) fn load_dependencies(
         }) {
             return Err(LoadError::Cancelled);
         }
-        if specification.kind == DependencyKind::Pex && !manifest.experimental_pex_dependencies {
+        if specification.kind == DependencyKind::Pex && !manifest.experimental.pex_dependencies {
             return Err(LoadError::ExperimentalDependency {
                 name: specification.name.value.clone(),
             });
@@ -101,7 +101,7 @@ pub(super) fn load_dependencies(
             canonical_path
         };
         let source_key = format!("dependency:{index}");
-        let dialect = manifest.compilation.dialect;
+        let dialect = manifest.compilation.dialect();
         let source_label = format!("dependency/{index}");
         let inputs = Inputs::read(specification, &canonical_path, snapshots)?;
         let selected = psc.select(&canonical_path, &inputs);
@@ -213,7 +213,11 @@ impl Inputs {
             DependencyKind::Psc | DependencyKind::Pex => {
                 let psc = specification.kind == DependencyKind::Psc;
                 let extension = if psc { "psc" } else { "pex" };
-                let files = scan::collect_files(path, &[extension.into()], snapshots)?;
+                let files = scan::collect_files(
+                    path,
+                    scan::FileFilter::Extensions(&[extension]),
+                    snapshots,
+                )?;
                 if psc && files.is_empty() {
                     return Err(LoadError::InvalidPath {
                         path: path.to_owned(),
@@ -324,7 +328,7 @@ pub fn generate_psc_directory(
     let inputs = collect_sources(
         root,
         "",
-        &["psc".into()],
+        scan::FileFilter::Extensions(&["psc"]),
         "generation",
         encoding,
         &mut snapshots,

@@ -24,12 +24,14 @@ folio verify
 
 ## 实验性语言 Reed
 
-在 `folio.toml` 中加入以下设置，即可在 Papyrus 项目中使用 [Reed 语法](docs/reed.md)。Papyrus 的扩展名列表保留 `psc`。
+在 `folio.toml` 中加入以下开关，即可单独使用 [Reed](docs/reed.md)，也可以和 Papyrus 混用。
 
 ```toml
 [experimental]
 reed = true
 ```
+
+Folio 始终识别 `.psc` 文件。开启 Reed 后还会读取 `.reed` 文件。可选的 `[languages.reed]` 表要求先开启此开关，目前只接受空表。Reed 配置项在后续版本中可能发生不兼容的变化。
 
 一个 `.reed` 文件可以声明多个脚本。每个 `script` 对应一份 PEX，并声明该脚本的实例存储。`impl` 可以从其他文件补充方法，`module` 为调用方提供工具函数。Reed 使用大括号，名称区分大小写，支持块表达式和可空引用。Papyrus 只能访问显式导出的接口。迁移 Papyrus 实例字段时，可以用 [`@unmangled`](docs/reed.md#preserving-field-names) 保留它在 PEX 中的存储名。Reed 仍处于实验阶段，后续版本可能引入不兼容的改动。
 
@@ -90,26 +92,15 @@ folio pex patch Example.bsa --entry scripts/Quest.pex --member Scene.OnUpdate --
 
 ## 项目配置
 
-清单使用当前版本的字段与默认值，不声明 schema 版本。下例展示默认源码与输出目录；`[paths]` 可省略。
+清单只需填写项目名称和项目版本。清单本身没有格式版本，按当前编译器支持的字段和默认值解析，未知字段会报错。
 
 ```toml
 [package]
 name = "my-mod"
 version = "0.1.0"
-
-[paths]
-source = "Source/Scripts"
-output = "Scripts"
-
-[languages.papyrus]
-dialect = "skyrim"
-extensions = ["psc"]
-
-[build]
-target = "skyrim-se"
-profile = "dev"
-emit = ["pex"]
 ```
+
+需要更改源码或输出目录时，使用 `[paths]`。默认目标 `skyrim-se` 使用 Skyrim Papyrus，生成带调试信息的 PEX。可选的 `[build]` 表支持 `target`、`debug-info` 和 `user-flags`。Papyrus 的调用行为在 `[languages.papyrus]` 中配置。示例见[清单设置](docs/architecture/project-model.md#manifest)。
 
 依赖支持 PSC 目录（`psc`）、实验性的 PEX 目录（`pex`）、声明文件（`decl`）和全局本地仓库条目（`repo`）。四种输入都提供 API 声明。后列依赖按整脚本覆盖前面的同名脚本；根项目源码优先于所有依赖。项目仍须自行提供所需的运行时实现。
 
@@ -130,7 +121,7 @@ path = "../OtherMod/Source/Scripts"
 
 客户端需要 VS Code 1.150.0 或更高版本。它识别 `.psc` 和 `.reed` 文件，提供文件图标、语法与语义高亮、带文档和来源链接的声明 hover、针对关键字、内置类型、字面量和运算符的离线 Skyrim 语言 hover、补全、签名提示、引用查询、继承导航、CodeLens、参数提示、Reed 推断类型提示、经过验证的项目符号重命名、符号搜索和格式化。Papyrus 语言 hover 在源码和只读 API 文档中提供字面量值、示例与 Creation Kit 参考链接。没有 PSC 源码的依赖以只读 API 声明视图打开。它优先使用配置的 Folio 可执行文件或目录，然后搜索 `PATH`。在 `editors/vscode` 运行 `npm ci` 和 `npm run package` 可打包客户端。VSIX 不包含 Folio 可执行文件。安装、设置、调试和发布方式见[扩展 README](editors/vscode/README.md)。
 
-Reed 悬停文档解释关键字、注解、内置类型、字面量和运算符，并提供示例和语言指南链接。扩展打开文件时立即提供 TextMate 语法高亮。发现候选 `folio.toml` 后，当前窗口才会启动一个语言服务器。可以直接打开包含多个 Mod 的上级目录，扩展会根据最近清单的源码目录和扩展名判断脚本归属。未归属项目且未被选为 PSC 依赖的文件只保留语法高亮。
+Reed 悬停文档解释关键字、注解、内置类型、字面量和运算符，并提供示例和语言指南链接。扩展打开文件时立即提供 TextMate 语法高亮。发现候选 `folio.toml` 后，当前窗口才会启动一个语言服务器。可以直接打开包含多个 Mod 的上级目录，扩展会根据最近清单的源码目录和 Reed 开关判断脚本归属。未归属项目且未被选为 PSC 依赖的文件只保留语法高亮。
 
 项目加载期间即可查询文档大纲。首次搜索工作区符号时，扩展会发现尚未打开的项目，只索引源码声明，无需加载这些项目的 SDK。状态栏跟随当前文件，区分加载、后台检查和项目问题。项目级诊断显示在 `folio.toml` 下。语义分析就绪后刷新语义高亮、CodeLens 和内联提示。不同项目可以共享未变化的 SDK 声明，编辑器还会从 `FOLIO_HOME/cache/lsp`（默认 `~/.folio/cache/lsp`）读取之前会话缓存的已保存文件大纲和依赖声明。
 

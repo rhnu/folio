@@ -5,7 +5,7 @@ pub(super) mod support;
 
 pub(super) fn with_reed_sources(files: &[(&str, &str)]) -> ResolvedProject {
     let mut loaded = support::fixture("ScriptName Legacy\n", "Legacy");
-    loaded.root.manifest.extensions.push("reed".into());
+    loaded.root.manifest.experimental.reed = true;
     loaded.root_key = "C:/workspace/folio.toml".into();
     loaded.root.source_key.clone_from(&loaded.root_key);
     loaded.source_inputs[0]
@@ -22,7 +22,7 @@ pub(super) fn with_reed_sources(files: &[(&str, &str)]) -> ResolvedProject {
         loaded
             .root
             .source_files
-            .push(input.source_file(loaded.root.manifest.compilation.dialect));
+            .push(input.source_file(loaded.root.manifest.compilation.dialect()));
         loaded.source_inputs.push(input);
     }
     loaded.resolve().unwrap()
@@ -483,14 +483,14 @@ fn changing_only_artifact_options_reuses_analysis_but_preserves_both_contexts() 
     let mut loaded = support::fixture("Scriptname Root\n", "Root");
     let mut service = ProjectAnalysis::new();
     let original = service.sync_project(&support::resolve(&loaded)).unwrap();
-    loaded.root.manifest.compilation.build.debug_info = false;
+    loaded.root.manifest.compilation.debug_info = false;
     let updated = service.sync_project(&support::resolve(&loaded)).unwrap();
     assert_eq!(
         original.view().analysis.generation(),
         updated.view().analysis.generation()
     );
-    assert!(original.project().context().build.debug_info);
-    assert!(!updated.project().context().build.debug_info);
+    assert!(original.project().context().debug_info);
+    assert!(!updated.project().context().debug_info);
 }
 
 #[test]

@@ -5,7 +5,7 @@ use folio_project_model::{DeclarationLocation, DeclaredScript, DependencyKind, S
 use super::*;
 
 fn fixture(names: &[&str]) -> (LoadedRoot, Vec<LoadedDependency>) {
-    let mut text = "[package]\nname = \"root\"\nversion = \"0.2.0\"\n[languages.papyrus]\ndialect = \"skyrim\"\nextensions = [\"psc\"]\n[build]\ntarget = \"skyrim-se\"\nprofile = \"dev\"\nemit = [\"pex\"]\n".to_owned();
+    let mut text = "[package]\nname = \"root\"\nversion = \"0.2.0\"\n".to_owned();
     for name in names {
         write!(
             text,

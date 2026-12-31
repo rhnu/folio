@@ -1,6 +1,10 @@
 //! Project identities and resolved decisions, independent of file loading.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use folio_profiles::{PapyrusDialect, TargetProfile, UserFlag};
 use serde::{Deserialize, Serialize};
@@ -56,19 +60,23 @@ pub enum SourceEncoding {
 /// SDK visibility is determined separately by whole-script selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompilationContext {
-    pub dialect: PapyrusDialect,
     pub target: TargetProfile,
     /// Allocated bits and declaration scopes, in canonical order.
     pub user_flags: Vec<UserFlag>,
     pub fill_missing_arguments: bool,
-    pub build: BuildOptions,
+    /// Include function and line mappings in PEX without changing source semantics.
+    pub debug_info: bool,
 }
 
-/// Build-only settings never invalidate parsing or body analysis.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct BuildOptions {
-    pub profile: String,
-    pub debug_info: bool,
+impl CompilationContext {
+    pub const fn dialect(&self) -> PapyrusDialect { self.target.abi.papyrus_dialect() }
+}
+
+/// Opt-ins are independent of any language-specific settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Experimental {
+    pub reed: bool,
+    pub pex_dependencies: bool,
 }
 
 /// A parsed single-package manifest with field-level source positions.
@@ -81,13 +89,21 @@ pub struct Manifest {
     pub source_path: LocatedString,
     pub output_path: LocatedString,
     pub compilation: CompilationContext,
-    /// Enabled root source extensions. Dependency readers keep their own input formats.
-    pub extensions: Vec<String>,
+    pub experimental: Experimental,
     /// Rule ID to severity (off, info, warning, error) for project linting.
     pub lint_rules: BTreeMap<String, String>,
-    /// Explicit gate for binary PEX API dependencies.
-    pub experimental_pex_dependencies: bool,
     pub dependencies: Vec<DependencySpec>,
+}
+
+impl Manifest {
+    /// Root discovery and editor buffers share the same fixed source suffixes.
+    /// Declaration dependencies use the format selected by their kind.
+    pub fn includes_source(&self, path: &Path) -> bool {
+        path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("psc")
+                || (self.experimental.reed && ext.eq_ignore_ascii_case("reed"))
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,7 +249,6 @@ pub struct Metadata {
     pub schema: u32,
     pub root: PackageId,
     pub target: String,
-    pub profile: String,
     pub fill_missing_arguments: bool,
     pub debug_info: bool,
     pub source: String,

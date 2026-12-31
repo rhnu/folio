@@ -4,7 +4,7 @@ use folio_project_model::SourceId;
 use folio_project_resolve::ResolvedProject;
 
 /// Bump when key inputs or cache representation change.
-pub const CACHE_SCHEMA: u32 = 9;
+pub const CACHE_SCHEMA: u32 = 10;
 
 /// Use the final script, portable origin path and byte range. File IDs belong
 /// to a single analysis view, and ranges can coincide in separate impl files.
@@ -128,13 +128,13 @@ pub(crate) fn input_key(project: &ResolvedProject, compiler_identity: &str) -> S
         &root.name,
         &root.version,
         &root.source_path.value,
-        &root.extensions,
-        context.dialect.as_str(),
+        root.experimental.reed,
+        context.dialect().as_str(),
         context.target,
         (format.pex_game_id(), version.major(), version.minor()),
         &context.user_flags,
         context.fill_missing_arguments,
-        &context.build,
+        context.debug_info,
     );
     let payload = serde_json::to_vec(&(
         CACHE_SCHEMA,

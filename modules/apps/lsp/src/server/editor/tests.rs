@@ -97,9 +97,7 @@ fn context_file(
     api: Option<DeclarationBundle>,
     psc: Option<&str>,
 ) -> QueryContext {
-    let mut manifest = String::from(
-        "[package]\nname='demo'\nversion='0.1.0'\n[languages.papyrus]\ndialect='skyrim'\nextensions=['psc']\n[build]\ntarget='skyrim-se'\nprofile='dev'\nemit=['pex']\n",
-    );
+    let mut manifest = String::from("[package]\nname='demo'\nversion='0.1.0'\n");
     if api.is_some() {
         manifest.push_str("\n[[dependencies]]\nname='api'\n");
         manifest.push_str(if psc.is_some() {
@@ -127,7 +125,7 @@ fn context_file(
         root: LoadedRoot {
             source_key: "D:/synthetic/src/folio.toml".into(),
             source_id: SourceId::Project,
-            source_files: vec![input.source_file(manifest.compilation.dialect)],
+            source_files: vec![input.source_file(manifest.compilation.dialect())],
             manifest,
         },
         source_inputs: vec![input],

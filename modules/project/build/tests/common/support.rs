@@ -17,13 +17,6 @@ name = "app"
 version = "1"
 [paths]
 source = "src"
-[languages.papyrus]
-dialect = "skyrim"
-extensions = ["psc"]
-[build]
-target = "skyrim-se"
-profile = "dev"
-emit = ["pex"]
 "#,
     )
     .expect("test fixture operation succeeds");

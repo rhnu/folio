@@ -8,7 +8,7 @@ The reference has three stable domains:
 - [Dialects and target differences](papyrus/dialects.md): Fallout, Starfield, and other game-specific language differences.
 - [Runtime semantics and built-in behavior](papyrus/runtime.md): dispatch, scheduling, persistence, failures, and special engine operations.
 
-Folio currently selects `languages.papyrus.dialect = "skyrim"` and `build.target = "skyrim-se"`. Other documented dialects provide evidence for future development, not implemented parser or generation targets. Accepted syntax, target capabilities, and runtime API availability are separate requirements.
+Folio derives the Papyrus dialect from `build.target`. The default and only supported target, `skyrim-se`, selects the Skyrim dialect. Other documented dialects provide evidence for future development. Accepted syntax, target capabilities, and runtime API availability are separate requirements.
 
 This reference excludes CK/SKSE API catalogs. Engine methods remain in scope when their special behavior affects language implementation. See [Folio behavior boundary](#folio-behavior-boundary) for existing implementation descriptions and the [conformance roadmap](planning/roadmap.md#papyrus-conformance) for identified implementation deviations and unresolved verification.
 
@@ -488,7 +488,7 @@ Flag ProjectTag 7
 
 This supplemental evidence comes from a compiler project, not Bethesda's language-reference category. Modern composite flags and new applicability kinds belong in the dialect guide.
 
-Folio's manifest-defined `user-flags` model supports explicit indexes and declaration scopes, deterministic allocation for omitted indexes, and separate property/backing-storage routing. It does not load `.flg` files or claim equivalence to the original compiler's flag-file parser. See [manifest configuration](architecture/project-model.md#manifest).
+Folio's `build.user-flags` setting supports explicit indexes and declaration scopes, deterministic allocation for omitted indexes, and separate property/backing-storage routing. It does not load `.flg` files or claim equivalence to the original compiler's flag-file parser. See [manifest configuration](architecture/project-model.md#manifest).
 
 The current [Folio target profile](architecture/compiler.md#target-lowering-and-skyrim-ir) documents maximum user-flag bit 31. That implementation parameter is not, by itself, evidence for the original CK compiler's complete flag validation rules.
 

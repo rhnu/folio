@@ -127,7 +127,7 @@ fn read_manifest(
 /// Reports an invalid manifest or a missing explicit project.
 pub fn manifest_dialect(path: &Path) -> Result<PapyrusDialect, LoadError> {
     let (_, manifest) = load_manifest(Path::new("."), Some(path))?;
-    Ok(manifest.compilation.dialect)
+    Ok(manifest.compilation.dialect())
 }
 
 /// Discover and parse one manifest without loading sources or dependencies.
@@ -158,7 +158,7 @@ pub fn load_root_sources(start: &Path, explicit: Option<&Path>) -> Result<RootSo
     let inputs = collect_sources(
         base,
         &manifest.source_path.value,
-        &manifest.extensions,
+        scan::FileFilter::Project(&manifest),
         &key,
         SourceEncoding::Utf8,
         &mut snapshots,
@@ -179,7 +179,7 @@ pub fn load_root_sources(start: &Path, explicit: Option<&Path>) -> Result<RootSo
     );
     Ok(RootSources {
         package_name: manifest.name,
-        dialect: manifest.compilation.dialect,
+        dialect: manifest.compilation.dialect(),
         inputs,
         with_bom,
     })
@@ -213,6 +213,7 @@ pub enum LoadError {
     ExperimentalDependency {
         name: String,
     },
+    ReedDisabled(PathBuf),
     RepoMissing {
         repo: PathBuf,
         key: String,
@@ -251,6 +252,11 @@ impl std::fmt::Display for LoadError {
             Self::ExperimentalDependency { name } => write!(
                 f,
                 "PEX dependency {name} requires [experimental] pex-dependencies = true"
+            ),
+            Self::ReedDisabled(root) => write!(
+                f,
+                "{} contains .reed files but no .psc files. Set reed = true under [experimental] in folio.toml",
+                root.display()
             ),
             Self::RepoMissing {
                 repo,
@@ -445,7 +451,7 @@ pub fn load_editor_with_home(
     // selection. New unsaved files enter later through with_overlays.
     for input in &loaded.source_inputs {
         if let Some(text) = buffers.get(&input.canonical_path)
-            && input.language(loaded.root.manifest.compilation.dialect) == SourceLanguage::Reed
+            && input.language(loaded.root.manifest.compilation.dialect()) == SourceLanguage::Reed
             && text != &input.text
         {
             initial.insert(input.canonical_path.clone(), Arc::clone(text));
@@ -476,7 +482,7 @@ fn load_inputs(
     let watch_plan = watch::for_manifest(&path, base, &manifest, home);
     if !progress(LoadProgress::Watches {
         plan: &watch_plan,
-        dialect: Some(manifest.compilation.dialect),
+        dialect: Some(manifest.compilation.dialect()),
     }) {
         return Err(LoadError::Cancelled);
     }
@@ -485,7 +491,7 @@ fn load_inputs(
     let source_inputs = collect_sources(
         base,
         &manifest.source_path.value,
-        &manifest.extensions,
+        scan::FileFilter::Project(&manifest),
         &root_key,
         SourceEncoding::Utf8,
         &mut snapshots,
@@ -497,7 +503,7 @@ fn load_inputs(
     } = load_dependencies(&manifest, base, home, cache, psc, &mut snapshots, progress)?;
     let source_files = source_inputs
         .iter()
-        .map(|input| syntax.disk_file(input, manifest.compilation.dialect))
+        .map(|input| syntax.disk_file(input, manifest.compilation.dialect()))
         .collect();
     let root = LoadedRoot {
         source_key: root_key.clone(),

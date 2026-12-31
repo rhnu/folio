@@ -5,8 +5,8 @@ CLI and LSP use the same project resolution and analysis view. Tooling uses the 
 The [shared project check](../../modules/project/build/src/check.rs) combines
 semantic diagnostics and target feasibility. The CLI and language server use
 the same limits and source locations. Only a build retains the validated Skyrim IR
-for PEX generation. Formatting and declaration extraction use the source
-dialect independently of target generation.
+for PEX generation. Within a project, formatting and declaration extraction
+use the Papyrus dialect selected by `build.target` without generating PEX.
 
 Completion, declaration navigation, references and rename share the compiler's namespace-aware symbol keys. Signature help and parameter hints consume bound argument positions and labels from HIR. A recovered argument with no bound position does not consume another argument's parameter. An unavailable PEX default is displayed as `= ?`.
 
@@ -102,7 +102,7 @@ For [Reed sources](../reed.md), the [IDE](../../modules/tooling/ide/src/reed.rs)
 
 The [stdio loop](../../modules/apps/lsp/src/lib.rs) continues processing edits, cancellation and shutdown during loading. It sleeps on the bounded input channel when no project worker has pending work. The [workspace](../../modules/apps/lsp/src/server/workspace.rs) gives each active manifest its own worker, generation, analysis host and diagnostics. Two query workers share a queue of up to 64 waiting requests. Completion, hover, signatures and immediate navigation take priority. After four interactive requests, a waiting background query runs. Identical waiting semantic-token, CodeLens and inlay requests coalesce within a project generation. Different hint ranges remain distinct. Formatting uses the query queue as soon as a project dialect and document text are available. It can run before semantic analysis is ready. Publication checks the captured generation, open document identity and version under the same lock as other edit results.
 
-Clients that opt into `initializationOptions.folio.multiProject` send workspace folders and optional folder-specific manifest paths. [Discovery](../../modules/apps/lsp/src/server/workspace/discovery.rs) checks the nearest ancestor `folio.toml` up to the workspace folder, then checks `paths.source` and the configured extensions. Loose files use the filesystem root as the boundary. An invalid manifest reports its own error. `folio/ownership` associates a URI with a project or null. `folio/manifestsChanged` triggers rediscovery. Clients without multi-project negotiation retain their startup project for the session.
+Clients that opt into `initializationOptions.folio.multiProject` send workspace folders and optional folder-specific manifest paths. [Discovery](../../modules/apps/lsp/src/server/workspace/discovery.rs) checks the nearest ancestor `folio.toml` up to the workspace folder, then checks `paths.source` and the [project's language selection](project-model.md#experimental-reed-sources). Loose files use the filesystem root as the boundary. An invalid manifest reports its own error. `folio/ownership` associates a URI with a project or null. `folio/manifestsChanged` triggers rediscovery. Clients without multi-project negotiation retain their startup project for the session.
 
 In multi-project mode the [workspace](../../modules/apps/lsp/src/server/workspace/residency.rs) keeps every project with an open root, a routed PSC dependency or a read-only declaration document. An in-flight declaration request keeps its project available until the read completes. If a manifest disappears, an open declaration tab can show an unavailable document. A file event restoring the same manifest in the configured workspace reloads the project while the tab is still open. The workspace also keeps the most recently idle project for disk diagnostics and quick reopening. When several projects lose their last input together, the closing document's query owner takes priority.
 

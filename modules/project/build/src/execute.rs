@@ -286,7 +286,7 @@ pub fn prepare_success(
             || serde_json::to_value(&planned.package.source).expect("source identity serializes")
                 != completed.package_source
             || planned.target != completed.target
-            || planned.profile != completed.profile
+            || completed.recorded_profile.is_some()
             || completed.fingerprint.is_empty()
             || !output::safe_generation(&completed.generation, &completed.unit_id)
         {
@@ -417,7 +417,7 @@ pub fn build_project(
     let mut generations = output::Generations::new(&lock, &build_root, &cache_root, previous);
     let context = BuildContext {
         snapshot: &snapshot,
-        debug_info: project.context().build.debug_info,
+        debug_info: project.context().debug_info,
         target: &target,
         command_key: &command_key,
         clean_decisions: (target.diagnostics.is_empty() && project.is_disk_capture())
@@ -522,7 +522,7 @@ impl BuildContext<'_> {
             package_source: serde_json::to_value(&unit.package.source)
                 .expect("source identity serializes"),
             target: unit.target.clone(),
-            profile: unit.profile.clone(),
+            recorded_profile: None,
             fingerprint,
             clean_decisions: self.clean_decisions.map(str::to_owned),
             generation,

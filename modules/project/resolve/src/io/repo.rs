@@ -170,7 +170,7 @@ impl FolioHome {
         let root = self.contained(&self.repo())?;
         let files = scan::collect_files(
             &root,
-            &["fdecl".into(), "json".into()],
+            scan::FileFilter::Extensions(&["fdecl", "json"]),
             &mut Snapshots::default(),
         )?;
         files

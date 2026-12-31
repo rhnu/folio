@@ -44,6 +44,49 @@ fn aliases_reuse_physical_bytes_but_keep_each_logical_occurrence_and_encoding() 
 }
 
 #[test]
+fn disabled_reed_cannot_turn_a_reed_only_project_into_an_empty_build() {
+    let root = Path::new("src");
+    let mut manifest =
+        crate::manifest::parse("folio.toml", "[package]\nname='demo'\nversion='1'\n").unwrap();
+    let scan = |filter: FileFilter<'_>, names: &[&str]| {
+        walk_files(root, filter, |_| {
+            Ok(names
+                .iter()
+                .map(|name| SnapshotEntry {
+                    name: (*name).into(),
+                    kind: SnapshotEntryKind::File,
+                })
+                .collect())
+        })
+    };
+    let sources = ["Notes.txt", "First.REED", "Second.Psc"];
+    assert!(matches!(
+        scan(FileFilter::Project(&manifest), &sources[..2]),
+        Err(LoadError::ReedDisabled(path)) if path == root
+    ));
+    assert_eq!(
+        scan(FileFilter::Project(&manifest), &sources[..1]).unwrap(),
+        [] as [(String, PathBuf); 0]
+    );
+    assert_eq!(
+        scan(FileFilter::Project(&manifest), &sources).unwrap(),
+        [("Second.Psc".into(), root.join("Second.Psc"))]
+    );
+    manifest.experimental.reed = true;
+    assert_eq!(
+        scan(FileFilter::Project(&manifest), &sources).unwrap(),
+        [
+            ("First.REED".into(), root.join("First.REED")),
+            ("Second.Psc".into(), root.join("Second.Psc")),
+        ]
+    );
+    assert_eq!(
+        scan(FileFilter::Extensions(&["psc"]), &sources[..2]).unwrap(),
+        [] as [(String, PathBuf); 0]
+    );
+}
+
+#[test]
 fn overlapping_roots_reuse_directory_membership_and_apply_their_own_filter() {
     let mut capture = Snapshots::default();
     let root = Path::new("sdk");
@@ -52,7 +95,7 @@ fn overlapping_roots_reuse_directory_membership_and_apply_their_own_filter() {
         name: name.into(),
         kind,
     };
-    let psc = walk_files(root, &["psc".into()], |path| {
+    let psc = walk_files(root, FileFilter::Extensions(&["psc"]), |path| {
         capture.directory(path, |path| {
             if path == root {
                 Ok(vec![entries("sub", SnapshotEntryKind::Directory)])
@@ -66,7 +109,7 @@ fn overlapping_roots_reuse_directory_membership_and_apply_their_own_filter() {
         })
     })
     .unwrap();
-    let pex = walk_files(&nested, &["pex".into()], |path| {
+    let pex = walk_files(&nested, FileFilter::Extensions(&["pex"]), |path| {
         capture.directory(path, |_| panic!("duplicate directory read"))
     })
     .unwrap();

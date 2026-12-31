@@ -8,13 +8,17 @@ use super::{
 };
 
 pub(super) fn project() -> LoadedProject {
-    let manifest=crate::manifest::parse("folio.toml",
-        "[package]\nname='demo'\nversion='0.1.0'\n[languages.papyrus]\ndialect='skyrim'\nextensions=['psc']\n[build]\ntarget='skyrim-se'\nprofile='dev'\nemit=['pex']\n[[dependencies]]\nname='api'\nkind='psc'\npath='../api'\nencoding='windows1252'\n").unwrap();
+    let manifest = crate::manifest::parse(
+        "folio.toml",
+        "[package]\nname='demo'\nversion='0.1.0'\n\
+         [[dependencies]]\nname='api'\nkind='psc'\npath='../api'\nencoding='windows1252'\n",
+    )
+    .unwrap();
     let source = "ScriptName External\nString Function Run() Native\n{Original documentation.}\n";
     let bundle = generate(
         GenerationOptions {
             source: "dependency/0",
-            dialect: manifest.compilation.dialect,
+            dialect: manifest.compilation.dialect(),
         },
         &[SourceInput {
             path: "External.psc",
@@ -229,7 +233,7 @@ fn unsaved_reed_sources_project_only_primary_scripts_when_enabled() {
         .with_overlays(buffers.clone())
         .unwrap();
     assert!(disabled.loaded().source_inputs.is_empty());
-    loaded.root.manifest.extensions.push("reed".into());
+    loaded.root.manifest.experimental.reed = true;
     let initial = loaded.resolve().unwrap();
     let view = initial.with_overlays(buffers).unwrap();
     assert_eq!(
@@ -255,7 +259,7 @@ fn unsaved_reed_sources_project_only_primary_scripts_when_enabled() {
 fn reed_revision_tracks_position_changes_and_closes_unsaved_sources() {
     let mut loaded = project();
     loaded.root_key = "D:/workspace/folio.toml".into();
-    loaded.root.manifest.extensions.push("reed".into());
+    loaded.root.manifest.experimental.reed = true;
     let disk = loaded.resolve().unwrap();
     let path = PathBuf::from("D:/workspace/Source/Scripts/New.reed");
     let open = |project: &ResolvedProject, text: &str| {
@@ -290,7 +294,7 @@ fn reed_revision_tracks_position_changes_and_closes_unsaved_sources() {
 fn opening_a_reed_buffer_can_correct_a_duplicate_primary_before_first_selection() {
     let mut loaded = project();
     loaded.root_key = "D:/workspace/folio.toml".into();
-    loaded.root.manifest.extensions.push("reed".into());
+    loaded.root.manifest.experimental.reed = true;
     let path = PathBuf::from("D:/workspace/Source/Scripts/Bundle.reed");
     let source = LoadedSourceInput {
         package_key: loaded.root_key.clone(),
@@ -302,7 +306,7 @@ fn opening_a_reed_buffer_can_correct_a_duplicate_primary_before_first_selection(
     loaded
         .root
         .source_files
-        .push(source.source_file(loaded.root.manifest.compilation.dialect));
+        .push(source.source_file(loaded.root.manifest.compilation.dialect()));
     loaded.source_inputs.push(source);
     assert!(matches!(
         loaded.clone().resolve(),
@@ -335,7 +339,7 @@ fn opening_a_reed_buffer_can_correct_a_duplicate_primary_before_first_selection(
 fn folded_reed_and_psc_artifact_conflicts_retain_both_providers() {
     let mut loaded = project();
     loaded.root_key = "D:/workspace/folio.toml".into();
-    loaded.root.manifest.extensions.push("reed".into());
+    loaded.root.manifest.experimental.reed = true;
     let root = Path::new("D:/workspace/Source/Scripts");
     let inputs = BTreeMap::from([
         (root.join("Bundle.reed"), Arc::<str>::from("script Seen;")),

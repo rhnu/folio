@@ -196,7 +196,7 @@ pub fn try_lower_script(
 fn flag_definitions(target: TargetProfile, user_flags: &[UserFlag]) -> Vec<UserFlag> {
     target
         .abi
-        .flag_dialect()
+        .papyrus_dialect()
         .standard_flags()
         .iter()
         .map(|flag| UserFlag {

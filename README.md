@@ -24,12 +24,14 @@ By default, Folio reads `.psc` files from `Source/Scripts`, writes the root proj
 
 ## Experimental Reed language
 
-To use [Reed syntax](docs/reed.md) alongside Papyrus, add the following table to `folio.toml`. Keep `psc` in the Papyrus extension list.
+To use [Reed](docs/reed.md) on its own or alongside Papyrus, add this switch to `folio.toml`.
 
 ```toml
 [experimental]
 reed = true
 ```
+
+Folio always recognizes `.psc` files and includes `.reed` files when this switch is on. The optional `[languages.reed]` table requires this switch. It currently accepts no fields. Reed settings may change incompatibly between releases.
 
 A `.reed` file can declare multiple scripts. Each `script` produces one PEX and owns its storage. An `impl` can add methods in another file. A `module` supplies helpers to its callers. Reed uses braces, case-sensitive names, expression blocks and nullable references. Only exported interfaces are visible to Papyrus. When porting a Papyrus field, use [`@unmangled`](docs/reed.md#preserving-field-names) to keep its storage name in PEX. The experimental language may change incompatibly.
 
@@ -90,26 +92,15 @@ The patch goes to `.folio/patches/<digest>/Scripts/Quest.pex`. Keep a copy of an
 
 ## Project configuration
 
-The manifest uses the current release's fields and defaults without a schema version. This example shows the default source and output directories; the `[paths]` section is optional.
+Only the package name and version are required. The version identifies your project. The manifest uses the installed compiler's fields and defaults without a schema version. Unknown fields are errors.
 
 ```toml
 [package]
 name = "my-mod"
 version = "0.1.0"
-
-[paths]
-source = "Source/Scripts"
-output = "Scripts"
-
-[languages.papyrus]
-dialect = "skyrim"
-extensions = ["psc"]
-
-[build]
-target = "skyrim-se"
-profile = "dev"
-emit = ["pex"]
 ```
+
+Use `[paths]` to change the source or output directory. The default `skyrim-se` target selects Skyrim Papyrus and generates PEX with debug information. The optional `[build]` table controls `target`, `debug-info` and `user-flags`. Papyrus call behavior is configured under `[languages.papyrus]`. See [manifest settings](docs/architecture/project-model.md#manifest) for examples.
 
 Dependencies can be PSC directories (`psc`), experimental PEX directories (`pex`), declaration files (`decl`), or entries in the user-level declaration repository (`repo`). All four supply API declarations. Later dependencies override earlier scripts as whole units; root project sources take precedence over every dependency. The project remains responsible for the required runtime implementations.
 
@@ -130,7 +121,7 @@ path = "../OtherMod/Source/Scripts"
 
 The client requires VS Code 1.150.0 or later. It recognizes `.psc` and `.reed` files and provides file icons, syntax and semantic highlighting, declaration hover with documentation and source links, offline Skyrim language hover for keywords, built-in types, literals, and operators, completion, signature help, references, inheritance navigation, CodeLens, parameter hints, inferred Reed types, verified project renames, symbol search, and formatting. Papyrus language hover includes literal values, examples, and Creation Kit reference links in source and read-only API documents. Dependencies without PSC source open as read-only API declarations. It uses a configured Folio executable or directory, then searches `PATH`. To package the client, run `npm ci` and `npm run package` in `editors/vscode`. The VSIX does not include the Folio executable. See the [extension README](editors/vscode/README.md) for installation, settings, debugging, and publishing.
 
-Reed hover explains keywords, annotations, built-in types, literals and operators with examples and links to the language guide. The extension shows TextMate highlighting immediately. It starts one language server for the window when it finds a candidate `folio.toml`. You can open a parent folder containing multiple Mods. Each script uses the nearest manifest's source settings, and files outside project sources and selected PSC dependencies keep syntax coloring alone.
+Reed hover explains keywords, annotations, built-in types, literals and operators with examples and links to the language guide. The extension shows TextMate highlighting immediately. It starts one language server for the window when it finds a candidate `folio.toml`. You can open a parent folder containing multiple Mods. The nearest manifest's source directory and Reed switch determine which scripts belong to each project. Files outside project sources and selected PSC dependencies keep syntax coloring alone.
 
 Document outlines can appear while the project loads. The first workspace symbol search discovers unopened projects and indexes their source declarations without loading their SDKs. The status bar follows the active file and distinguishes loading, background checks and problems. Project-wide diagnostics appear under `folio.toml`. Semantic highlighting, CodeLens and inlay hints refresh when the semantic view is ready. Projects share unchanged SDK declarations. The editor reuses disk-backed outlines and declarations across sessions under `FOLIO_HOME/cache/lsp` (default `~/.folio/cache/lsp`).
 

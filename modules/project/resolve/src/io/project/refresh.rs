@@ -147,7 +147,7 @@ impl ResolvedProject {
             else {
                 return Ok(None);
             };
-            *entry = syntax.disk_file(source, loaded.root.manifest.compilation.dialect);
+            *entry = syntax.disk_file(source, loaded.root.manifest.compilation.dialect());
             loaded.input_snapshots[index] = InputSnapshot::File { path, bytes };
         }
         let disk = Arc::new(

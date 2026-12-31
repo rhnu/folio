@@ -26,7 +26,7 @@ Open a `.psc` or `.reed` file directly, a project folder, or a parent folder con
 
 TextMate coloring is available immediately. The extension looks for the nearest `folio.toml` up to the enclosing workspace folder, or up to the filesystem root for a loose file. With no candidate manifest it skips executable lookup and server startup. Creating, changing, or removing a manifest triggers rediscovery for open files.
 
-The first candidate starts one language server for the window. Folio checks the source path and extensions in the manifest before analyzing a source. Files outside all project sources and selected PSC dependencies keep syntax highlighting alone. Each project has separate diagnostics, progress, and symbol resolution. A missing SDK or invalid manifest is a project error. Other projects remain available.
+The first candidate starts one language server for the window. Folio analyzes `.psc` files in the project's source directory and includes `.reed` files when `experimental.reed` is enabled. Files outside all project sources and selected PSC dependencies keep syntax highlighting alone. Each project has separate diagnostics, progress, and symbol resolution. A missing SDK or invalid manifest is a project error. Other projects remain available.
 
 The server watches resolved manifests, source directories and dependencies, including external files, local repository entries and candidate paths that do not yet exist. It updates these watches when project inputs change. Opening another file in a loaded project reuses the session's semantic view when the inputs match.
 
@@ -43,7 +43,7 @@ VS Code selects the **Reed** language mode (`reed`) for `.reed` files. To includ
 reed = true
 ```
 
-Save the source under the project's source directory, normally `Source/Scripts`. Keep `languages.papyrus.extensions` for Papyrus filenames. The project-level `.folio/` directory holds generated data.
+Save the source under the project's source directory, normally `Source/Scripts`. The project-level `.folio/` directory holds generated data.
 
 ```reed
 script Charges {

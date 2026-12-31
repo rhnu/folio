@@ -50,7 +50,7 @@ pub fn replace_member(
             "incomplete PEX or incompatible project target",
         ));
     }
-    let target = Target::lookup(original, id, context.dialect)?;
+    let target = Target::lookup(original, id, context.dialect())?;
     let owner = folio_declaration_tools::project_pex_object(original, target.object)
         .map_err(|cause| error("pex.patch-host", cause.to_string()))?;
     check_unique(&owner)?;
@@ -64,7 +64,7 @@ pub fn replace_member(
         .analysis
         .analyze_member(
             &owner,
-            context.dialect,
+            context.dialect(),
             PATCH_FILE,
             std::sync::Arc::clone(&fragment.text),
         )

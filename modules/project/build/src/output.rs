@@ -15,6 +15,7 @@ mod index;
 mod publication;
 mod retention;
 
+pub(crate) use index::unit_id;
 pub use index::{IndexRead, read_index, verify_success};
 pub(crate) use publication::{check_private_inputs, publish_project};
 pub(crate) use retention::Generations;
@@ -52,7 +53,10 @@ pub struct UnitRecord {
     pub package_version: String,
     pub package_source: serde_json::Value,
     pub target: String,
-    pub profile: String,
+    /// Previously published generations can include this component in their
+    /// ownership digest. New builds identify units by package and target alone.
+    #[serde(rename = "profile", skip_serializing_if = "Option::is_none")]
+    pub(crate) recorded_profile: Option<String>,
     pub fingerprint: String,
     /// A diagnostic-free build can prove its unit identity before lowering.
     /// Missing evidence never affects ownership of existing output files.

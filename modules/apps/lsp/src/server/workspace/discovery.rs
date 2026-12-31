@@ -69,12 +69,7 @@ impl Layout {
         if !path.starts_with(&self.source) {
             return Some("This file is outside the source directory configured under [paths].");
         }
-        if path.extension().is_some_and(|ext| {
-            self.manifest
-                .extensions
-                .iter()
-                .any(|e| ext.eq_ignore_ascii_case(e))
-        }) {
+        if self.manifest.includes_source(path) {
             return None;
         }
         if path
@@ -233,7 +228,7 @@ impl Discovery {
         let layout = self.manifests.get(manifest)?.as_ref()?;
         layout
             .contains(path)
-            .then(|| SourceLanguage::for_path(path, layout.manifest.compilation.dialect))
+            .then(|| SourceLanguage::for_path(path, layout.manifest.compilation.dialect()))
     }
 
     /// Every containing root needs the buffer, including unsaved files absent from

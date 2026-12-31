@@ -145,7 +145,7 @@ fn fields(script: &Script, layout: &mut Layout<'_>, errors: &mut Vec<ValidationE
 }
 
 fn flags(script: &Script, errors: &mut Vec<ValidationError>) {
-    let dialect = script.target.abi.flag_dialect();
+    let dialect = script.target.abi.papyrus_dialect();
     let standard = dialect.standard_flags();
     let mut names = BTreeSet::new();
     let mut mask = 0u32;
