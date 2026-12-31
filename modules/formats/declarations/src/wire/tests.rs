@@ -47,6 +47,7 @@ fn rejects_unknown_schema_tags_and_irrelevant_facts() {
                 literal.map(str::to_owned),
             )],
             None,
+            None,
         );
         assert!(decode(&payload(member)).is_err());
     }
@@ -59,6 +60,7 @@ fn rejects_unknown_schema_tags_and_irrelevant_facts() {
         99,
         None,
         vec![],
+        None,
         None,
     );
     assert!(decode(&payload(property)).is_err());

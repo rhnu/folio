@@ -18,6 +18,7 @@ pub fn symbol_script(symbol: &Symbol) -> Option<&str> {
         | Symbol::SelfReceiver { script }
         | Symbol::ParentReceiver { script }
         | Symbol::Member { script, .. }
+        | Symbol::State { script, .. }
         | Symbol::StateMember { script, .. } => Some(script),
         Symbol::Parameter { owner, .. } => symbol_script(owner),
         _ => None,
@@ -201,6 +202,16 @@ fn exported_nodes(root: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
 
 /// Accessor functions and locals belong to the enclosing member.
 fn exported_member(node: &SyntaxNode, owner: &str) -> Option<(Symbol, TextRange)> {
+    if node.kind() == SyntaxKind::StateDecl {
+        let (name, range) = declaration_name(node, "state")?;
+        return Some((
+            Symbol::State {
+                script: owner.into(),
+                name,
+            },
+            range,
+        ));
+    }
     let (keyword, namespace) = match node.kind() {
         SyntaxKind::FunctionDecl => ("function", MemberNamespace::Callable),
         SyntaxKind::EventDecl => ("event", MemberNamespace::Callable),

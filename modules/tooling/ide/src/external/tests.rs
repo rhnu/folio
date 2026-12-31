@@ -49,6 +49,13 @@ fn inverse_declaration_navigation_preserves_state_and_type_owner() {
     let text = "Scriptname Child Extends Base\nState Busy\n Function Work()\n EndFunction\nEndState\nBase Property Owner Auto\n";
     let view = crate::tests::project(&[]);
     let source = view.psc_document("child", text.into(), PapyrusDialect::Skyrim);
+    let state = Symbol::State {
+        script: "Child".into(),
+        name: "Busy".into(),
+    };
+    let span = source.span(&state).unwrap();
+    assert_eq!(&text[span.start..span.end], "Busy");
+    assert_eq!(source.symbol_at(span.start), Some(state));
     assert_eq!(
         source.symbol_at(text.find("Work").unwrap()),
         Some(Symbol::StateMember {

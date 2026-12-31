@@ -17,6 +17,7 @@ fn game() -> Script {
         members: vec![Member {
             name: "GetFormFromFile".into(),
             documentation: None,
+            nullability: None,
             flags: vec![],
             data: MemberData::Function {
                 return_type: Some("Form".into()),

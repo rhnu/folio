@@ -106,6 +106,7 @@ fn member(info: &MemberInfo) -> declarations::Member {
     };
     declarations::Member {
         name: info.name.clone(),
+        nullability: None,
         documentation: None,
         flags: Vec::new(),
         data,

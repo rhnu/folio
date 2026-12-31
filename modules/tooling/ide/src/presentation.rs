@@ -137,6 +137,17 @@ pub(crate) fn hover_at_definition(
         if let Symbol::Script(name) | Symbol::SelfReceiver { script: name } = symbol {
             let external = view.analysis.external_script(name)?;
             (script_header(external), external.documentation.clone())
+        } else if let Symbol::State { script, name } = symbol {
+            let state = view
+                .analysis
+                .external_script(script)?
+                .states
+                .iter()
+                .find(|s| &s.name == name)?;
+            (
+                format!("{}State {name}", if state.auto { "Auto " } else { "" }),
+                state.documentation.clone(),
+            )
         } else if let Symbol::Parameter { owner, name } = symbol {
             let member = external_member(view, owner)?;
             let parameter = member
@@ -144,9 +155,11 @@ pub(crate) fn hover_at_definition(
                 .iter()
                 .find(|p| p.name.eq_ignore_ascii_case(name))?;
             details.push(format!("Parameter of {}", member.name));
+            sdk_contract(&mut details, member);
             (external_parameter(parameter), None)
         } else {
             let member = external_member(view, symbol)?;
+            sdk_contract(&mut details, member);
             if matches!(member.data, MemberData::UnknownCallable { .. }) {
                 details.push("Callable kind was not recoverable from PEX".into());
             }
@@ -182,6 +195,48 @@ pub(crate) fn hover_at_definition(
     })
 }
 
+fn sdk_contract(details: &mut Vec<String>, member: &Member) {
+    let Some(contract) = member.nullability.as_deref() else {
+        return;
+    };
+    details.push(format!(
+        "SDK contract from {} ({})",
+        contract.source, contract.version
+    ));
+    let mut describe = |label: &str, slot: &folio_format_declarations::ReferenceNullability| {
+        if let Some(nullable) = slot.nullable {
+            let kind = if nullable {
+                "may be None"
+            } else {
+                "must be present"
+            };
+            details.push(format!("{label} {kind}"));
+        }
+        if let Some(nullable) = slot.element_nullable {
+            let kind = if nullable {
+                "may contain None"
+            } else {
+                "are non-null at the SDK boundary"
+            };
+            details.push(format!(
+                "{label} elements {kind}. Reed treats mutable object slots as nullable."
+            ));
+        }
+    };
+    if let Some(result) = &contract.result {
+        describe("Result", result);
+    }
+    for (name, value) in &contract.parameters {
+        describe(name, value);
+    }
+    if !member.is_global() {
+        details.push(
+            "Reed keeps override inputs and dynamically dispatched reference results nullable."
+                .into(),
+        );
+    }
+}
+
 /// Present a source declaration using its precise bound definition.
 fn source_hover(
     view: &IdeSnapshot,
@@ -205,6 +260,7 @@ fn source_hover(
             matches!(
                 node.kind(),
                 SyntaxKind::ScriptDecl
+                    | SyntaxKind::StateDecl
                     | SyntaxKind::FunctionDecl
                     | SyntaxKind::EventDecl
                     | SyntaxKind::PropertyDecl
@@ -444,14 +500,23 @@ pub(crate) fn render_document(
         );
     }
     for state in &script.states {
-        append_format(
-            &mut text,
-            format_args!(
-                "{}State {}\n",
-                if state.auto { "Auto " } else { "" },
-                state.name
-            ),
-        );
+        if state.auto {
+            text.push_str("Auto ");
+        }
+        text.push_str("State ");
+        let start = text.len();
+        text.push_str(&state.name);
+        declarations.push((
+            Symbol::State {
+                script: script.name.clone(),
+                name: state.name.clone(),
+            },
+            TextRange {
+                start,
+                end: text.len(),
+            },
+        ));
+        text.push('\n');
         append_documentation(&mut text, state.documentation.as_deref());
         for item in &state.members {
             append_member(

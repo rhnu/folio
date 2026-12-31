@@ -144,6 +144,7 @@ fn selected_external_descendants_and_state_implementations_are_included() {
     let member = |name: &str, global| Member {
         name: name.into(),
         documentation: None,
+        nullability: None,
         flags: Vec::new(),
         data: MemberData::Function {
             return_type: None,

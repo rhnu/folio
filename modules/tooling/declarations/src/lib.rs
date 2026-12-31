@@ -425,6 +425,7 @@ fn member(
     Ok(Member {
         name: name.clone(),
         documentation: declaration_documentation(node),
+        nullability: None,
         flags: flags.clone(),
         data,
     })

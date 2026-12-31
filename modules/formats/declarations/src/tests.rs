@@ -1,5 +1,58 @@
 use super::*;
 
+const NULLABILITY: &str = r#"{
+    "format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"test"},
+    "scripts":[{"name":"Api","members":[{"name":"Get","kind":"function","native":true,
+        "return_type":"Actor[]","parameters":[{"name":"who","ty":"Actor"}],
+        "nullability":{"source":"SDK manual","version":"2.1","result":{"nullable":false,"element_nullable":true},
+            "parameters":{"who":{"nullable":false}}}
+    },{"name":"Plain","kind":"function"}]}]
+}"#;
+
+#[test]
+fn supplemental_reference_contracts_survive_both_carriers_and_the_cache() {
+    let bundle = decode(NULLABILITY.as_bytes()).unwrap();
+    for format in [DeclarationFormat::Binary, DeclarationFormat::Json] {
+        let bytes = encode(&bundle, format).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), bundle);
+    }
+    assert_eq!(
+        decode_cache_payload(&encode_cache_payload(&bundle).unwrap()).unwrap(),
+        bundle
+    );
+    let changed = decode(
+        NULLABILITY
+            .replace("nullable\":false", "nullable\":true")
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_ne!(semantic_digest(&bundle), semantic_digest(&changed));
+    let mut plain = bundle.clone();
+    plain.scripts[0].members[0].nullability = None;
+    assert_ne!(semantic_digest(&plain), semantic_digest(&bundle));
+}
+
+#[test]
+fn supplemental_contracts_require_evidence_and_applicable_reference_slots() {
+    for (before, after) in [
+        ("SDK manual", " "),
+        ("2.1", ""),
+        ("Actor[]", "Actor"),
+        ("Actor[]", "Int[]"),
+        ("\"ty\":\"Actor\"", "\"ty\":\"Int\""),
+        ("\"name\":\"who\"", "\"name\":\"Who\""),
+        (
+            "\"ty\":\"Actor\"",
+            r#""ty":"Actor","default":{"kind":"literal","value":"None"}"#,
+        ),
+        ("\"kind\":\"function\"", "\"kind\":\"unknown-callable\""),
+        ("\"element_nullable\"", "\"elements\""),
+    ] {
+        let input = NULLABILITY.replacen(before, after, 1);
+        assert!(decode(input.as_bytes()).is_err(), "{input}");
+    }
+}
+
 #[test]
 fn local_payload_keeps_source_and_documentation_and_rejects_truncation() {
     let bundle = decode(br#"{

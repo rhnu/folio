@@ -44,7 +44,57 @@ struct WireMember(
     Option<String>,
     Vec<WireParameter>,
     Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] Option<WireNullability>,
 );
+
+// Older member tuples end after the documentation slot. Keep that exact wire
+// representation when the declaration carries no supplemental contract.
+#[derive(Serialize, Deserialize)]
+struct WireNullability(
+    String,
+    String,
+    Option<WireReference>,
+    Vec<(String, WireReference)>,
+);
+
+#[derive(Serialize, Deserialize)]
+struct WireReference(Option<bool>, Option<bool>);
+
+impl From<crate::ReferenceNullability> for WireReference {
+    fn from(value: crate::ReferenceNullability) -> Self {
+        Self(value.nullable, value.element_nullable)
+    }
+}
+
+impl From<WireReference> for crate::ReferenceNullability {
+    fn from(WireReference(nullable, element_nullable): WireReference) -> Self {
+        Self {
+            nullable,
+            element_nullable,
+        }
+    }
+}
+
+impl TryFrom<WireNullability> for Box<crate::Nullability> {
+    type Error = DecodeError;
+
+    fn try_from(
+        WireNullability(source, version, result, values): WireNullability,
+    ) -> Result<Self, DecodeError> {
+        let mut parameters = std::collections::BTreeMap::new();
+        for (name, value) in values {
+            if parameters.insert(name, value.into()).is_some() {
+                return Err(binary("duplicate nullability parameter"));
+            }
+        }
+        Ok(Self::new(crate::Nullability {
+            source,
+            version,
+            result: result.map(Into::into),
+            parameters,
+        }))
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct WireParameter(String, String, u8, Option<String>);
@@ -191,6 +241,18 @@ fn member_to_wire(member: &Member) -> WireMember {
             })
             .collect(),
         member.documentation.clone(),
+        member.nullability.as_ref().map(|contract| {
+            WireNullability(
+                contract.source.clone(),
+                contract.version.clone(),
+                contract.result.map(Into::into),
+                contract
+                    .parameters
+                    .iter()
+                    .map(|(name, value)| (name.clone(), (*value).into()))
+                    .collect(),
+            )
+        }),
     )
 }
 
@@ -205,6 +267,7 @@ fn member_from_wire(wire: WireMember) -> Result<Member, DecodeError> {
         initial_literal,
         parameters,
         documentation,
+        nullability,
     ) = wire;
     if attributes & !3 != 0 {
         return Err(binary("unknown callable attribute bits"));
@@ -284,6 +347,7 @@ fn member_from_wire(wire: WireMember) -> Result<Member, DecodeError> {
     Ok(Member {
         name,
         documentation,
+        nullability: nullability.map(TryInto::try_into).transpose()?,
         flags,
         data,
     })

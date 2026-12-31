@@ -171,6 +171,16 @@ fn validate_members(
         let field = format!("{field}[{index}]");
         text(&format!("{field}.name"), &member.name)?;
         documentation(&field, member.documentation.as_deref())?;
+        if let Some(contract) = member.nullability.as_deref() {
+            if state.is_some() {
+                return Err(invalid(
+                    field,
+                    "a state implementation inherits its callable's nullability",
+                ));
+            }
+            validate_nullability(&format!("{field}.nullability"), member, dialect, contract)?;
+            *values += 1 + contract.parameters.len();
+        }
         let namespace = member.kind().namespace();
         if !names.insert((namespace, member.name.to_ascii_lowercase())) {
             return Err(invalid(
@@ -240,6 +250,95 @@ fn validate_members(
 fn documentation(field: &str, value: Option<&str>) -> Result<(), DecodeError> {
     if let Some(value) = value {
         text(&format!("{field}.documentation"), value)?;
+    }
+    Ok(())
+}
+
+impl Member {
+    /// Raw analysis inputs can also be supplied directly by a host. A missing
+    /// or invalid contract must never narrow the types of an external member.
+    pub fn checked_nullability(&self, dialect: PapyrusDialect) -> Option<&crate::Nullability> {
+        let contract = self.nullability.as_deref()?;
+        validate_nullability("nullability", self, dialect, contract).ok()?;
+        Some(contract)
+    }
+}
+
+fn validate_nullability(
+    field: &str,
+    member: &Member,
+    dialect: PapyrusDialect,
+    contract: &crate::Nullability,
+) -> Result<(), DecodeError> {
+    if !matches!(
+        member.data,
+        MemberData::Function { .. } | MemberData::Event { .. }
+    ) {
+        return Err(invalid(
+            field,
+            "nullability requires a known function or event",
+        ));
+    }
+    text(&format!("{field}.source"), &contract.source)?;
+    text(&format!("{field}.version"), &contract.version)?;
+    if contract.parameters.is_empty() && contract.result.is_none() {
+        return Err(invalid(field, "specify a parameter or result contract"));
+    }
+    if let Some(slot) = contract.result {
+        validate_reference(&format!("{field}.result"), dialect, member.ty(), slot)?;
+    }
+    container(&format!("{field}.parameters"), contract.parameters.len())?;
+    let mut remaining = contract.parameters.len();
+    for parameter in member.parameters() {
+        let Some(slot) = contract.parameters.get(&parameter.name) else {
+            continue;
+        };
+        let field = format!("{field}.parameters.{}", parameter.name);
+        validate_reference(&field, dialect, Some(&parameter.ty), *slot)?;
+        if slot.nullable == Some(false)
+            && parameter
+                .default
+                .literal()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("none"))
+        {
+            return Err(invalid(
+                field,
+                "a non-null parameter cannot default to None",
+            ));
+        }
+        remaining = remaining
+            .checked_sub(1)
+            .ok_or_else(|| invalid(&field, "duplicate annotated parameter"))?;
+    }
+    if remaining != 0 {
+        return Err(invalid(
+            field,
+            "unknown parameter name in nullability contract",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_reference(
+    field: &str,
+    dialect: PapyrusDialect,
+    ty: Option<&str>,
+    slot: crate::ReferenceNullability,
+) -> Result<(), DecodeError> {
+    let Some((element, array)) = ty.and_then(|t| dialect.type_shape(t)) else {
+        return Err(invalid(field, "nullability requires a reference type"));
+    };
+    if slot.nullable.is_none() && slot.element_nullable.is_none() {
+        return Err(invalid(field, "specify nullable or element_nullable"));
+    }
+    if !array && dialect.is_primitive(element) {
+        return Err(invalid(
+            field,
+            "only script and array references can hold None",
+        ));
+    }
+    if slot.element_nullable.is_some() && (!array || dialect.is_primitive(element)) {
+        return Err(invalid(field, "element_nullable requires a script array"));
     }
     Ok(())
 }

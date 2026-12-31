@@ -114,6 +114,7 @@ pub fn project_pex_object(
         members.push(Member {
             name: variable_name.into(),
             documentation: None,
+            nullability: None,
             flags: Vec::new(),
             data: MemberData::Variable {
                 ty: string(file, variable.type_name)?.into(),
@@ -127,6 +128,7 @@ pub fn project_pex_object(
         members.push(Member {
             name: string(file, property.name)?.into(),
             documentation: documentation(file, property.documentation_string)?,
+            nullability: None,
             flags: Vec::new(),
             data: MemberData::Property {
                 ty: string(file, property.type_name)?.into(),
@@ -189,6 +191,7 @@ fn callable(file: &PexFile, function: &PexFunction) -> Result<Member, Generation
     Ok(Member {
         name: string(file, function.name)?.into(),
         documentation: documentation(file, function.documentation_string)?,
+        nullability: None,
         flags: Vec::new(),
         data: MemberData::UnknownCallable {
             return_type: (!return_type.eq_ignore_ascii_case("none")).then(|| return_type.into()),

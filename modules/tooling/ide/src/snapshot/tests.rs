@@ -205,6 +205,7 @@ fn hierarchy_uses_the_selected_whole_script_and_root_source_precedence() {
             vec![Member {
                 name: "work".into(),
                 documentation: None,
+                nullability: None,
                 flags: Vec::new(),
                 data: MemberData::Function {
                     return_type: None,

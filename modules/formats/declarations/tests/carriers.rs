@@ -32,6 +32,7 @@ fn rejects_unknown_fields_and_cross_callable_duplicates() {
     bundle.scripts[0].members.push(Member {
         name: "read".into(),
         documentation: None,
+        nullability: None,
         flags: vec![],
         data: MemberData::Event {
             native: false,
@@ -43,6 +44,7 @@ fn rejects_unknown_fields_and_cross_callable_duplicates() {
     bundle.scripts[0].members.push(Member {
         name: "read".into(),
         documentation: None,
+        nullability: None,
         flags: vec![],
         data: MemberData::Property {
             ty: "Int".into(),

@@ -10,6 +10,7 @@ fn external() -> IdeSnapshot {
     let member = Member {
         name: "Work".into(),
         documentation: Some("Performs work.".into()),
+        nullability: None,
         flags: vec!["Global".into(), "Hidden".into()],
         data: MemberData::UnknownCallable {
             return_type: Some("Int".into()),
@@ -47,6 +48,43 @@ fn external() -> IdeSnapshot {
     let mut host = AnalysisHost::new();
     host.set_external_declarations(vec![bundle]);
     IdeSnapshot::new(host.view(), false)
+}
+
+#[test]
+fn generated_documents_expose_state_names_and_explain_sdk_reference_guarantees() {
+    let bundle = folio_format_declarations::decode(br#"{
+        "format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"test"},
+        "scripts":[{"name":"Api","states":[{"name":"Ready","auto":true}],"members":[
+            {"name":"Objects","kind":"function","native":true,"return_type":"Api[]",
+             "nullability":{"source":"SDK guide","version":"2.1","result":{"nullable":false,"element_nullable":false}}}
+        ]}]
+    }"#).unwrap();
+    let doc = render_document(&bundle.scripts[0], PapyrusDialect::Skyrim);
+    let symbol = Symbol::State {
+        script: "Api".into(),
+        name: "Ready".into(),
+    };
+    let range = doc.span(&symbol).unwrap();
+    assert_eq!(&doc.text()[range.start..range.end], "Ready");
+    let mut host = AnalysisHost::new();
+    host.set_external_declarations(vec![bundle]);
+    let view = IdeSnapshot::new(host.view(), false);
+    assert_eq!(
+        hover_symbol(&view, &symbol).unwrap().declaration,
+        "Auto State Ready"
+    );
+    let symbol = doc.symbol_at(doc.text().find("Objects").unwrap()).unwrap();
+    let info = hover_symbol(&view, &symbol).unwrap();
+    assert!(
+        info.details
+            .iter()
+            .any(|d| d.contains("SDK guide") && d.contains("2.1"))
+    );
+    assert!(
+        info.details
+            .iter()
+            .any(|d| d.contains("mutable object slots"))
+    );
 }
 
 #[test]
@@ -88,6 +126,7 @@ fn external_manual_property_hover_includes_known_accessor_shapes() {
     bundle.scripts[0].members.push(Member {
         name: "Count".into(),
         documentation: None,
+        nullability: None,
         flags: Vec::new(),
         data: MemberData::Property {
             ty: "Int".into(),
@@ -164,6 +203,7 @@ fn external_hover_folds_ascii_only_and_distinguishes_member_namespaces() {
     bundle.scripts[0].members.push(Member {
         name: "Kept".into(),
         documentation: None,
+        nullability: None,
         flags: Vec::new(),
         data: MemberData::Property {
             ty: "Bool".into(),
