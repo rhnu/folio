@@ -139,19 +139,10 @@ pub fn completion(
     Ok(result)
 }
 
-/// Use the checker's lexical scopes, including imports local to this particular impl.
-fn reed_completion(
-    view: &AnalysisView,
-    file: FileId,
-    byte: usize,
-    text: &str,
-    parse: &folio_reed::Parse,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<CompletionItem>, folio_analysis::AnalysisCancelled> {
+/// Keep completion active inside interpolation expressions but not their surrounding text.
+fn reed_code_offset(parse: &folio_reed::Parse, byte: usize) -> Option<rowan::TextSize> {
     use folio_reed::SyntaxKind as K;
-    let Some(offset) = byte.try_into().ok() else {
-        return Ok(Vec::new());
-    };
+    let offset = byte.try_into().ok()?;
     if let Some(token) = parse.syntax().token_at_offset(offset).right_biased()
         && matches!(
             token.kind(),
@@ -163,12 +154,32 @@ fn reed_completion(
                 | K::UnclosedComment
         )
     {
-        return Ok(Vec::new());
+        return None;
     }
+    Some(offset)
+}
+
+/// Use the checker's lexical scopes, including imports local to this particular impl.
+fn reed_completion(
+    view: &AnalysisView,
+    file: FileId,
+    byte: usize,
+    text: &str,
+    parse: &folio_reed::Parse,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<CompletionItem>, folio_analysis::AnalysisCancelled> {
+    let Some(offset) = reed_code_offset(parse, byte) else {
+        return Ok(Vec::new());
+    };
     view.try_warm_semantics(cancelled)?;
     let replacement = identifier_range(text, byte);
     let prefix = &text[replacement.start..byte];
     let mut cancellation = Cancellation::new(cancelled);
+    if let Some(items) =
+        crate::events::state_completion(view, file, parse, replacement, prefix, cancelled)?
+    {
+        return Ok(items);
+    }
     let before = text[..replacement.start].trim_end();
     let receiver_end = before
         .strip_suffix("?.")
@@ -208,7 +219,18 @@ fn reed_completion(
         replacement,
         &mut cancellation,
     )?;
-    if receiver_end.is_some()
+    if receiver_end.is_none()
+        && let Some(pattern) = parse.array_pattern_at(byte)
+    {
+        let words = crate::reed::help::array_slots(&pattern, &mut result, replacement);
+        add_reed_words(
+            &mut result,
+            words.iter().copied(),
+            "Array pattern",
+            prefix,
+            replacement,
+        );
+    } else if receiver_end.is_some()
         && "Reversed".starts_with(prefix)
         && let Ok(end) = before.len().try_into()
         && let Some(dot) = parse.syntax().token_at_offset(end).left_biased()

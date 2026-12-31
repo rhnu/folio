@@ -133,7 +133,7 @@ fn array_literals_infer_a_common_element_and_nullable_object_slots() {
 #[test]
 fn array_literals_can_use_the_type_of_their_destination() {
     let source = "script Actor;
-        fn Accept(actors: Actor[]?) {}
+        fn Accept(actors: Actor[]?);
         fn Pair(): Actor[] => [none, none];
         fn Choose(ok: Bool): Actor[] {
             var slots: Actor[] = [none];

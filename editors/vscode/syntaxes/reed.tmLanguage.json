@@ -173,17 +173,20 @@
           }
         },
         {
-          "begin": "\\b(let)\\s*(\\[)",
+          "begin": "(?:\\b(let)\\s*(\\[)|(\\[)(?=[^\\]\\r\\n]*\\]\\s*(?:=>|\\|)))",
           "beginCaptures": {
             "1": { "name": "keyword.declaration.reed" },
-            "2": { "name": "punctuation.section.brackets.begin.reed" }
+            "2": { "name": "punctuation.section.brackets.begin.reed" },
+            "3": { "name": "punctuation.section.brackets.begin.reed" }
           },
-          "end": "\\]|(?=[=;}])",
+          "end": "\\]|(?=[;}])",
           "endCaptures": { "0": { "name": "punctuation.section.brackets.end.reed" } },
           "patterns": [
             { "include": "#comments" },
-            { "name": "variable.other.constant.reed", "match": "[A-Za-z_][A-Za-z_0-9]*" },
-            { "name": "keyword.operator.reed", "match": "\\.\\." }
+            { "name": "keyword.control.reed", "match": "\\b_\\b" },
+            { "name": "keyword.operator.reed", "match": "\\.\\." },
+            { "name": "variable.other.constant.reed", "match": "(?<!\\.)\\b(?!(?:true|false|none)\\b)[A-Za-z_][A-Za-z_0-9]*(?=\\s*[,\\]])" },
+            { "include": "$self" }
           ]
         },
         {

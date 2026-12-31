@@ -1,5 +1,5 @@
 //! Token-local Reed help. Ordinary identifiers keep their semantic declaration hover.
-use folio_hir::SourceLanguage;
+use folio_hir::{SourceLanguage, Symbol};
 use folio_reed::{SyntaxElement, SyntaxKind as K, SyntaxNode, SyntaxToken};
 use folio_source::{FileId, SourceSpan, TextRange};
 
@@ -11,6 +11,8 @@ mod catalog;
 pub(crate) fn completion(word: &str) -> Option<String> {
     let entry = match word {
         "Reversed" => catalog::reverse(),
+        "_" => catalog::ignored_element(),
+        ".." => catalog::pattern(),
         "get" | "set" => catalog::accessor(word)?,
         "conditional" | "hidden" | "editor" | "unmangled" => catalog::annotation(word)?,
 
@@ -22,6 +24,44 @@ pub(crate) fn completion(word: &str) -> Option<String> {
 const MEMBER_KEYWORDS: &[&str] = &["enum", "flags", "form"];
 
 pub(crate) fn event_contract() -> &'static str { catalog::event_contract().description }
+
+/// A bare name in a slot captures a value. Insert parentheses when completing
+/// a constant there so accepting the hint actually compares the constant.
+pub(crate) fn array_slots(
+    pattern: &SyntaxNode,
+    items: &mut [crate::CompletionItem],
+    edit: TextRange,
+) -> &'static [&'static str] {
+    let before = edit
+        .start
+        .try_into()
+        .ok()
+        .and_then(|offset| pattern.token_at_offset(offset).left_biased());
+    let slot = std::iter::successors(before, SyntaxToken::prev_token)
+        .find(|token| !token.kind().is_trivia())
+        .is_some_and(|token| matches!(token.kind(), K::LBracket | K::Comma));
+    if !slot {
+        return &["true", "false", "none"];
+    }
+    for item in items {
+        if item.target.as_ref().is_some_and(|target| {
+            matches!(
+                target.symbol,
+                Symbol::Local { .. } | Symbol::Member { .. } | Symbol::Variant { .. }
+            )
+        }) {
+            item.insert_text = format!("({})", item.label);
+        }
+    }
+    if pattern
+        .children_with_tokens()
+        .any(|node| node.kind() == K::DotDot)
+    {
+        &["_", "true", "false", "none"]
+    } else {
+        &["_", "..", "true", "false", "none"]
+    }
+}
 
 /// An unfinished declaration may have no AST member. Check the surrounding
 /// modifier list on both sides, excluding the token being replaced.
@@ -108,7 +148,8 @@ pub(super) fn keyword(token: &SyntaxToken, parent: &SyntaxNode) -> bool {
         && (folio_reed::is_keyword(token.text())
             || introducer(token, parent)
             || (token.text() == "_"
-                && (parent.kind() == K::MatchPattern || discarded_parameter(parent))))
+                && (matches!(parent.kind(), K::MatchPattern | K::ArrayPattern)
+                    || discarded_parameter(parent))))
 }
 
 /// A nullable guard, array pattern and plain local all start with let.
@@ -135,6 +176,7 @@ fn identifier(token: &SyntaxToken, parent: &SyntaxNode) -> Option<catalog::Entry
             Some(catalog::event_contract())
         },
         ("_", K::Parameter) if discarded_parameter(parent) => Some(catalog::ignored_slot()),
+        ("_", K::ArrayPattern) => Some(catalog::ignored_element()),
         ("in", K::BinaryExpr) => Some(catalog::membership()),
         ("Reversed", K::MemberExpr) if super::loop_source(parent) => Some(catalog::reverse()),
         ("Int" | "Float" | "Bool" | "String", K::TypeRef) | ("true" | "false" | "none", _) => {
@@ -162,6 +204,17 @@ pub(super) fn at(token: &SyntaxToken, file: FileId) -> Option<Hover> {
             catalog::annotation(name.text())?
         },
         K::Ident => identifier(token, &parent)?,
+        K::Semicolon
+            if matches!(parent.kind(), K::FunctionDecl | K::EventDecl)
+                && !parent.children_with_tokens().any(|child| {
+                    matches!(child.kind(), K::Arrow | K::Equals | K::TypeRef)
+                        || child
+                            .as_token()
+                            .is_some_and(|token| token.text() == "native")
+                }) =>
+        {
+            catalog::empty_body()
+        },
         K::String => catalog::word("String")?,
         K::Number => catalog::word(if token.text().contains('.') {
             "Float"

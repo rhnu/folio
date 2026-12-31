@@ -56,7 +56,7 @@ fn project(implementation: &str) -> ResolvedProject {
 
 #[test]
 fn project_context_includes_only_the_papyrus_view_of_each_reed_script() {
-    let project = project("impl Menu; export fn Open() {} pub fn Toggle() {} fn Close() {}");
+    let project = project("impl Menu; export fn Open(); pub fn Toggle(); fn Close();");
     let mut catalog = Catalog::default();
     catalog.project_inputs(&project).unwrap();
     assert_eq!(catalog.scripts.len(), 3);
@@ -86,6 +86,6 @@ fn project_context_includes_only_the_papyrus_view_of_each_reed_script() {
 #[test]
 fn invalid_reed_declarations_cannot_supply_a_partial_catalog() {
     let mut catalog = Catalog::default();
-    let invalid = project("impl Missing; export fn Open() {}");
+    let invalid = project("impl Missing; export fn Open();");
     assert!(catalog.project_inputs(&invalid).is_err());
 }

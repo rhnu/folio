@@ -10,33 +10,31 @@ enum ValueSource<'a> {
 }
 
 impl World {
-    /// State names belong to their declaring Reed script. A child may use its
-    /// own names or an inherited name, even through a Papyrus intermediary.
-    pub(super) fn state_lineage<'a>(
-        &'a self,
+    /// Name operators accept a script or its fragment-local alias, never a
+    /// module or an expression that happens to have a script type.
+    pub(super) fn runtime_owner(
+        &self,
+        scope: &Scope,
+        qualifier: Option<&str>,
+    ) -> Option<&ScriptInfo> {
+        let owner = match qualifier {
+            None => &scope.owner,
+            Some(name) => match scope.imports.get(name) {
+                Some(Import::Owner(alias)) => alias,
+                Some(Import::Member(..)) => return None,
+                None => name,
+            },
+        };
+        self.exact_script(owner)
+    }
+
+    pub(super) fn state_declaration(
+        &self,
         owner: &str,
-    ) -> impl Iterator<Item = (&'a str, &'a Unit)> {
-        super::super::world::lineage(self, owner).filter_map(|script| {
-            self.reed
-                .units
-                .get(&script.name)
-                .map(|unit| (script.name.as_str(), unit))
-        })
-    }
-
-    pub(super) fn state_declaration(&self, owner: &str, name: &str) -> Option<(&str, SourceSpan)> {
-        self.state_lineage(owner)
-            .find_map(|(script, unit)| Some((script, *unit.names.state_declarations.get(name)?)))
-    }
-
-    pub(super) fn has_player_api(&self) -> bool {
-        let actor = super::Type::Script("Actor".into());
-        self.exact_script("Actor").is_some()
-            && self.exact_script("ObjectReference").is_some()
-            && super::assignable(self, &actor, &super::Type::Script("ObjectReference".into()))
-            && self
-                .sdk_function("Game", "GetPlayer", &[], &super::nullable(actor))
-                .is_some()
+        name: &str,
+    ) -> Option<(&str, Option<SourceSpan>)> {
+        super::super::world::lineage(self, owner)
+            .find_map(|script| Some((script.name.as_str(), *script.state_names.get(name)?)))
     }
 
     /// Check disabled modules only after project names and imports have failed.
@@ -47,10 +45,14 @@ impl World {
 
     /// The user can fix the selected SDK at the call or import. Do not report
     /// an error on the read-only module or treat a misspelling as an API issue.
-    pub(super) fn unavailable_helper(&self, owner: &str, name: &str) -> Option<&'static str> {
-        (self.reed.missing_player_api && owner == "CK" && name == "AsPlayer").then_some(
-            "CK.AsPlayer requires Actor extending ObjectReference and a global Game.GetPlayer() returning Actor in the selected SDK"
-        )
+    pub(super) fn unavailable_helper(&self, owner: &str, name: &str) -> Option<&str> {
+        self.reed
+            .units
+            .get(owner)?
+            .names
+            .unavailable
+            .get(name)
+            .map(String::as_str)
     }
 
     pub(in super::super) fn reed_callable(

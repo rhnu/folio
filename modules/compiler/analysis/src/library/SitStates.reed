@@ -1,0 +1,7 @@
+// Actor.GetSitState, Skyrim SE 1.6.1170 Scripts.zip, Actor.psc.
+module SitStates;
+
+pub const Standing: Int = 0;
+pub const WantsToSit: Int = 2;
+pub const Sitting: Int = 3;
+pub const WantsToStand: Int = 4;

@@ -61,7 +61,7 @@ fn declaration(text: &str) -> Option<Entry> {
         "export" => entry(
             "export",
             "Exposes a function, event or property to Papyrus under its runtime name. Reference inputs from Papyrus must allow none.",
-            "export fn SetTarget(target: Actor?) {}",
+            "export fn SetTarget(target: Actor?);",
         ),
         "override" => entry(
             "override",
@@ -85,12 +85,12 @@ fn declaration(text: &str) -> Option<Entry> {
         ),
         "fn" => entry(
             "fn",
-            "Declares a function. Write its result type after the parameter list. A private expression body can infer the result.",
+            "Declares a function. A private expression body can infer the result. Use a semicolon for an empty implementation with no result.",
             "fn Twice(n: Int): Int => n * 2;",
         ),
         "event" => entry(
             "event",
-            "Implements a known callback. A known contract supplies omitted parameter types and allows _ for unused slots. Use export event with a full signature for a new external entry.",
+            "A known callback supplies omitted parameter types and allows _ for unused slots. End an empty handler with a semicolon. Use export event with a full signature for a new external entry.",
             r#"event OnEffectStart(_, caster) { Debug.Trace($"Caster {caster}"); }"#,
         ),
         "property" => entry(
@@ -101,7 +101,7 @@ fn declaration(text: &str) -> Option<Entry> {
         "state" => entry(
             "state",
             "Groups implementations active in a named state. Each signature must match its default declaration.",
-            "state Busy {\n    event Reload() {}\n}",
+            "state Busy {\n    event Reload();\n}",
         ),
         "auto" => entry(
             "auto",
@@ -167,8 +167,8 @@ fn control(text: &str) -> Option<Entry> {
         ),
         "match" => entry(
             "match",
-            "Evaluates the subject once and runs the first matching arm. Patterns can use literals, constants and local values. Cover all possibilities with a final _ or by listing every Bool or enum value.",
-            "let cost = match level {\n    0 => 0,\n    1 | 2 => 10,\n    _ => 20,\n};",
+            "Evaluates the subject once and runs the first matching arm. Array patterns can test constants and bind slots inside that arm. A final _ covers remaining values.",
+            "let cost = match actions {\n    [TargetAction.Lethal] => 10,\n    [first, .., last] => Score(first, last),\n    _ => 0,\n};",
         ),
         "_" => entry(
             "_",
@@ -360,8 +360,24 @@ pub(super) fn conditional_binding() -> Entry {
 pub(super) fn pattern() -> Entry {
     entry(
         "[..]",
-        "Matches a present array of exactly the indicated length. One .. can skip zero or more slots without copying. Object elements remain nullable.",
-        "let [.., previous, current] = history else return;",
+        "Checks a present array's length before reading slots. A name binds, _ skips one slot and .. skips any number. Write (Code) or Mode.Auto to test a constant. Object slots remain nullable.",
+        "let [1, _, .., current] = history else return;",
+    )
+}
+
+pub(super) fn ignored_element() -> Entry {
+    entry(
+        "_",
+        "Counts one slot toward the required length without reading it or introducing a name.",
+        "if let [_, last] = items { Use(last); }",
+    )
+}
+
+pub(super) fn empty_body() -> Entry {
+    entry(
+        ";",
+        "Implements a function or event that does nothing and returns no result. A native declaration leaves the implementation to the runtime.",
+        "state Disabled {\n    event OnUpdate();\n}",
     )
 }
 
@@ -402,7 +418,7 @@ pub(super) fn operator(kind: K, parent: K) -> Option<Entry> {
         ),
         K::Pipe if parent == K::MatchPattern => entry(
             "|",
-            "Separates alternatives in a single match arm. Any one of them selects this arm.",
+            "Separates alternatives in one match arm. Any alternative selects the arm. A pattern that introduces bindings needs its own arm.",
             "let free = match cost { 0 | 1 => true, _ => false };",
         ),
         K::Pipe => entry(

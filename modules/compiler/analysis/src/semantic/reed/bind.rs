@@ -18,6 +18,7 @@ mod defer;
 mod events;
 mod expression;
 mod inference;
+mod library;
 mod literals;
 mod loops;
 mod matching;
@@ -105,17 +106,7 @@ impl Program<'_> {
                 reuse.retain(world, job, member, source, Arc::clone(&checked));
                 checked
             };
-            if !checked.locals.is_empty() {
-                job.part
-                    .scope_mut(world)
-                    .locals
-                    .insert(job.syntax.range().start, Arc::clone(&checked.locals));
-            }
-            let mut body = checked.body.clone();
-            body.member = job.id;
-            script.bodies.push(body);
-            script.declarations.extend_from_slice(&checked.declarations);
-            facts.merge(checked.facts.clone());
+            attach_body(job, script, world, &mut facts, &checked);
         }
         reuse.finish(world);
         for issue in facts.diagnostics.drain(..) {
@@ -128,6 +119,26 @@ impl Program<'_> {
         world.reed.facts = facts;
         Ok(())
     }
+}
+
+fn attach_body(
+    job: Job<'_>,
+    script: &mut super::Script,
+    world: &mut World,
+    facts: &mut Facts,
+    checked: &Checked,
+) {
+    if !checked.locals.is_empty() {
+        job.part
+            .scope_mut(world)
+            .locals
+            .insert(job.syntax.range().start, Arc::clone(&checked.locals));
+    }
+    let mut body = checked.body.clone();
+    body.member = job.id;
+    script.bodies.push(body);
+    script.declarations.extend_from_slice(&checked.declarations);
+    facts.merge(checked.facts.clone());
 }
 
 fn check_body(
@@ -259,6 +270,7 @@ impl<'a> Binder<'a> {
             },
             declaration: item.clone(),
             mutable: local.mutable,
+            constant: local.constant.is_some(),
         });
         self.facts
             .occurrences

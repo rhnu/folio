@@ -1,0 +1,7 @@
+// Actor.GetCombatState and OnCombatStateChanged. Skyrim SE 1.6.1170
+// Scripts.zip, Actor.psc, and CommonLibSSE RE/T/TESCombatEvent.h.
+module CombatStates;
+
+pub const OutOfCombat: Int = 0;
+pub const InCombat: Int = 1;
+pub const Searching: Int = 2;

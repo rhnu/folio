@@ -3,7 +3,7 @@ use super::{FileId, Type, codes, host, valid};
 #[test]
 fn iteration_preserves_nullable_slots_and_scopes_bindings_to_the_body() {
     let source = "script Actor;
-        fn Seen(index: Int, found: Actor) {}
+        fn Seen(index: Int, found: Actor);
         fn Scan(input: Actor[]?) {
             let actors = input else { return; };
             for (i, slot) in actors.Reversed() {
@@ -61,7 +61,7 @@ fn invalid_loop_sources_and_transfers_are_rejected() {
         ),
         ("for a in [self] { a.Use(); }", "reed.nullable-receiver"),
     ] {
-        let text = format!("script S; fn Use() {{}} fn F(n: Int, maybe: Int[]?) {{ {body} }}");
+        let text = format!("script S; fn Use(); fn F(n: Int, maybe: Int[]?) {{ {body} }}");
         let issues = codes(&host(&[&text]).view(), 0);
         assert!(
             issues.iter().any(|code| code == diagnostic),
@@ -72,7 +72,7 @@ fn invalid_loop_sources_and_transfers_are_rejected() {
 
 #[test]
 fn breaks_join_the_condition_exit_and_inner_transfers_stay_local() {
-    let source = "script S; fn Use() {}
+    let source = "script S; fn Use();
         fn Run(item: S?) {
             while item == none {
                 for i in 0..5 { break; }

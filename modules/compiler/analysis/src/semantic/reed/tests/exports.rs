@@ -87,7 +87,7 @@ fn toggling_unmangled_rebinds_private_field_reads_and_writes_in_an_unchanged_imp
 fn unmangled_is_limited_to_fields_with_valid_distinct_runtime_names() {
     for (member, expected) in [
         ("@unmangled property Value: Int;", "reed.annotation"),
-        ("@unmangled fn Reset() {}", "reed.annotation"),
+        ("@unmangled fn Reset();", "reed.annotation"),
         ("@unmangled const Max = 1;", "reed.annotation"),
         ("@unmangled @unmangled var Count: Int;", "reed.annotation"),
         ("@unmangled pub var Count: Int;", "reed.modifier"),
@@ -129,7 +129,7 @@ fn papyrus_inputs_require_nullable_references_at_the_declaration() {
         .range;
     assert_eq!(&wrong[at.start..at.end], "Int[]");
     for decl in [
-        "export event Receive(value:Api) {}",
+        "export event Receive(value:Api);",
         "export property Item:Api { get => self; set(next) {} }",
     ] {
         let view = host(&[&format!("script Api; {decl}")]).view();
@@ -137,7 +137,7 @@ fn papyrus_inputs_require_nullable_references_at_the_declaration() {
     }
     let safe = "script Api;
         export global fn Size(xs:Int[]?):Int { let data = xs else { return 0; }; data.Length }
-        export event Receive(value:Api?) {}
+        export event Receive(value:Api?);
         export property Item:Api { get => self; private set(next) {} }
         pub fn Internal(xs:Int[]):Int => xs.Length;";
     valid(&host(&[safe, legacy]).view());
@@ -187,14 +187,14 @@ fn intermediate_private_members_cannot_mask_an_ancestor_contract() {
     for (base, middle, child, expected) in [
         (
             property,
-            "fn Slot() {}",
+            "fn Slot();",
             "export property Slot:Bool;",
             "reed.property-override",
         ),
         (
             function,
             "property Slot:Int;",
-            "export fn Slot() {}",
+            "export fn Slot();",
             "reed.override-required",
         ),
     ] {
@@ -215,7 +215,7 @@ fn export_collisions_include_parents_editor_names_and_parameter_labels() {
     for source in [
         "script B: A { export fn go(): Int => 2; } script A { export fn Go(): Int => 1; }",
         "script A; export fn Sum(x:Int, X:Int): Int => x + X;",
-        "script A; export event oninit(x:Int) {}",
+        "script A; export event oninit(x:Int);",
         "script A { @editor property Slot:Int; } script B:A { @editor property slot:Bool; }",
         "script A { @editor property Slot:Int; } script B:A { export property Slot:Bool; }",
     ] {

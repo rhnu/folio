@@ -344,7 +344,7 @@ fn error_in_impl_does_not_suppress_an_independent_owner_in_the_same_file() {
         ("Bundle", "script First {} script Second {}"),
         (
             "Behavior",
-            "impl First { fn Fail() { Absent(); } } impl Second { fn Ok() {} }",
+            "impl First { fn Fail() { Absent(); } } impl Second { fn Ok(); }",
         ),
     ]);
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();

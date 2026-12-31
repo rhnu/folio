@@ -30,7 +30,7 @@ fn only_direct_open_parentheses_and_commas_change_the_active_slot() {
             SourceLanguage::Reed,
             r#"script Example;
             fn Inner(value: String): Int => 0;
-            fn Outer(left: Int, right: Int) {}
+            fn Outer(left: Int, right: Int);
             fn Use() { Outer(right = Inner("a,b")  , left = 2); }"#,
         ),
     ] {
@@ -63,7 +63,7 @@ fn incomplete_call_uses_the_next_unused_slot_even_at_eof() {
         ),
         (
             SourceLanguage::Reed,
-            "script Example; fn F(a: Int, b: Int, c: Int) {} fn Use() { F(b = 2,   ",
+            "script Example; fn F(a: Int, b: Int, c: Int); fn Use() { F(b = 2,   ",
         ),
     ] {
         let view = document(source, language);

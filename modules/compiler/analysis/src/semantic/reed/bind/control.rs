@@ -233,6 +233,13 @@ impl Binder<'_> {
             return None;
         }
         let (store, saved) = self.save(value, "guard");
+        let (test, present) = self.present_test(saved);
+        Some((store, test, present))
+    }
+
+    /// Test an already saved nullable input without evaluating it again.
+    pub(super) fn present_test(&mut self, saved: ExprId) -> (ExprId, ExprId) {
+        let at = self.nodes[saved].span;
         let none = self.literal(at, "none".into());
         let test = self.push(
             at,
@@ -244,8 +251,13 @@ impl Binder<'_> {
             },
             None,
         );
-        let present = self.push(at, base(&ty).clone(), E::AssumeSome(saved), None);
-        Some((store, test, present))
+        let present = self.push(
+            at,
+            base(&self.ty(saved)).clone(),
+            E::AssumeSome(saved),
+            None,
+        );
+        (test, present)
     }
 
     /// Emit the initializer once and reuse a frame-local read in generated HIR.

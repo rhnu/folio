@@ -1,5 +1,27 @@
-// Skyrim menu names accepted by the SKSE UI functions.
+// UI.IsMenuOpen and menu events, SKSE64 v2.2.8 scripts/modified/UI.psc.
 module Menus;
 
+pub const Inventory: String = "InventoryMenu";
+pub const Magic: String = "MagicMenu";
+pub const Map: String = "MapMenu";
+pub const Stats: String = "StatsMenu";
+pub const Favorites: String = "FavoritesMenu";
+pub const Container: String = "ContainerMenu";
+pub const Barter: String = "BarterMenu";
+pub const Gift: String = "GiftMenu";
+pub const Book: String = "Book Menu";
+pub const Journal: String = "Journal Menu";
+pub const LevelUp: String = "LevelUp Menu";
+pub const Training: String = "Training Menu";
+pub const Lockpicking: String = "Lockpicking Menu";
+pub const Quantity: String = "Quantity Menu";
+pub const MessageBox: String = "MessageBoxMenu";
+pub const SleepWait: String = "Sleep/Wait Menu";
+pub const RaceSex: String = "RaceSex Menu";
 pub const Dialogue: String = "Dialogue Menu";
 pub const Crafting: String = "Crafting Menu";
+pub const Console: String = "Console";
+pub const HUD: String = "HUD Menu";
+pub const Main: String = "Main Menu";
+pub const Loading: String = "Loading Menu";
+pub const Tween: String = "TweenMenu";

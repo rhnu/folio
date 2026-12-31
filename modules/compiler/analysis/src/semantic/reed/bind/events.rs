@@ -1,24 +1,59 @@
-//! SKSE module events can only be consumed at the checked registration call.
-//! The runtime still receives two Strings in the original argument order.
+//! SKSE registration and unregistration consume checked module events as Strings.
 use folio_hir::{Argument, ExprId, MemberNamespace};
 
-use super::{Binder, Entry, MemberKind, ParameterDefault, Symbol, Type, assignable};
+use super::{
+    super::Registration, Binder, Entry, MemberKind, ParameterDefault, Symbol, Type, World,
+    assignable,
+};
 
 impl Entry {
-    pub(super) fn registers_mod_event(&self) -> bool {
-        self.info.name == "RegisterForModEvent"
-            && matches!(self.owner(), "Form" | "Alias" | "ActiveMagicEffect")
+    pub(super) fn accepts_mod_event(&self) -> bool {
+        let arity = match self.info.name.as_str() {
+            "RegisterForModEvent" => 2,
+            "UnregisterForModEvent" => 1,
+            _ => return false,
+        };
+        matches!(self.owner(), "Form" | "Alias" | "ActiveMagicEffect")
             && self.external_callback()
             && self.info.kind == MemberKind::Function
             && self.info.native
             && self.info.ty == Type::Void
-            && matches!(
-                &self.info.parameters[..],
-                [
-                    (_, Type::String, ParameterDefault::Required),
-                    (_, Type::String, ParameterDefault::Required)
-                ]
-            )
+            && self.info.parameters.len() == arity
+            && self
+                .info
+                .parameters
+                .iter()
+                .all(|p| matches!(p, (_, Type::String, ParameterDefault::Required)))
+    }
+}
+
+impl Registration {
+    pub(in super::super) fn matches(&self, world: &World, owner: &str, callback: &str) -> bool {
+        if !assignable(
+            world,
+            &Type::Script(self.receiver.clone()),
+            &Type::Script(owner.into()),
+        ) {
+            return false;
+        }
+        let Some(entry) = world
+            .entry(&self.receiver, callback, true)
+            .filter(Entry::external_callback)
+        else {
+            return false;
+        };
+        let Some(Symbol::ModEvent { script, name }) = &self.event else {
+            return true;
+        };
+        let contract = &world.reed.units[script].names.members[name].info;
+        entry.info.kind == MemberKind::Event
+            && entry.info.parameters.len() == contract.parameters.len()
+            && entry
+                .info
+                .parameters
+                .iter()
+                .zip(&contract.parameters)
+                .all(|((_, actual, _), (_, expected, _))| actual.same_type(expected))
     }
 }
 
@@ -30,25 +65,32 @@ impl Binder<'_> {
                 .find(|arg| arg.parameter == Some(index))
                 .map(|arg| &self.nodes[arg.value])
         };
-        let Some(event) = argument(0).and_then(|expr| expr.binding.as_ref()) else {
-            return;
-        };
-        let Symbol::ModEvent { script, name } = &event.symbol else {
-            return;
-        };
-        let declaration = &self.world.reed.units[script].names.members[name];
-        // Value lookup already diagnosed an inaccessible event name.
-        if !declaration.visible(&self.scope.owner)
-            || !self
-                .world
-                .require_mod_events(event.name.span, &mut self.facts)
+        let event = argument(0).and_then(|expr| expr.binding.as_ref());
+        let contract = if let Some(event) = event
+            && let Symbol::ModEvent { script, name } = &event.symbol
         {
-            return;
-        }
-        let contract = &declaration.info;
+            let declaration = &self.world.reed.units[script].names.members[name];
+            // Value lookup already diagnosed an inaccessible event name.
+            if !declaration.visible(&self.scope.owner)
+                || !self
+                    .world
+                    .require_mod_events(event.name.span, &mut self.facts)
+            {
+                return;
+            }
+            Some((event, declaration))
+        } else {
+            None
+        };
         let Some(value) = argument(1) else {
             return;
         };
+        let registration = Registration {
+            callback: value.span,
+            receiver: self.method_owner(receiver).into(),
+            event: contract.map(|(event, _)| event.symbol.clone()),
+        };
+        self.facts.registrations.push(registration.clone());
         if value.ty == Type::Error {
             return;
         }
@@ -58,34 +100,38 @@ impl Binder<'_> {
             name: callback,
         }) = value.binding.as_ref().map(|b| &b.symbol)
         else {
-            self.facts.conflict(
-                value.span,
-                "reed.mod-event-callback",
-                "a module event requires nameof with an exported instance callback",
-                contract.definition,
-            );
+            if let Some((_, declaration)) = contract {
+                self.facts.conflict(
+                    value.span,
+                    "reed.mod-event-callback",
+                    "a module event requires nameof with an exported instance callback",
+                    declaration.info.definition,
+                );
+            }
             return;
         };
-        let receiver = self.method_owner(receiver);
-        let entry = self.world.entry(receiver, callback, true);
-        if !assignable(
-            self.world,
-            &Type::Script(receiver.into()),
-            &Type::Script(owner.clone()),
-        ) || !entry.as_ref().is_some_and(|entry| {
-            entry.external_callback()
-                && entry.info.kind == MemberKind::Event
-                && entry.info.parameters.len() == contract.parameters.len()
-                && entry
-                    .info
-                    .parameters
-                    .iter()
-                    .zip(&contract.parameters)
-                    .all(|((_, actual, _), (_, expected, _))| actual.same_type(expected))
-        }) {
-            self.facts.conflict(value.span, "reed.mod-event-signature",
-                format!("{receiver}.{callback} must be an exported instance event matching {script}.{name}"),
-                contract.definition);
+        if !registration.matches(self.world, owner, callback) {
+            let receiver = &registration.receiver;
+            if let Some((_, declaration)) = contract {
+                self.facts.conflict(
+                    value.span,
+                    "reed.mod-event-signature",
+                    format!(
+                        "{receiver}.{callback} must be an exported instance event matching {}.{}",
+                        declaration.owner(),
+                        declaration.info.name
+                    ),
+                    declaration.info.definition,
+                );
+            } else {
+                self.facts.error(
+                    value.span,
+                    "reed.callback-target",
+                    format!(
+                        "{owner}.{callback} is not an exported instance callback on {receiver}"
+                    ),
+                );
+            }
         }
     }
 }

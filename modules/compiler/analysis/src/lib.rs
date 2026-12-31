@@ -31,6 +31,13 @@ pub struct CompletionCandidate {
     pub definition: Option<SourceSpan>,
 }
 
+/// A Reed event that can be implemented with the ordered parameters of its contract.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReedEvent {
+    pub name: String,
+    pub parameters: Vec<(String, Type)>,
+}
+
 /// A physical source occurrence, including names without executable expressions
 /// (imports, type references, named arguments and implementation headers).
 #[derive(Clone, Debug, Eq, PartialEq)]

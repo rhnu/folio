@@ -1,5 +1,5 @@
 use super::{K, Parser, declarations::fragment_keyword};
-use crate::{ArrayPattern, Block, Expr, ExprKind, Stmt, StmtKind};
+use crate::{ArrayPattern, ArraySlot, Block, Expr, ExprKind, Stmt, StmtKind, is_keyword};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Context {
@@ -166,7 +166,7 @@ impl Parser<'_> {
         let keyword = self.text();
         self.bump();
         if keyword == "let" && self.at(K::LBracket) {
-            let pattern = self.array_pattern();
+            let pattern = self.array_pattern(remaining);
             self.expect(K::Equals, "expected '=' after array pattern");
             let value = self.expression(remaining);
             if !self.eat_word("else") {
@@ -217,22 +217,32 @@ impl Parser<'_> {
         block
     }
 
-    pub(super) fn array_pattern(&mut self) -> ArrayPattern {
+    pub(super) fn array_pattern(&mut self, remaining: usize) -> ArrayPattern {
         let start = self.start();
         self.begin(K::ArrayPattern);
         self.bump();
-        let mut names = Vec::new();
+        let mut slots = Vec::new();
         let mut rest = None;
         while self.current().is_some() && !self.at(K::RBracket) {
             if self.at(K::DotDot) {
                 if rest.is_some() {
                     self.unexpected("an array pattern permits only one '..'");
                 } else {
-                    rest = Some(names.len());
+                    rest = Some(slots.len());
                     self.bump();
                 }
+            } else if self.text() == "_" {
+                slots.push(ArraySlot::Ignore(self.word().range));
+            } else if self.at(K::Ident)
+                && !is_keyword(self.text())
+                && self
+                    .significant()
+                    .nth(1)
+                    .is_none_or(|t| matches!(t.kind, K::Comma | K::RBracket))
+            {
+                slots.push(ArraySlot::Binding(self.word()));
             } else {
-                names.push(self.name("expected a binding name or '..'"));
+                slots.push(ArraySlot::Constant(self.expression(remaining)));
             }
             if !self.eat(K::Comma) {
                 break;
@@ -241,7 +251,7 @@ impl Parser<'_> {
         self.expect(K::RBracket, "expected ']' after array pattern");
         self.finish();
         ArrayPattern {
-            names,
+            slots,
             rest,
             range: self.range(start),
         }

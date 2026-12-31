@@ -82,15 +82,27 @@ impl World {
         result: &Type,
         global: bool,
     ) -> Option<Entry> {
-        let entry = self.entry(script, name, true)?;
+        let mut entry = self.entry(script, name, true)?;
         let info = &entry.info;
-        (entry.owner() == script
+        // Match the Papyrus ABI. A stricter SDK result still satisfies a
+        // nullable operation. Keep actual parameter restrictions for binding.
+        let matches = entry.owner() == script
             && entry.access == Access::Export
             && info.global == global
             && info.kind == MemberKind::Function
-            && &info.ty == result
-            && info.parameters.iter().map(|(_, ty, _)| ty).eq(parameters))
-        .then_some(entry)
+            && super::base(&info.ty) == super::base(result)
+            && assignable(self, &info.ty, result)
+            && info
+                .parameters
+                .iter()
+                .map(|(_, ty, _)| super::base(ty))
+                .eq(parameters.iter().map(super::base));
+        if matches {
+            entry.info.ty.clone_from(result);
+            Some(entry)
+        } else {
+            None
+        }
     }
 }
 

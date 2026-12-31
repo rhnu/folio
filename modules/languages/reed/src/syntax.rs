@@ -115,6 +115,24 @@ impl Parse {
         Some(token)
     }
 
+    /// A slot edit may be inside a qualified constant or immediately before
+    /// the closing bracket. The following expression is outside the pattern.
+    pub fn array_pattern_at(&self, byte: usize) -> Option<SyntaxNode> {
+        let offset = byte.try_into().ok()?;
+        let root = self.syntax();
+        if offset > root.text_range().end() {
+            return None;
+        }
+        let token = root.token_at_offset(offset).right_biased()?;
+        let pattern = token
+            .parent()?
+            .ancestors()
+            .find(|n| n.kind() == SyntaxKind::ArrayPattern)?;
+        let range = pattern.text_range();
+        (range.start() < offset && (offset < range.end() || token.kind() != SyntaxKind::RBracket))
+            .then_some(pattern)
+    }
+
     /// Resolve the owner spelling at an import member edit, including an empty
     /// group or a trailing comma where no member has been parsed yet.
     pub fn import_owner(&self, start: usize) -> Option<SyntaxToken> {

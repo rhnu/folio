@@ -253,7 +253,7 @@ impl Binder<'_> {
                 "in requires the instance method FormList.HasForm(Form?) returning Bool",
             );
         };
-        self.coerce(lhs, &form);
+        self.coerce(lhs, &api.info.parameters[0].1);
         let (store, item) = self.needle(lhs);
         let test = self.sdk_call(api, Some(rhs), [item], at);
         self.finish_membership(store, test)

@@ -109,10 +109,11 @@ impl Entry {
         self.access == Access::Export && self.callable() && !self.info.global
     }
 
-    /// A Papyrus override may return None even when the declaration promises
-    /// a value. Direct parent calls bypass overrides, but may still be native.
+    /// SDK results already include selected reference contracts. Dynamic
+    /// dispatch can run an unannotated override, even on a native base method.
     fn foreign_result(&self, receiver: Option<ReceiverKind>) -> bool {
-        self.info.native || (self.external_callback() && receiver != Some(ReceiverKind::Parent))
+        (self.info.native && self.info.definition.is_some())
+            || (self.external_callback() && receiver != Some(ReceiverKind::Parent))
     }
 
     fn visible(&self, caller: &str) -> bool { self.access.visible(self.owner(), caller) }
@@ -128,6 +129,34 @@ impl Entry {
     }
 
     fn papyrus(owner: &ScriptInfo, member: &MemberInfo) -> Self {
+        let mut entry = Self::papyrus_contract(owner, member);
+        if entry.callable()
+            && let Some(contract) = owner.nullability.get(&member.name)
+        {
+            if contract
+                .result
+                .is_some_and(|value| value.nullable == Some(false))
+            {
+                entry.info.ty = member.ty.clone();
+            }
+            for (name, ty, _) in &mut entry.info.parameters {
+                if contract
+                    .parameters
+                    .get(name)
+                    .is_some_and(|value| value.nullable == Some(false))
+                {
+                    *ty = base(ty).clone();
+                }
+            }
+            // A non-null element promise describes the SDK boundary, not a
+            // permanent invariant. Mutable object slots can be cleared later.
+        }
+        entry
+    }
+
+    /// An incoming Papyrus call may supply None even when outgoing Reed calls
+    /// to the SDK require a value. Preserve nullable slots when implementing it.
+    fn papyrus_contract(owner: &ScriptInfo, member: &MemberInfo) -> Self {
         let mut info = member.clone();
         // Unannotated Papyrus references may be None, including return values
         // from native functions and elements read from an object array.
@@ -171,10 +200,10 @@ struct Names {
     // must shadow an import even if its value has not been evaluated yet.
     declared: BTreeMap<String, ReservedMember>,
     members: BTreeMap<String, Entry>,
+    /// Library members whose selected SDK cannot satisfy the declaration or its body.
+    unavailable: BTreeMap<String, String>,
     enums: BTreeMap<String, BTreeMap<String, Entry>>,
     forms: BTreeMap<String, named::FormLookup>,
-    /// Empty states also have a dispatch name. All fragments share the first definition.
-    state_declarations: BTreeMap<String, SourceSpan>,
     states: BTreeMap<(String, String), Entry>,
 }
 
@@ -223,7 +252,6 @@ impl Unit {
 #[derive(Default)]
 pub(super) struct Catalog {
     pub(super) skse: bool,
-    missing_player_api: bool,
     units: BTreeMap<String, Unit>,
     scopes: HashMap<SourceSpan, Scope>,
     bodies: HashMap<SourceSpan, incremental::CachedBody>,
@@ -244,6 +272,7 @@ struct ScopedLocal {
     scope: TextRange,
     declaration: ReedOccurrence,
     mutable: bool,
+    constant: bool,
 }
 
 impl ScopedLocal {
@@ -253,11 +282,28 @@ impl ScopedLocal {
 #[derive(Default, Clone)]
 struct Facts {
     labels: Vec<Label>,
+    registrations: Vec<Registration>,
     occurrences: BTreeMap<FileId, Vec<ReedOccurrence>>,
     diagnostics: Vec<Diagnostic>,
 }
 
+/// A checked SKSE registration retains the callback operand even if its
+/// declaration is still being typed. Named arguments may appear in either order.
+#[derive(Clone)]
+struct Registration {
+    callback: SourceSpan,
+    receiver: String,
+    event: Option<Symbol>,
+}
+
 impl Facts {
+    fn registration(&self, file: FileId, byte: usize) -> Option<&Registration> {
+        self.registrations.iter().find(|site| {
+            site.callback.file == file
+                && (site.callback.range.start..=site.callback.range.end).contains(&byte)
+        })
+    }
+
     fn error(&mut self, at: SourceSpan, code: &str, message: impl Into<String>) {
         self.diagnostics.push(diagnostic(code, message, at));
     }
@@ -318,6 +364,7 @@ impl Facts {
             self.occurrences.entry(file).or_default().extend(items);
         }
         self.labels.extend(other.labels);
+        self.registrations.extend(other.registrations);
         self.diagnostics.extend(other.diagnostics);
     }
 }
@@ -559,6 +606,8 @@ fn declare_owner(
                 dialect: script.dialect,
                 definition: Some(at),
                 members: MemberTable::default(),
+                state_names: BTreeMap::new(),
+                nullability: BTreeMap::new(),
                 states: BTreeMap::new(),
             }),
         );
@@ -594,19 +643,6 @@ struct Label {
 }
 
 impl Catalog {
-    fn state_owner(&self, scope: &Scope, qualifier: Option<&str>) -> Option<(&String, &Unit)> {
-        let name = match qualifier {
-            None => &scope.owner,
-            Some(name) => match scope.imports.get(name) {
-                Some(Import::Owner(alias)) => alias,
-                _ => name,
-            },
-        };
-        self.units
-            .get_key_value(name)
-            .filter(|(_, unit)| !unit.module)
-    }
-
     fn inferred(&self, symbol: &Symbol, at: Option<SourceSpan>) -> Option<&Type> {
         let Symbol::Member { script, .. } = symbol else {
             return None;

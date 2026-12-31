@@ -1,10 +1,13 @@
 //! Compile an ordered match to a saved subject and a single conditional.
-//! Tests read only constants and stable frame values. Only the selected body runs.
+//! Array tests can read a slot after proving bounds. Only the selected body runs.
 use std::collections::{HashMap, hash_map::Entry};
 
 use folio_hir::ConstantValue as Value;
 
-use super::{Binder, E, ExprId, Flow, HashSet, Op, Place, SourceSpan, Type, World, ast, display};
+use super::{
+    Binder, E, ExprId, Flow, HashSet, Op, Place, SourceSpan, Type, World, ast, base, display,
+    patterns::{ArrayShape, Bindings, SharedChoice},
+};
 
 #[derive(PartialEq, Eq, Hash)]
 enum Pattern {
@@ -15,12 +18,17 @@ enum Pattern {
 struct Coverage {
     // Only a closed set of values can be exhausted without a wildcard.
     remaining: Option<HashSet<Value>>,
+    needs_array: bool,
+    arrays: Vec<(ArrayShape, SourceSpan)>,
     seen: HashMap<Pattern, SourceSpan>,
 }
 
 impl Coverage {
     fn new(world: &World, ty: &Type) -> Self {
+        let needs_array = matches!(base(ty), Type::Array(_));
         let remaining = match ty {
+            Type::Array(_) => Some(HashSet::new()),
+            Type::Nullable(_) if needs_array => Some(HashSet::from([Value::None])),
             Type::Bool => Some(HashSet::from([Value::Bool(false), Value::Bool(true)])),
             Type::Enum { flags: false, .. } => world.variants(ty).and_then(|variants| {
                 variants
@@ -32,11 +40,15 @@ impl Coverage {
         };
         Self {
             remaining,
+            needs_array,
+            arrays: Vec::new(),
             seen: HashMap::new(),
         }
     }
 
-    fn complete(&self) -> bool { self.remaining.as_ref().is_some_and(HashSet::is_empty) }
+    fn complete(&self) -> bool {
+        !self.needs_array && self.remaining.as_ref().is_some_and(HashSet::is_empty)
+    }
 
     fn record(&mut self, pattern: Pattern, at: SourceSpan) -> Option<SourceSpan> {
         if let (Some(remaining), Pattern::Literal(value)) = (&mut self.remaining, &pattern) {
@@ -81,6 +93,7 @@ impl Binder<'_> {
         };
         let (store, saved) = self.save(value, "match");
         let mut coverage = Coverage::new(self.world, &ty);
+        let mut choice = SharedChoice::for_match(arms);
         let mut next = self.flow.clone();
         let mut joined: Option<Flow> = None;
         let mut result = Type::Never;
@@ -98,25 +111,18 @@ impl Binder<'_> {
                 );
             }
             self.flow.clone_from(&next);
-            let mut patterns = Vec::with_capacity(arm.patterns.len());
-            for pattern in &arm.patterns {
-                let id = self.match_pattern(pattern, &ty, &mut coverage);
-                patterns.push(id);
-            }
+            let (tests, bindings, present) =
+                self.arm_tests(arm, saved, &ty, &mut coverage, &mut choice);
             // Only a stable local still names the saved value after the tests.
             if let Some(local) = &local {
                 if coverage.seen.contains_key(&Pattern::Literal(Value::None)) {
                     next.present.insert(local.clone());
                 }
-                if !patterns.is_empty()
-                    && patterns
-                        .iter()
-                        .all(|&id| matches!(self.nodes[id].ty, Type::Script(_) | Type::Array(_)))
-                {
+                if present {
                     self.flow.present.insert(local.clone());
                 }
             }
-            let body = self.block_expected(&arm.body, expected);
+            let body = self.block_with_bindings(&arm.body, expected, &bindings);
             if !self.exits(body) {
                 if let Some(joined) = &mut joined {
                     joined.intersect(&self.flow);
@@ -125,10 +131,10 @@ impl Binder<'_> {
                 }
                 result = self.branch_type(&result, &self.ty(body), self.nodes[body].span);
             }
-            if patterns.is_empty() || coverage.complete() {
+            if tests.is_empty() || coverage.complete() {
                 fallback = Some(body);
             } else {
-                branches.push((self.match_test(saved, &patterns), body));
+                branches.push((self.pattern_tests(Op::Or, &tests), body));
             }
         }
         self.flow = joined.unwrap_or(next);
@@ -152,6 +158,76 @@ impl Binder<'_> {
             },
             None,
         )
+    }
+
+    fn arm_tests<'a>(
+        &mut self,
+        arm: &'a ast::MatchArm,
+        saved: ExprId,
+        ty: &Type,
+        coverage: &mut Coverage,
+        choice: &mut Option<SharedChoice>,
+    ) -> (Vec<ExprId>, Bindings<'a>, bool) {
+        let mut tests = Vec::with_capacity(arm.patterns.len());
+        let mut bindings = Vec::new();
+        let mut present = !arm.patterns.is_empty();
+        for pattern in &arm.patterns {
+            match pattern {
+                ast::MatchPattern::Value(expr) => {
+                    let id = self.match_pattern(expr, ty, coverage);
+                    present &= matches!(self.nodes[id].ty, Type::Script(_) | Type::Array(_));
+                    tests.push(self.pattern_binary(self.at(expr.range), Op::Equal, saved, id));
+                },
+                ast::MatchPattern::Array(pattern) => {
+                    let before = self.facts.diagnostics.len();
+                    let checked = self.array_test(pattern, saved, choice.as_mut());
+                    let at = self.at(pattern.range);
+                    if let Some(shape) = checked.shape
+                        && before == self.facts.diagnostics.len()
+                        && !coverage.complete()
+                    {
+                        self.cover_array(shape, at, coverage);
+                    }
+                    if !checked.bindings.is_empty() && arm.patterns.len() > 1 {
+                        self.facts.error(
+                            at,
+                            "reed.alternative-binding",
+                            "an array pattern with bindings must be the only pattern in its arm",
+                        );
+                    } else {
+                        bindings = checked.bindings;
+                    }
+                    tests.push(checked.test);
+                },
+            }
+        }
+        (tests, bindings, present)
+    }
+
+    fn cover_array(&mut self, shape: ArrayShape, at: SourceSpan, coverage: &mut Coverage) {
+        if let Some((earlier, first)) = coverage
+            .arrays
+            .iter()
+            .find(|(earlier, _)| earlier.covers(&shape))
+        {
+            let (code, message) = if earlier == &shape {
+                (
+                    "reed.duplicate-pattern",
+                    "this array pattern was already matched",
+                )
+            } else {
+                (
+                    "reed.unreachable-arm",
+                    "an earlier pattern covers every array matched here",
+                )
+            };
+            self.facts.conflict(at, code, message, Some(*first));
+            return;
+        }
+        if shape.all_present() {
+            coverage.needs_array = false;
+        }
+        coverage.arrays.push((shape, at));
     }
 
     /// Coerce once the common type of all continuing arms is known. The last
@@ -200,14 +276,7 @@ impl Binder<'_> {
             _ => None,
         };
         if let Some(key) = key {
-            if let Some(first) = coverage.record(key, at) {
-                self.facts.conflict(
-                    at,
-                    "reed.duplicate-pattern",
-                    "this value was already matched",
-                    Some(first),
-                );
-            }
+            self.cover_pattern(key, at, coverage);
         } else if fact.ty != Type::Error {
             self.facts.error(
                 at,
@@ -219,19 +288,36 @@ impl Binder<'_> {
         id
     }
 
-    /// Balance a long list of alternatives while keeping short-circuit order.
-    fn match_test(&mut self, saved: ExprId, patterns: &[ExprId]) -> ExprId {
-        let at = self.nodes[patterns[0]].span;
-        let (op, left, right) = if let [pattern] = patterns {
-            (Op::Equal, saved, *pattern)
-        } else {
-            let (first, rest) = patterns.split_at(patterns.len() / 2);
-            (
-                Op::Or,
-                self.match_test(saved, first),
-                self.match_test(saved, rest),
-            )
-        };
+    fn cover_pattern(&mut self, key: Pattern, at: SourceSpan, coverage: &mut Coverage) {
+        if let Some(first) = coverage.record(key, at) {
+            self.facts.conflict(
+                at,
+                "reed.duplicate-pattern",
+                "this value was already matched",
+                Some(first),
+            );
+        }
+    }
+
+    /// Balance long lists of alternatives or slot constraints without changing
+    /// the short-circuit order.
+    pub(super) fn pattern_tests(&mut self, op: Op, tests: &[ExprId]) -> ExprId {
+        if let [only] = tests {
+            return *only;
+        }
+        let (first, rest) = tests.split_at(tests.len() / 2);
+        let left = self.pattern_tests(op, first);
+        let right = self.pattern_tests(op, rest);
+        self.pattern_binary(self.nodes[left].span, op, left, right)
+    }
+
+    pub(super) fn pattern_binary(
+        &mut self,
+        at: SourceSpan,
+        op: Op,
+        left: ExprId,
+        right: ExprId,
+    ) -> ExprId {
         self.push(
             at,
             Type::Bool,
@@ -249,7 +335,7 @@ impl Binder<'_> {
     clippy::cast_precision_loss,
     reason = "compare after Skyrim's Int to Float conversion"
 )]
-fn pattern_value(value: &Value, subject: &Type) -> Value {
+pub(super) fn pattern_value(value: &Value, subject: &Type) -> Value {
     match value {
         Value::Int(n) if *subject == Type::Float => Value::FloatBits((*n as f32).to_bits()),
         Value::FloatBits(bits) if *bits == (-0f32).to_bits() => Value::FloatBits(0),

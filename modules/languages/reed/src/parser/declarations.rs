@@ -1,7 +1,7 @@
 use super::{K, MAX_NESTING, Parser, SyntaxErrorKind};
 use crate::{
-    Accessor, Binding, BindingKind, Body, Expr, ExprKind, Fragment, FragmentKind, Function, Import,
-    Member, MemberKind, Modifiers, Parameter, Property, TypeRef, Variant, is_modifier,
+    Accessor, Binding, BindingKind, Block, Body, Expr, ExprKind, Fragment, FragmentKind, Function,
+    Import, Member, MemberKind, Modifiers, Parameter, Property, TypeRef, Variant, is_modifier,
 };
 
 pub(super) fn fragment_keyword(word: &str) -> bool { matches!(word, "script" | "impl" | "module") }
@@ -189,8 +189,8 @@ impl Parser<'_> {
         self.bump();
         let name = self.name("expected member name");
         let kind = match node {
-            K::FunctionDecl => MemberKind::Function(self.function(false)),
-            K::EventDecl => MemberKind::Event(self.function(true)),
+            K::FunctionDecl => MemberKind::Function(self.function(false, modifiers.has("native"))),
+            K::EventDecl => MemberKind::Event(self.function(true, modifiers.has("native"))),
             K::PropertyDecl => MemberKind::Property(self.property()),
             K::StateDecl => MemberKind::State(self.state()),
             K::EnumDecl => self.enumeration(keyword == "flags"),
@@ -266,7 +266,7 @@ impl Parser<'_> {
         members
     }
 
-    fn function(&mut self, event: bool) -> Function {
+    fn function(&mut self, event: bool, native: bool) -> Function {
         self.begin(K::ParameterList);
         let mut parameters = Vec::new();
         if self.expect(K::LParen, "expected '(' before parameters") {
@@ -313,8 +313,35 @@ impl Parser<'_> {
             };
             self.expect(K::Semicolon, "expected ';' after event name");
             Body::EventName(name)
+        } else if !native && return_type.is_none() && self.at(K::Semicolon) {
+            // The source ends in a single token, but the implementation must
+            // participate in dispatch and lowering like any other block.
+            let start = self.start();
+            self.bump();
+            Body::Block(Block {
+                statements: Vec::new(),
+                tail: None,
+                range: self.range(start),
+            })
         } else {
-            self.body()
+            let body = self.body();
+            if !native
+                && return_type.is_none()
+                && let Body::Block(block) = &body
+                && block.statements.is_empty()
+                && block.tail.is_none()
+                && self.source[block.range.start..block.range.end]
+                    .strip_prefix('{')
+                    .and_then(|s| s.strip_suffix('}'))
+                    .is_some_and(|inside| inside.trim().is_empty())
+            {
+                self.report(
+                    SyntaxErrorKind::Unexpected,
+                    block.range,
+                    "write ';' for an empty function or event implementation",
+                );
+            }
+            body
         };
         Function {
             parameters,

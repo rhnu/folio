@@ -48,10 +48,7 @@ fn invalid_enums_and_unchecked_integer_inputs_cannot_create_closed_values() {
             "enum E: Int { A = 1 } fn F() => new E[2];",
             "reed.enum-initializer",
         ),
-        (
-            "enum E: Int { A = 0 } export fn F(x: E) {}",
-            "reed.enum-abi",
-        ),
+        ("enum E: Int { A = 0 } export fn F(x: E);", "reed.enum-abi"),
         (
             "enum E: Int { A = 0 } @editor property P: E;",
             "reed.enum-abi",

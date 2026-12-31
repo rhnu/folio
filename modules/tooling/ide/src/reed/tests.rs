@@ -65,7 +65,7 @@ fn enum_variants_keep_their_definition_and_type_through_aliases() {
 
 #[test]
 fn typed_form_hover_and_navigation_show_the_record_and_nullable_read() {
-    let sdk = "script Form {} script Spell : Form { pub fn Use() {} }
+    let sdk = "script Form {} script Spell : Form { pub fn Use(); }
         script Game { global native fn GetFormFromFile(id: Int, plugin: String): Form?; }";
     let client = r#"script Panel;
         form Shield: Spell = "Magic.esp" @ 0x801;
@@ -143,11 +143,11 @@ fn qualified_state_names_distinguish_owners_and_properties() {
 #[test]
 fn runtime_names_offer_only_matching_declarations_and_track_renames_across_states() {
     let primary = r#"script Listener;
-        export event OnSignal(tag: String) {}
-        export fn Refresh() {}
-        export global fn StaticCallback() {}
-        pub fn Internal() {}
-        event OnInit() {}
+        export event OnSignal(tag: String);
+        export fn Refresh();
+        export global fn StaticCallback();
+        pub fn Internal();
+        event OnInit();
         fn Register() {
             let name = nameof(/* callback */ OnSignal);
             let target = stateof(Ready);
@@ -156,7 +156,7 @@ fn runtime_names_offer_only_matching_declarations_and_track_renames_across_state
     let part = "impl Listener;
         state Ready { event OnSignal(tag: String) { let text = tag; } }
         state Idle {}";
-    let other = "impl Listener; state Ready { fn Refresh() {} }";
+    let other = "impl Listener; state Ready { fn Refresh(); }";
     let view = sources(&[primary, part, other]);
     let file = FileId(0);
     let callback = primary.find("OnSignal)").unwrap();
@@ -289,7 +289,7 @@ fn pattern_declarations_have_local_hover_and_success_scopes() {
 
 #[test]
 fn physical_outline_tracks_impl_module_state_and_accessor_scopes() {
-    let source = "script A { property Total: Int { private set; } }\nimpl A { state Busy { event OnInit() {} } }\nmodule Math { pub fn Next(x: Int): Int => x + 1; }";
+    let source = "script A { property Total: Int { private set; } }\nimpl A { state Busy { event OnInit(); } }\nmodule Math { pub fn Next(x: Int): Int => x + 1; }";
     let outline = syntax_outline(source, SourceLanguage::Reed);
     assert_eq!(outline.len(), 3);
     assert_eq!(outline[0].children[0].children[0].name, "set");

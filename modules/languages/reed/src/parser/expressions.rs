@@ -1,5 +1,7 @@
 use super::{K, Parser};
-use crate::{Argument, Expr, ExprKind, IfCondition, LexToken, MatchArm, Pattern, is_keyword};
+use crate::{
+    Argument, Expr, ExprKind, IfCondition, LexToken, MatchArm, MatchPattern, Pattern, is_keyword,
+};
 
 const FLAG_UNION_POWER: u8 = 11;
 
@@ -271,7 +273,7 @@ impl Parser<'_> {
         ExprKind::Match { subject, arms }
     }
 
-    fn match_patterns(&mut self, remaining: usize) -> Vec<Expr> {
+    fn match_patterns(&mut self, remaining: usize) -> Vec<MatchPattern> {
         self.begin(K::MatchPattern);
         let mut patterns = Vec::new();
         loop {
@@ -283,10 +285,14 @@ impl Parser<'_> {
                 } else {
                     self.bump();
                 }
+            } else if self.at(K::LBracket) {
+                patterns.push(MatchPattern::Array(self.array_pattern(remaining)));
             } else {
                 // Parentheses re-enter normal expression parsing, so (A | B)
                 // denotes a single combined mask rather than two alternatives.
-                patterns.push(self.subexpression(FLAG_UNION_POWER + 1, remaining));
+                patterns.push(MatchPattern::Value(
+                    self.subexpression(FLAG_UNION_POWER + 1, remaining),
+                ));
             }
             if !self.eat(K::Pipe) {
                 break;
@@ -339,7 +345,7 @@ impl Parser<'_> {
             self.begin(K::LetCondition);
             self.bump();
             let pattern = if self.at(K::LBracket) {
-                Pattern::Array(self.array_pattern())
+                Pattern::Array(self.array_pattern(remaining))
             } else {
                 Pattern::Name(self.name("expected a binding name or array pattern"))
             };

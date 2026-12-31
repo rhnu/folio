@@ -1,0 +1,45 @@
+// Logical controls for Input.GetMappedKey and RegisterForControl.
+// SKSE64 v2.2.8 scripts/modified/Input.psc.
+module ControlNames;
+
+pub const Forward: String = "Forward";
+pub const Back: String = "Back";
+pub const StrafeLeft: String = "Strafe Left";
+pub const StrafeRight: String = "Strafe Right";
+pub const Move: String = "Move";
+pub const Look: String = "Look";
+pub const Jump: String = "Jump";
+pub const Sprint: String = "Sprint";
+pub const Sneak: String = "Sneak";
+pub const Run: String = "Run";
+pub const ToggleAlwaysRun: String = "Toggle Always Run";
+pub const AutoMove: String = "Auto-Move";
+pub const Activate: String = "Activate";
+pub const ReadyWeapon: String = "Ready Weapon";
+pub const LeftAttackBlock: String = "Left Attack/Block";
+pub const RightAttackBlock: String = "Right Attack/Block";
+pub const Shout: String = "Shout";
+pub const TogglePOV: String = "Toggle POV";
+pub const ZoomIn: String = "Zoom In";
+pub const ZoomOut: String = "Zoom Out";
+pub const Wait: String = "Wait";
+pub const Favorites: String = "Favorites";
+pub const Journal: String = "Journal";
+pub const TweenMenu: String = "Tween Menu";
+pub const QuickInventory: String = "Quick Inventory";
+pub const QuickMagic: String = "Quick Magic";
+pub const QuickStats: String = "Quick Stats";
+pub const QuickMap: String = "Quick Map";
+pub const Quicksave: String = "Quicksave";
+pub const Quickload: String = "Quickload";
+pub const Pause: String = "Pause";
+pub const Console: String = "Console";
+pub const Screenshot: String = "Screenshot";
+pub const Hotkey1: String = "Hotkey1";
+pub const Hotkey2: String = "Hotkey2";
+pub const Hotkey3: String = "Hotkey3";
+pub const Hotkey4: String = "Hotkey4";
+pub const Hotkey5: String = "Hotkey5";
+pub const Hotkey6: String = "Hotkey6";
+pub const Hotkey7: String = "Hotkey7";
+pub const Hotkey8: String = "Hotkey8";

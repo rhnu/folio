@@ -12,20 +12,20 @@ fn formatted(text: &str) -> String {
 
 #[test]
 fn groups_fragments_and_preserves_single_expression_members() {
-    let source = "script A:Base{@editor export property Count:Int=1{private set;}event OnInit(){}}impl A{pub fn Add(x:Int,y:Int=1):Int=>x+y;}module M{inline fn Read()=>-1;}";
+    let source = "script A:Base{@editor export property Count:Int=1{private set;}event OnInit();}impl A{pub fn Add(x:Int,y:Int=1):Int=>x+y;}module M{inline fn Read()=>-1;}";
     assert_eq!(
         formatted(source),
-        "script A : Base {\n    @editor\n    export property Count: Int = 1 {\n        private set;\n    }\n    event OnInit() {}\n}\n\nimpl A {\n    pub fn Add(x: Int, y: Int = 1): Int => x + y;\n}\n\nmodule M {\n    inline fn Read() => -1;\n}\n"
+        "script A : Base {\n    @editor\n    export property Count: Int = 1 {\n        private set;\n    }\n    event OnInit();\n}\n\nimpl A {\n    pub fn Add(x: Int, y: Int = 1): Int => x + y;\n}\n\nmodule M {\n    inline fn Read() => -1;\n}\n"
     );
 }
 
 #[test]
 fn grouped_imports_keep_single_line_lists_and_indent_multiline_members_once() {
     let text = formatted(
-        "impl S { import Tools . {Read,Write as Send, };import More.{ A,\nB as Next, // note\nC, };fn Update(){} }",
+        "impl S { import Tools . {Read,Write as Send, };import More.{ A,\nB as Next, // note\nC, };fn Update(); }",
     );
     assert!(text.contains("import Tools.{Read, Write as Send,};"));
-    assert!(text.contains("    import More.{\n        A,\n        B as Next, // note\n        C,\n    };\n\n    fn Update() {}"));
+    assert!(text.contains("    import More.{\n        A,\n        B as Next, // note\n        C,\n    };\n\n    fn Update();"));
 }
 
 #[test]
@@ -65,8 +65,8 @@ fn retains_comment_and_string_bytes_and_windows_line_endings() {
         "// heading \r\nscript S {\r\n    fn Tick() {\r\n        /* a\r\n \t b */\r\n        Debug.Trace(\"雪 // {  }  🦊\"); // tail  \r\n        return;\r\n    }\r\n}\r\n"
     );
     assert_eq!(
-        formatted("script S;\r// hello\rfn F(){}"),
-        "script S;\r// hello\rfn F() {}\r"
+        formatted("script S;\r// hello\rfn F();"),
+        "script S;\r// hello\rfn F();\r"
     );
     assert_eq!(
         formatted("\r\n/* foreign\nlines */\r\nscript S{}"),
@@ -113,6 +113,19 @@ fn array_patterns_preserve_the_distinction_between_rest_and_range() {
 }
 
 #[test]
+fn constant_patterns_and_empty_implementations_preserve_their_syntax_roles() {
+    let text = formatted(
+        "script S;fn Clear() ;event OnInit();fn Note(){/* intentionally empty */}fn Read(){let [_, 1, ..,n]=data else return;if let[(Code),_]=data{Use(n);}match data{[Action.Lethal]|[1]=>return,[x,..,y]=>Save(x,y),_=>return}}",
+    );
+    assert!(text.contains("fn Clear();\nevent OnInit();"));
+    assert!(text.contains("/* intentionally empty */"));
+    assert!(text.contains("let [_, 1, .., n] = data else return;"));
+    assert!(text.contains("if let [(Code), _] = data"));
+    assert!(text.contains("[Action.Lethal] | [1] => return,"));
+    assert!(text.contains("[x, .., y] => Save(x, y),"));
+}
+
+#[test]
 fn variants_and_arms_start_lines_and_form_ids_are_separate_from_annotations() {
     let text = formatted(
         r#"script X;enum Kind:Int{All=-1,First=0,}flags Tags:Int{A=1,B=2}
@@ -143,11 +156,11 @@ fn multiline_parameters_and_deliberate_blank_lines_remain_readable() {
 
 #[test]
 fn accessor_state_and_argument_comments_remain_in_their_own_blocks() {
-    let source = "script X{property Y:Int{get=>1;private set(value){Save(\n// first\nvalue,\nready=true\n);}}state Busy{event OnInit(){}}}";
+    let source = "script X{property Y:Int{get=>1;private set(value){Save(\n// first\nvalue,\nready=true\n);}}state Busy{event OnInit();}}";
     let text = formatted(source);
     assert!(text.contains("property Y: Int {\n        get => 1;\n        private set(value) {"));
     assert!(text.contains("Save(\n                // first\n                value,\n                ready = true\n            );"));
-    assert!(text.contains("state Busy {\n        event OnInit() {}\n    }"));
+    assert!(text.contains("state Busy {\n        event OnInit();\n    }"));
 }
 
 #[test]

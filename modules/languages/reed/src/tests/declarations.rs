@@ -45,6 +45,30 @@ fn fragments_are_located_and_own_their_imports_and_members() {
 }
 
 #[test]
+fn semicolons_distinguish_empty_implementations_from_native_declarations() {
+    let text =
+        "script Demo; fn Clear(); native fn Read(): Int; event OnInit(); fn Note() { /* keep */ }";
+    let parsed = checked(text);
+    let members = &parsed.fragments[0].members;
+    let MemberKind::Function(clear) = &members[0].kind else {
+        panic!()
+    };
+    let Body::Block(block) = &clear.body else {
+        panic!()
+    };
+    assert_eq!(&text[block.range.start..block.range.end], ";");
+    assert!(block.statements.is_empty() && block.tail.is_none());
+    let MemberKind::Function(read) = &members[1].kind else {
+        panic!()
+    };
+    assert_eq!(read.body, Body::Declaration);
+    let MemberKind::Event(init) = &members[2].kind else {
+        panic!()
+    };
+    assert!(matches!(&init.body, Body::Block(block) if block.statements.is_empty()));
+}
+
+#[test]
 fn grouped_imports_keep_owner_member_and_alias_positions() {
     let text = "script Shop; import Tools.{Init, /* slot */ Fill as Load,}; import Game.GetPlayer;";
     let parsed = checked(text);
@@ -75,8 +99,8 @@ fn event_declarations_and_inherited_parameters_keep_distinct_syntax() {
         pub event Added(actor: Form?, threadId: Int) = "PlayerTrack_Added";
     }
     script Effect {
-        event OnEffectStart(_, caster) {}
-        event OnOther(_: Int, _: Form?) {}
+        event OnEffectStart(_, caster);
+        event OnOther(_: Int, _: Form?);
     }"#;
     let parsed = checked(text);
     let MemberKind::Event(declaration) = &parsed.fragments[0].members[0].kind else {

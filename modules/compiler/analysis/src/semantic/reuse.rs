@@ -87,6 +87,7 @@ pub(super) fn pending_units<'a>(
             if matches!(
                 item.symbol,
                 Symbol::Member { .. }
+                    | Symbol::State { .. }
                     | Symbol::StateMember { .. }
                     | Symbol::PropertyAccessor { .. }
             ) {

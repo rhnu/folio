@@ -45,7 +45,7 @@ fn match_subjects_and_patterns_keep_their_types_and_declarations() {
 #[test]
 fn only_continuing_arms_contribute_flow_facts() {
     let source = "script S;
-        fn Tick() {}
+        fn Tick();
         fn Run(ok: Bool, maybe: S?) {
             var n: Int;
             match ok { true => n = 1, false => return }
@@ -104,7 +104,7 @@ fn invalid_cases_are_diagnosed_even_with_a_valid_fallback() {
         ("match Tick() { _ => 1 }", "reed.match-subject"),
     ] {
         let source = format!(
-            "script S; var field: Int; fn Tick() {{}} fn Next(): Int => 1;
+            "script S; var field: Int; fn Tick(); fn Next(): Int => 1;
             fn Run(n: Int, ok: Bool): Int => {expression};"
         );
         let issues = codes(&host(&[&source]).view(), 0);

@@ -37,7 +37,7 @@ impl World {
             } else if let Some(info) = script.members.in_namespace(namespace).get(&folded)
                 && info.name == name
             {
-                return Some(Entry::papyrus(script, info));
+                return Some(Entry::papyrus_contract(script, info));
             }
         }
         None

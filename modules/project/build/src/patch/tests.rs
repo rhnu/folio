@@ -276,7 +276,7 @@ fn papyrus_patch_uses_only_the_exported_interface_of_a_reed_parent() {
         ("Parents", "script Base {} script Other {}"),
         (
             "Calls",
-            "impl Base; export fn Notify(value: Int) {} pub fn Local(value: Int) {}",
+            "impl Base; export fn Notify(value: Int); pub fn Local(value: Int);",
         ),
     ]);
     let source = "Event OnUpdate()\nParent.Notify(Count)\nEndEvent";
@@ -302,22 +302,22 @@ fn patch_rejects_only_the_conflicting_reed_signature_and_reports_both_sites() {
     for (parent, extra, code) in [
         (
             "",
-            "impl Base;\nexport fn Notify(value: String) {}",
+            "impl Base;\nexport fn Notify(value: String);",
             "reed.duplicate-member",
         ),
         (
             "",
-            "impl Base;\nexport fn notify(value: String) {}",
+            "impl Base;\nexport fn notify(value: String);",
             "reed.abi-collision",
         ),
         (
             ": SuperBase",
-            "script SuperBase;\nexport fn notify(value: Int) {}",
+            "script SuperBase;\nexport fn notify(value: Int);",
             "reed.abi-collision",
         ),
     ] {
         let base = format!(
-            "script Base {parent} {{ export fn Notify(value: Int) {{}} export fn Safe(value: Int) {{}} }}"
+            "script Base {parent} {{ export fn Notify(value: Int); export fn Safe(value: Int); }}"
         );
         let project = crate::tests::with_reed_sources(&[
             ("Parent", &base),
@@ -459,7 +459,7 @@ fn patch_checks_invalid_parameters_on_the_selected_contract() {
     file.objects[0].parent_class_name = file.intern("Base").unwrap();
     let project = crate::tests::with_reed_sources(&[(
         "Parent",
-        "script Base; export fn Notify(n:Int, N:Int) {} export fn Independent(n:Int, m:Int) {}",
+        "script Base; export fn Notify(n:Int, N:Int); export fn Independent(n:Int, m:Int);",
     )]);
     let source = "Event OnUpdate()\nParent.Notify(Count, 1)\nEndEvent";
     let issues = replace_member(&project, &file, method(1, 0), source).unwrap_err();

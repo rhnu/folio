@@ -308,7 +308,10 @@ fn pattern_bindings_keep_rest_position_and_source_ranges() {
         panic!()
     };
     assert_eq!(pattern.rest, Some(1));
-    let last = pattern.names[1].range;
+    let crate::ArraySlot::Binding(last) = &pattern.slots[1] else {
+        panic!()
+    };
+    let last = last.range;
     assert_eq!(&text[last.start..last.end], "last");
     let ExprKind::If {
         condition,
@@ -372,7 +375,10 @@ fn match_keeps_alternatives_distinct_from_combined_masks_and_preserves_exits() {
         panic!()
     };
     assert_eq!(arms[0].patterns.len(), 1);
-    assert!(matches!(&arms[0].patterns[0].kind, ExprKind::Binary { op, .. } if op == "|"));
+    let crate::MatchPattern::Value(value) = &arms[0].patterns[0] else {
+        panic!()
+    };
+    assert!(matches!(&value.kind, ExprKind::Binary { op, .. } if op == "|"));
     for arm in arms {
         assert!(matches!(
             &arm.body.tail.as_ref().unwrap().kind,
@@ -383,7 +389,7 @@ fn match_keeps_alternatives_distinct_from_combined_masks_and_preserves_exits() {
 
 #[test]
 fn malformed_input_retains_later_members_and_fragments() {
-    let text = "script A { fn F() { let i = ; } fn G() {} }\nscript B { } /*";
+    let text = "script A { fn F() { let i = ; } fn G(); }\nscript B { } /*";
     let parsed = parse(text);
     assert_eq!(parsed.syntax().text().to_string(), text);
     assert!(
@@ -411,7 +417,7 @@ fn malformed_input_retains_later_members_and_fragments() {
         "script X; import Owner.{A,, B};",
         "script X; import Owner.{A as };",
         "script X; import Owner.{A, B} as Both;",
-        "script X; fn F(value) {}",
+        "script X; fn F(value);",
         "module X; pub event Added() = Name;",
         "script X; fn F() { let a = x else DoSomething(); }",
         "script X; fn F() { let [a] = x else break }",
@@ -468,7 +474,7 @@ fn nesting_recovery_is_local_to_the_offending_expression() {
         format!("{}1{}", "[".repeat(levels), "]".repeat(levels)),
         format!("{}1{}", "$\"{".repeat(levels), "}\"".repeat(levels)),
     ] {
-        let text = format!("script A; fn Test() => {deep}; fn After() {{}}");
+        let text = format!("script A; fn Test() => {deep}; fn After();");
         let result = parse(&text);
         assert_eq!(result.syntax().text().to_string(), text);
         assert!(

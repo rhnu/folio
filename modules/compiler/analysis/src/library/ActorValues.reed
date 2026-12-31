@@ -1,0 +1,18 @@
+// CK 1.7.99, Skyrim SE 1.6.1170. Actor value names used in Scripts.zip
+// by AtronachFrostScript, DA15WabbajackEffectSCRIPT, CarriageSystemScript,
+// DLC2AshRuneScript, MGR22QuestScript, DLC1dunHarkonBatTeleport and DLC2dunSeekerInvisScript.
+module ActorValues;
+
+pub const Health: String = "Health";
+pub const Magicka: String = "Magicka";
+pub const Stamina: String = "Stamina";
+pub const CarryWeight: String = "CarryWeight";
+pub const InventoryWeight: String = "InventoryWeight";
+pub const DamageResist: String = "DamageResist";
+pub const MagicResist: String = "MagicResist";
+pub const SpeedMult: String = "SpeedMult";
+pub const Alteration: String = "Alteration";
+pub const Conjuration: String = "Conjuration";
+pub const Destruction: String = "Destruction";
+pub const Illusion: String = "Illusion";
+pub const Restoration: String = "Restoration";

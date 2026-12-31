@@ -217,10 +217,18 @@ pub struct Expr {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ArrayPattern {
-    pub names: Vec<Name>,
-    /// Number of leading bindings before `..`, or None for an exact length.
+    pub slots: Vec<ArraySlot>,
+    /// Number of leading slots before `..`, or None for an exact length.
     pub rest: Option<usize>,
     pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ArraySlot {
+    Binding(Name),
+    Ignore(TextRange),
+    /// A bare identifier always binds. Parentheses select a named constant.
+    Constant(Expr),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -238,10 +246,16 @@ pub struct IfCondition {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MatchArm {
     /// A standalone wildcard has no tests. Other alternatives retain source order.
-    pub patterns: Vec<Expr>,
+    pub patterns: Vec<MatchPattern>,
     /// An unbraced expression is the tail of a single-expression block.
     pub body: Block,
     pub range: TextRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MatchPattern {
+    Value(Expr),
+    Array(ArrayPattern),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

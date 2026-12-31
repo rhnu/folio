@@ -139,7 +139,7 @@ impl Binder<'_> {
         exits
     }
 
-    fn local_constant(&mut self, expr: &ast::Expr) -> Option<constants::Folded> {
+    pub(super) fn local_constant(&mut self, expr: &ast::Expr) -> Option<constants::Folded> {
         constants::evaluate(expr, &mut |qualifier, name| {
             let root = match qualifier {
                 Some(receiver) => constants::qualifier_root(receiver)?,

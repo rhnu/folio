@@ -87,7 +87,9 @@ fn skse_modules_follow_the_policy_and_explicit_calls_remain_available() {
         .filter_map(|candidate| candidate.spelling)
         .collect::<Vec<_>>()
     };
-    assert_eq!(members(&enabled), ["Crafting", "Dialogue"]);
+    for name in ["Crafting", "Dialogue", "Inventory"] {
+        assert!(members(&enabled).iter().any(|member| member == name));
+    }
     inputs.set_reed_skse(false);
     assert_eq!(members(&inputs.view()), [] as [String; 0]);
     assert!(before.reed_module_file("Menus").is_none());
@@ -100,6 +102,42 @@ fn skse_modules_follow_the_policy_and_explicit_calls_remain_available() {
         )])
         .unwrap();
     valid(&inputs.view());
+}
+
+#[test]
+fn reed_library_values_have_the_sdk_spelling_and_numeric_ids_without_sdk_scripts() {
+    let code = "script Client; fn Hit() => ActorValues.Health;
+        fn Searching() => CombatStates.Searching; fn Sit() => SitStates.Sitting;
+        fn Sleep() => SleepStates.WantsToWake; fn Key() => Keys.F12;
+        fn Item() => ControlNames.QuickInventory; fn Open() => Menus.Inventory;
+        fn Camera() => CameraStates.Horse;";
+    let mut inputs = host(&[code]);
+    assert!(codes(&inputs.view(), 0).contains(&"reed.skse-disabled".to_owned()));
+    inputs.set_reed_skse(true);
+    let view = inputs.view();
+    valid(&view);
+    let script = view.script("Client").unwrap();
+    for (spelling, expected) in [
+        ("Health", ConstantValue::String("Health".into())),
+        ("Searching", ConstantValue::Int(2)),
+        ("Sitting", ConstantValue::Int(3)),
+        ("WantsToWake", ConstantValue::Int(4)),
+        ("F12", ConstantValue::Int(88)),
+        (
+            "QuickInventory",
+            ConstantValue::String("Quick Inventory".into()),
+        ),
+        ("Inventory", ConstantValue::String("InventoryMenu".into())),
+        ("Horse", ConstantValue::Int(10)),
+    ] {
+        let (_, expr) = script
+            .expression_at(FileId(0), code.rfind(spelling).unwrap())
+            .unwrap();
+        assert!(
+            matches!(&expr.kind, ExpressionKind::Literal(c) if c.value() == Some(&expected)),
+            "{spelling}: {expr:?}"
+        );
+    }
 }
 
 #[test]

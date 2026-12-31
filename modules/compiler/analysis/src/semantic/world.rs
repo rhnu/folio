@@ -32,6 +32,20 @@ pub(super) fn script_from_external(
         parent: external.parent.clone(),
         definition: None,
         members,
+        state_names: external
+            .states
+            .iter()
+            .map(|state| (state.name.clone(), None))
+            .collect(),
+        nullability: external
+            .members
+            .iter()
+            .filter_map(|member| {
+                member
+                    .checked_nullability(dialect)
+                    .map(|value| (member.name.clone(), value.clone()))
+            })
+            .collect(),
         states,
     }
 }

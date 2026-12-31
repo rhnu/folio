@@ -3,7 +3,7 @@ use super::{codes, host, valid};
 #[test]
 fn deferred_assignments_affect_only_exits_from_their_scope() {
     let source = "script S;
-        fn Use() {}
+        fn Use();
         fn Run(item: S?) {
             var count: Int;
             { defer { count = 1; } }
@@ -49,7 +49,7 @@ fn cleanup_cannot_escape_or_rely_on_stale_flow_facts() {
             "reed.nullable-receiver",
         ),
     ] {
-        let text = format!("script S; fn Use() {{}} fn F(item: S?) {{ var x = item; {body} }}");
+        let text = format!("script S; fn Use(); fn F(item: S?) {{ var x = item; {body} }}");
         let issues = codes(&host(&[&text]).view(), 0);
         assert!(issues.iter().any(|c| c == code), "{text}: {issues:?}");
     }

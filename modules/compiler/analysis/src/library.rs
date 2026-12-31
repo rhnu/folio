@@ -4,6 +4,9 @@ use std::sync::OnceLock;
 
 use super::{AnalysisView, Arc, BTreeMap, FileId, Revision, SourceLanguage, Syntax, ViewFile};
 
+#[cfg(test)]
+mod tests;
+
 pub struct ReedModule {
     pub name: &'static str,
     pub source: &'static str,
@@ -40,25 +43,27 @@ impl ReedModule {
     }
 }
 
-static MODULES: [ReedModule; 3] = [
-    ReedModule::new(
-        "CK",
-        "reed:/CK.reed",
-        include_str!("library/CK.reed"),
-        false,
-    ),
-    ReedModule::new(
-        "Menus",
-        "reed:/Menus.reed",
-        include_str!("library/Menus.reed"),
-        true,
-    ),
-    ReedModule::new(
-        "CameraStates",
-        "reed:/CameraStates.reed",
-        include_str!("library/CameraStates.reed"),
-        true,
-    ),
+macro_rules! module {
+    ($name:literal,skse = $skse:literal) => {
+        ReedModule::new(
+            $name,
+            concat!("reed:/", $name, ".reed"),
+            include_str!(concat!("library/", $name, ".reed")),
+            $skse,
+        )
+    };
+}
+
+static MODULES: [ReedModule; 9] = [
+    module!("CK", skse = false),
+    module!("ActorValues", skse = false),
+    module!("CombatStates", skse = false),
+    module!("SitStates", skse = false),
+    module!("SleepStates", skse = false),
+    module!("Menus", skse = true),
+    module!("CameraStates", skse = true),
+    module!("Keys", skse = true),
+    module!("ControlNames", skse = true),
 ];
 
 /// The build fingerprint includes the exact texts available to this project.

@@ -101,6 +101,8 @@ pub(super) fn collect_source_scripts(
                                 parent: parent.clone(),
                                 definition: Some(name_span),
                                 members: super::MemberTable::default(),
+                                state_names: BTreeMap::new(),
+                                nullability: BTreeMap::new(),
                                 states: BTreeMap::new(),
                             }),
                         );
@@ -167,6 +169,30 @@ pub(super) fn collect_source_members(
             }
             match &item.declaration {
                 Declaration::State { name, flags } => {
+                    let location = source_declaration_node(view, file, item.range)
+                        .and_then(|node| name_token(&node, &["auto", "state"]))
+                        .map_or(
+                            SourceSpan {
+                                file,
+                                range: item.range,
+                            },
+                            |token| token_span(file, &token),
+                        );
+                    if !script
+                        .state_names
+                        .keys()
+                        .any(|s| s.eq_ignore_ascii_case(name))
+                    {
+                        script.state_names.insert(name.clone(), Some(location));
+                    }
+                    file_analysis.script.declarations.push(DeclarationFact {
+                        symbol: Symbol::State {
+                            script: script.name.clone(),
+                            name: name.clone(),
+                        },
+                        ty: super::Type::Void,
+                        span: location,
+                    });
                     collect_state(
                         &mut file_analysis.script.states,
                         name,

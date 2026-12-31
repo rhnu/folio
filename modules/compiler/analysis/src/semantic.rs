@@ -122,6 +122,11 @@ struct ScriptInfo {
     parent: Option<String>,
     definition: Option<SourceSpan>,
     members: MemberTable,
+    /// Exact spelling and first name span, including empty states. Dependencies
+    /// retain the spelling even when only a generated declaration is available.
+    state_names: BTreeMap<String, Option<SourceSpan>>,
+    /// Supplemental SDK facts are separate from Papyrus type identity and dispatch.
+    nullability: BTreeMap<String, folio_format_declarations::Nullability>,
     states: BTreeMap<String, BTreeMap<String, MemberInfo>>,
 }
 
@@ -341,7 +346,7 @@ fn collect_signatures<'a>(
         analysis.index.scripts.insert(name.clone(), owner);
     }
     collect_source_members(view, cancelled, &mut analysis, &mut world, &roots)?;
-    program.signatures(&mut analysis, &mut world, cancelled)?;
+    program.signatures(view, &mut analysis, &mut world, cancelled)?;
     Ok(Signatures {
         program,
         analysis,

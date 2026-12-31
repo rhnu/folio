@@ -82,6 +82,7 @@ fn declaration_node(parse: &Parse, range: TextRange) -> Option<folio_reed::Synta
                 | K::BindingDecl
                 | K::LocalStmt
                 | K::LetCondition
+                | K::MatchPattern
                 | K::ForStmt
                 | K::Parameter
                 | K::ImportDecl
@@ -140,7 +141,9 @@ fn inferred_position(node: &folio_reed::SyntaxNode, at: SourceSpan) -> Option<us
             .and_then(|params| params.last_token())
             .filter(|token| token.kind() == K::RParen)
             .map(|token| token_range(&token).end),
-        K::LetCondition | K::LocalStmt | K::BindingDecl | K::ForStmt => Some(at.range.end),
+        K::LetCondition | K::LocalStmt | K::BindingDecl | K::ForStmt | K::MatchPattern => {
+            Some(at.range.end)
+        },
         K::Parameter if node.first_token()?.text() != "_" => Some(at.range.end),
         _ => None,
     }

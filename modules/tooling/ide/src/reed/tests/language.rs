@@ -3,7 +3,7 @@ use crate::SemanticTokenKind;
 
 #[test]
 fn import_group_completion_and_rename_follow_each_member_independently() {
-    let api = "module Tools; pub fn Read(): Int => 1; pub fn Save() {} fn Secret() {}";
+    let api = "module Tools; pub fn Read(): Int => 1; pub fn Save(); fn Secret();";
     let source = "script Counter; import Tools.{Read, /* alias */ Save as Write,}; fn Run() { Write(); Read(); }";
     let view = sources(&[api, source]);
     let file = FileId(1);
@@ -23,6 +23,74 @@ fn import_group_completion_and_rename_follow_each_member_independently() {
     let edits = super::rename(&view, file, source.find("Read").unwrap(), "Fetch").unwrap();
     assert_eq!(edits.len(), 3);
     assert_eq!(edits[2].span.range.start, source.rfind("Read").unwrap());
+}
+
+#[test]
+fn array_match_slots_navigate_as_constants_discards_and_arm_local_bindings() {
+    let source = "script S;
+        enum Action: Int { NoneSet = 0, Lethal = 1 }
+        fn Clear();
+        fn Read(xs: Int[]?, arg: Int): Int {
+            const Code = 2;
+            match xs {
+                [Action.Lethal] => 1,
+                [(Code)] => 2,
+                [_, first, .., last] => first + last,
+                _ => arg,
+            }
+        }";
+    let file = FileId(0);
+    let view = sources(&[source]);
+    assert!(!view.analysis().has_errors());
+    let options = |needle: &str| {
+        completion(view.analysis(), file, source.find(needle).unwrap(), &|| {
+            false
+        })
+        .unwrap()
+    };
+    let has = |needle: &str, name: &str| options(needle).iter().any(|item| item.label == name);
+    assert!(has("Lethal]", "NoneSet"));
+    assert!(has("_, first", "_") && !has("_, first", ".."));
+    assert!(has("Action.Lethal", ".."));
+    assert!(!has("_, first", "arg") && !has("_, first", "Clear"));
+    assert!(has("first +", "last") && !has("arg,", "last"));
+    for (needle, insertion) in [("_, first", "(Code)"), ("Code)]", "Code")] {
+        let items = options(needle);
+        let constant = items.iter().find(|item| item.label == "Code").unwrap();
+        assert_eq!(constant.insert_text, insertion);
+    }
+    let read = source.find("first +").unwrap();
+    let info = hover(&view, file, read).unwrap();
+    assert_eq!(info.declaration, "[_, first, .., last]");
+    assert_eq!(info.type_info.unwrap().value(), "Int");
+    for name in ["Lethal", "Code", "first"] {
+        let at = source.rfind(name).unwrap();
+        assert_eq!(
+            super::definition(&view, file, at).unwrap().range.start,
+            source.find(name).unwrap()
+        );
+        assert_eq!(super::rename(&view, file, at, "Changed").unwrap().len(), 2);
+    }
+    let ignored = source.find("_, first").unwrap();
+    assert!(
+        semantic_tokens(&view, file).iter().any(|token| {
+            token.range.start == ignored && token.kind == SemanticTokenKind::Keyword
+        })
+    );
+    assert_ne!(
+        hover(&view, file, ignored).unwrap().documentation,
+        hover(&view, file, source.rfind('_').unwrap())
+            .unwrap()
+            .documentation
+    );
+    let empty = source.find("();").unwrap() + 2;
+    assert!(
+        hover(&view, file, empty)
+            .unwrap()
+            .documentation
+            .unwrap()
+            .contains("no result")
+    );
 }
 
 #[test]
@@ -56,7 +124,7 @@ fn guards_masks_and_condition_storage_have_contextual_help() {
 
 #[test]
 fn inherited_event_slot_names_show_inferred_types_without_binding_discarded_inputs() {
-    let source = "script Listener; export event OnSignal(sender: Listener?, id: Int) {}
+    let source = "script Listener; export event OnSignal(sender: Listener?, id: Int);
         state Ready { event OnSignal(_, number) { let message = number; } }";
     let view = sources(&[source]);
     let file = FileId(0);
@@ -102,8 +170,8 @@ fn compound_flag_assignments_require_writable_completion_candidates() {
 
 #[test]
 fn calls_to_short_event_implementations_show_the_inherited_argument_names() {
-    let base = "script Base; export event Received(sender: Base?, id: Int) {}";
-    let child = "script Listener : Base; override event Received(_, number) {}
+    let base = "script Base; export event Received(sender: Base?, id: Int);";
+    let child = "script Listener : Base; override event Received(_, number);
         fn Announce() { Received(none, 3); }";
     let view = sources(&[base, child]);
     let file = FileId(1);
@@ -232,7 +300,7 @@ fn native_and_explicit_visibility_do_not_suggest_each_other() {
 #[test]
 fn native_members_complete_as_exports_for_reed_and_papyrus_without_skse() {
     let api = "script Bridge; native fn Read(): Int; global native fn Store();
-        pub global fn Internal() {} fn Hidden() {}";
+        pub global fn Internal(); fn Hidden();";
     let reed = "script Caller; fn Save(b: Bridge) { Bridge.Store(); let value = b.Read(); }";
     let papyrus = "ScriptName Client\nFunction Save(Bridge b)\n Bridge.Store()\n Int value = b.Read()\nEndFunction\n";
     let view = super::project([
@@ -265,7 +333,7 @@ fn module_event_registration_links_to_its_contract_and_preserves_the_runtime_str
     }
     script Form { native fn RegisterForModEvent(eventName: String, callback: String); }
     script Listener : Form {
-        export event OnAdd(actor: Form?, id: Int) {}
+        export event OnAdd(actor: Form?, id: Int);
         event OnInit() { RegisterForModEvent(Events.Added, nameof(OnAdd)); }
     }"#;
     let file = FileId(0);
@@ -386,7 +454,7 @@ fn keyword_highlighting_and_help_cover_patterns_cleanup_names_and_iteration() {
     let source = r#"script Tracker;
         @unmangled var active: Bool;
         state Ready {}
-        export event OnStart() {}
+        export event OnStart();
         fn Run(items: Int[]?) {
             defer { active = false; }
             if let [first, .., last] = items {

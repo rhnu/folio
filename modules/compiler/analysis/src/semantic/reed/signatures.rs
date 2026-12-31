@@ -33,6 +33,7 @@ impl super::Catalog {
 impl Program<'_> {
     pub(in super::super) fn signatures(
         &mut self,
+        view: &super::AnalysisView,
         analysis: &mut WorkingAnalysis,
         world: &mut World,
         cancelled: &dyn Fn() -> bool,
@@ -48,12 +49,7 @@ impl Program<'_> {
         // checking override and state contracts. A cycle is diagnosed by the
         // shared ancestry validator even when no members exist.
         let mut ordered = self.parts.clone();
-        ordered.sort_by_cached_key(|part| {
-            (
-                part.embedded,
-                super::super::world::lineage(world, part.name()).count(),
-            )
-        });
+        ordered.sort_by_cached_key(|part| super::super::world::lineage(world, part.name()).count());
         for &part in &ordered {
             let script = &mut analysis
                 .units
@@ -62,16 +58,6 @@ impl Program<'_> {
                 .script;
             for member in &part.fragment.members {
                 checkpoint(cancelled)?;
-                // Resolve the library against the final selected signatures. A
-                // project without CK declarations must still compile other code.
-                if part.embedded
-                    && part.name() == "CK"
-                    && member.name.text == "AsPlayer"
-                    && !world.has_player_api()
-                {
-                    world.reed.missing_player_api = true;
-                    continue;
-                }
                 let mut collect = Collector {
                     part,
                     world,
@@ -111,7 +97,11 @@ impl Program<'_> {
             }
         }
         self.forms(world, &mut facts, cancelled)?;
-        for &part in &self.parts {
+        for &part in self.parts.iter().filter(|part| part.embedded) {
+            check_imports(world, part, &mut facts);
+        }
+        self.bind_library(view, analysis, world, &mut facts, cancelled)?;
+        for &part in self.parts.iter().filter(|part| !part.embedded) {
             check_imports(world, part, &mut facts);
         }
         exports::project(world);
@@ -481,16 +471,17 @@ impl<'a> Collector<'a, '_> {
         }
         let owner = self.part.name();
         let name = &member.name.text;
-        let definition = *self
+        let script = self
             .world
-            .reed
-            .units
-            .get_mut(owner)
-            .expect("collected header")
-            .names
-            .state_declarations
+            .scripts
+            .sources
+            .get_mut(&key(owner))
+            .expect("collected header");
+        let definition = std::sync::Arc::make_mut(script)
+            .state_names
             .entry(name.clone())
-            .or_insert(at);
+            .or_insert(Some(at))
+            .expect("a Reed state has a source declaration");
         self.facts.record(
             at,
             Symbol::State {

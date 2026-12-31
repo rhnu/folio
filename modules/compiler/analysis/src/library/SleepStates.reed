@@ -1,0 +1,7 @@
+// Actor.GetSleepState, Skyrim SE 1.6.1170 Scripts.zip, Actor.psc.
+module SleepStates;
+
+pub const Awake: Int = 0;
+pub const WantsToSleep: Int = 2;
+pub const Sleeping: Int = 3;
+pub const WantsToWake: Int = 4;

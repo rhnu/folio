@@ -12,7 +12,7 @@ struct Callable {
     symbol: Symbol,
     definition: Option<SourceSpan>,
     dispatch: Dispatch,
-    registers_mod_event: bool,
+    accepts_mod_event: bool,
     result: Type,
     parameters: Vec<(String, Type, ParameterDefault)>,
 }
@@ -49,18 +49,50 @@ impl Binder<'_> {
                 "expected one name without an argument label",
             );
         };
-        match (operator, &value.kind) {
-            (ast::NameOperator::Callback, ast::ExprKind::Name(name)) => self.callback_name(name, at),
-            (ast::NameOperator::State, ast::ExprKind::Name(name)) => self.state_name(None, name, at),
-            (ast::NameOperator::State, ast::ExprKind::Member { receiver, name, safe: false })
-                if let ast::ExprKind::Name(qualifier) = &receiver.kind => self.state_name(Some(qualifier), name, at),
-            _ => self.error(self.at(value.range), "reed.name-argument", "expected a callback name or a state name, optionally qualified by its script for stateof"),
+        let (qualifier, name) = match &value.kind {
+            ast::ExprKind::Name(name) => (None, name),
+            ast::ExprKind::Member {
+                receiver,
+                name,
+                safe: false,
+            } if let ast::ExprKind::Name(qualifier) = &receiver.kind => (Some(qualifier), name),
+            _ => {
+                return self.error(
+                    self.at(value.range),
+                    "reed.name-argument",
+                    "expected a callback or state name, optionally qualified by its script",
+                );
+            },
+        };
+        let Some(script) = self
+            .world
+            .runtime_owner(self.scope, qualifier.map(|q| q.text.as_str()))
+        else {
+            let (code, message) = match operator {
+                ast::NameOperator::Callback => {
+                    ("reed.callback-owner", "nameof requires a script name")
+                },
+                ast::NameOperator::State => ("reed.state-owner", "stateof requires a script name"),
+            };
+            return self.error(qualifier.map_or(at, |q| self.at(q.range)), code, message);
+        };
+        if let Some(q) = qualifier {
+            self.facts.record(
+                self.at(q.range),
+                Symbol::Script(script.name.clone()),
+                Type::Script(script.name.clone()),
+                script.definition,
+                false,
+            );
+        }
+        match operator {
+            ast::NameOperator::Callback => self.callback_name(&script.name, name, at),
+            ast::NameOperator::State => self.state_name(&script.name, name, at),
         }
     }
 
-    fn callback_name(&mut self, name: &ast::Name, at: SourceSpan) -> ExprId {
+    fn callback_name(&mut self, owner: &str, name: &ast::Name, at: SourceSpan) -> ExprId {
         let site = self.at(name.range);
-        let owner = &self.scope.owner;
         let Some(entry) = self.world.entry(owner, &name.text, true) else {
             return self.error(
                 site,
@@ -87,32 +119,7 @@ impl Binder<'_> {
         id
     }
 
-    fn state_name(
-        &mut self,
-        qualifier: Option<&ast::Name>,
-        name: &ast::Name,
-        at: SourceSpan,
-    ) -> ExprId {
-        let Some((owner, unit)) = self
-            .world
-            .reed
-            .state_owner(self.scope, qualifier.map(|q| q.text.as_str()))
-        else {
-            return self.error(
-                qualifier.map_or(at, |q| self.at(q.range)),
-                "reed.state-owner",
-                "stateof requires a Reed script name",
-            );
-        };
-        if let Some(q) = qualifier {
-            self.facts.record(
-                self.at(q.range),
-                Symbol::Script(owner.clone()),
-                Type::Script(owner.clone()),
-                Some(unit.span),
-                false,
-            );
-        }
+    fn state_name(&mut self, owner: &str, name: &ast::Name, at: SourceSpan) -> ExprId {
         let site = self.at(name.range);
         let Some((declaring, definition)) = self.world.state_declaration(owner, &name.text) else {
             return self.error(
@@ -126,12 +133,12 @@ impl Binder<'_> {
             name: name.text.clone(),
         };
         self.facts
-            .record(site, symbol.clone(), Type::Void, Some(definition), false);
+            .record(site, symbol.clone(), Type::Void, definition, false);
         let id = self.literal(at, format!("\"{}\"", name.text).into());
         self.nodes[id].binding = Some(Binding {
             name: reference(self.file, name),
             symbol,
-            definition: Some(definition),
+            definition,
         });
         id
     }
@@ -196,7 +203,7 @@ impl Binder<'_> {
         );
         let mut seen = vec![false; target.parameters.len()];
         let arguments = self.arguments(&target, args, &mut seen);
-        if target.registers_mod_event {
+        if target.accepts_mod_event {
             self.check_mod_event(receiver, &arguments);
         }
         if matches!(&target.symbol, Symbol::Intrinsic { name } if name == "GotoState")
@@ -284,7 +291,7 @@ impl Binder<'_> {
                 }
             };
             let expected = parameter.map(|index| &target.parameters[index].1);
-            let value = if target.registers_mod_event
+            let value = if target.accepts_mod_event
                 && parameter == Some(0)
                 && matches!(
                     &arg.value.kind,
@@ -435,7 +442,7 @@ impl Binder<'_> {
                 name: intrinsic.name.clone(),
             },
             name: intrinsic.name,
-            registers_mod_event: false,
+            accepts_mod_event: false,
             definition: None,
             dispatch,
             result: intrinsic.result,
@@ -508,7 +515,7 @@ impl Binder<'_> {
         };
         let foreign_result = entry.foreign_result(kind);
         Some(Callable {
-            registers_mod_event: entry.registers_mod_event(),
+            accepts_mod_event: entry.accepts_mod_event(),
             name: entry.runtime().to_owned(),
             symbol: entry.symbol,
             definition: entry.info.definition,

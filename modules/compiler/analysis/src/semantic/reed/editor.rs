@@ -14,6 +14,8 @@ use super::{
 };
 use crate::CompletionCandidate;
 
+mod events;
+
 pub(in super::super) fn completion_candidates(
     view: &AnalysisView,
     file: FileId,
@@ -60,6 +62,8 @@ pub(in super::super) fn completion_candidates(
         prefix,
         usage,
         callbacks_only: false,
+        array_pattern: parse.array_pattern_at(byte).is_some(),
+        registration: None,
         names: BTreeMap::new(),
         cancel: Cancellation::new(cancelled),
     };
@@ -76,11 +80,15 @@ pub(in super::super) fn completion_candidates(
         }
     } else if let Some((operator, script)) = parse.name_argument(source.len()) {
         match operator {
-            ast::NameOperator::Callback if script.is_none() => {
+            ast::NameOperator::Callback => {
                 collector.callbacks_only = true;
-                collector.members(&scope.owner, None, None, false)?;
+                collector.registration = world.reed.facts.registration(file, byte);
+                if let Some(owner) =
+                    world.runtime_owner(scope, script.as_ref().map(ast::SyntaxToken::text))
+                {
+                    collector.members(&owner.name, None, None, false)?;
+                }
             },
-            ast::NameOperator::Callback => {},
             ast::NameOperator::State => {
                 collector.states(script.as_ref().map(ast::SyntaxToken::text))?;
             },
@@ -130,27 +138,29 @@ struct Collector<'a> {
     prefix: &'a str,
     usage: Usage,
     callbacks_only: bool,
+    array_pattern: bool,
+    registration: Option<&'a super::Registration>,
     names: BTreeMap<String, Vec<CompletionCandidate>>,
     cancel: Cancellation<'a>,
 }
 
 impl Collector<'_> {
     fn states(&mut self, qualifier: Option<&str>) -> Result<(), AnalysisCancelled> {
-        let Some((owner, _)) = self.world.reed.state_owner(self.scope, qualifier) else {
+        let Some(owner) = self.world.runtime_owner(self.scope, qualifier) else {
             return Ok(());
         };
-        for (script, unit) in self.world.state_lineage(owner) {
-            for (name, definition) in prefix_entries(&unit.names.state_declarations, self.prefix) {
+        for script in lineage(self.world, &owner.name) {
+            for (name, definition) in prefix_entries(&script.state_names, self.prefix) {
                 self.cancel.check()?;
                 self.names.entry(name.clone()).or_insert_with(|| {
                     vec![CompletionCandidate {
                         spelling: Some(name.clone()),
                         symbol: Symbol::State {
-                            script: script.into(),
+                            script: script.name.clone(),
                             name: name.clone(),
                         },
                         ty: Type::Void,
-                        definition: Some(*definition),
+                        definition: *definition,
                     }]
                 });
             }
@@ -251,7 +261,7 @@ impl Collector<'_> {
     }
 
     fn intrinsics(&mut self, receiver: &Type) {
-        if self.usage != Usage::Read {
+        if self.usage != Usage::Read || self.array_pattern {
             return;
         }
         for mut candidate in crate::intrinsics::intrinsic_candidates(
@@ -284,7 +294,9 @@ impl Collector<'_> {
             else {
                 continue;
             };
-            if !self.usage.permits(true, binding.mutable) {
+            if !self.usage.permits(true, binding.mutable)
+                || (self.array_pattern && !binding.constant)
+            {
                 self.names.remove(name);
                 continue;
             }
@@ -324,8 +336,14 @@ impl Collector<'_> {
         let is_global = entry.info.global || entry.constant.is_some();
         if !name.starts_with(self.prefix)
             || self.shadows(name, entry)
+            || (self.array_pattern
+                && !matches!(entry.symbol, Symbol::Enum { .. })
+                && (entry.constant.is_none() || matches!(entry.symbol, Symbol::ModEvent { .. })))
             || (!self.world.reed.skse && matches!(entry.symbol, Symbol::ModEvent { .. }))
             || (self.callbacks_only && !entry.external_callback())
+            || self
+                .registration
+                .is_some_and(|site| !site.matches(self.world, entry.owner(), name))
             || (global && !is_global)
             || (receiver.is_some() && global != is_global)
             || (receiver == Some(ReceiverKind::Parent) && !entry.callable())

@@ -347,7 +347,7 @@ impl Binder<'_> {
             return self.error(
                 here,
                 "reed.mod-event-context",
-                "pass a module event directly as the event name of the SKSE RegisterForModEvent method",
+                "pass a module event directly to SKSE RegisterForModEvent or UnregisterForModEvent",
             );
         }
         if let Some(constant) = &entry.constant {

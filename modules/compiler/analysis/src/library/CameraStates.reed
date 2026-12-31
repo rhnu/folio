@@ -1,4 +1,16 @@
-// Skyrim SE camera state IDs returned by Game.GetCameraState().
+// Game.GetCameraState, SKSE64 v2.2.8 scripts/modified/Game.psc.
 module CameraStates;
 
+pub const FirstPerson: Int = 0;
+pub const AutoVanity: Int = 1;
+pub const VATS: Int = 2;
+pub const Free: Int = 3;
+pub const IronSights: Int = 4;
+pub const Furniture: Int = 5;
+pub const Transition: Int = 6;
+pub const TweenMenu: Int = 7;
+pub const ThirdPerson1: Int = 8;
+pub const ThirdPerson2: Int = 9;
+pub const Horse: Int = 10;
+pub const Bleedout: Int = 11;
 pub const Dragon: Int = 12;

@@ -14,6 +14,7 @@ mod loops;
 mod matching;
 mod named;
 mod names;
+mod nullability;
 mod patterns;
 
 fn edit(file: u32, revision: u64, text: &str) -> InputEdit {
@@ -83,6 +84,31 @@ Int Function Read(Charges source)
     Return source.Remaining
 EndFunction
 ";
+
+#[test]
+fn semicolon_bodies_implement_events_and_methods_without_changing_native_dispatch() {
+    let source = "script Listener;
+        export event OnSignal(id: Int);
+        pub fn Clear();
+        fn Note() { /* Intentionally empty. */ }
+        native fn Send(id: Int);
+        state Idle { event OnSignal(_); fn Clear(); }";
+    let view = host(&[source]).view();
+    valid(&view);
+    let script = view.script("Listener").unwrap();
+    for member in script.members.iter() {
+        let MemberKind::Function { native, .. } = member.kind else {
+            continue;
+        };
+        let id = view.definition_id(member.span).unwrap();
+        assert_eq!(view.body(id).is_some(), !native);
+        assert_eq!(member.ty, Type::Void);
+    }
+    for signature in ["fn Read(): Int;", "fn Read(): Listener?;"] {
+        let source = format!("script Listener; {signature}");
+        assert_eq!(codes(&host(&[&source]).view(), 0), ["reed.function-body"]);
+    }
+}
 
 #[test]
 fn ownership_permissions_and_navigation_follow_the_source_fragments() {
@@ -196,7 +222,7 @@ fn exact_source_names_project_to_distinct_private_symbols_and_folded_exports() {
         SymbolKey::new(&hir.members[0].symbol),
         SymbolKey::new(&hir.members[1].symbol)
     );
-    let v = host(&["script Demo; export fn Go() {} export fn go() {}"]).view();
+    let v = host(&["script Demo; export fn Go(); export fn go();"]).view();
     assert_eq!(codes(&v, 0), ["reed.abi-collision"]);
 }
 
@@ -508,8 +534,8 @@ fn let_else_and_definite_assignment_consider_every_continuing_branch() {
 
 #[test]
 fn events_inheritance_and_state_replacements_use_the_declared_contract() {
-    let base = "script Base; event OnInit() {} export event Loaded() {} pub fn Get(): Int => 1;";
-    let child = "script Child: Base; override event Loaded() { parent.Loaded(); } override fn Get(): Int => parent.Get(); state Busy { event Loaded() {} }";
+    let base = "script Base; event OnInit(); export event Loaded(); pub fn Get(): Int => 1;";
+    let child = "script Child: Base; override event Loaded() { parent.Loaded(); } override fn Get(): Int => parent.Get(); state Busy { event Loaded(); }";
     let valid_view = host(&[child, base]).view();
     valid(&valid_view);
     let exports = valid_view.reed_exports();
@@ -517,22 +543,22 @@ fn events_inheritance_and_state_replacements_use_the_declared_contract() {
     assert_eq!(chosen.members.len(), 1);
     assert_eq!(chosen.members[0].name, "Loaded");
     for (code, member) in [
-        ("reed.unknown-event", "event OnInti() {}"),
-        ("reed.override-access", "export override event Loaded() {}"),
+        ("reed.unknown-event", "event OnInti();"),
+        ("reed.override-access", "export override event Loaded();"),
         ("reed.override-required", "fn Get(): Int => 2;"),
-        ("reed.no-override", "override fn Missing() {}"),
+        ("reed.no-override", "override fn Missing();"),
         (
             "reed.signature-mismatch",
             "override fn Get(x:Int): Int => x;",
         ),
         (
             "reed.state-modifier",
-            "state Busy { override event Loaded() {} }",
+            "state Busy { override event Loaded(); }",
         ),
-        ("reed.state-contract", "state Busy { event Bad() {} }"),
+        ("reed.state-contract", "state Busy { event Bad(); }"),
         (
             "reed.inline-dispatch",
-            "inline fn Tick() {} state Busy { fn Tick() {} }",
+            "inline fn Tick(); state Busy { fn Tick(); }",
         ),
     ] {
         let source = format!("script Child: Base; {member}");

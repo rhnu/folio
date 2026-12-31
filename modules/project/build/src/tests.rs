@@ -169,7 +169,7 @@ fn removing_a_primary_restores_the_dependency_without_attaching_local_impls() {
         ("Bundle", "script Sky {} script Other {}"),
         (
             "Behavior",
-            "impl Sky { export fn Local() {} } impl Other { export fn Live() {} }",
+            "impl Sky { export fn Local(); } impl Other { export fn Live(); }",
         ),
     ]);
     let mut loaded = project.loaded().clone();

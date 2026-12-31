@@ -268,9 +268,9 @@ fn reed_revision_tracks_position_changes_and_closes_unsaved_sources() {
             .unwrap()
     };
     let first = open(&disk, "script A {} script B {}");
-    let edited = open(&first, "script A {} script B { fn Foo() {} }");
+    let edited = open(&first, "script A {} script B { fn Foo(); }");
     assert!(std::ptr::eq(first.metadata(), edited.metadata()));
-    let moved_text = "script A { fn Foo() {} } script B {}";
+    let moved_text = "script A { fn Foo(); } script B {}";
     let moved = open(&edited, moved_text);
     let provider = moved
         .metadata()

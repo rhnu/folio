@@ -10,6 +10,7 @@ use folio_hir::{SourceLanguage, Type};
 use folio_source::{FileId, LineIndex, SourceSpan, TextRange};
 
 mod assist;
+mod events;
 mod external;
 mod language_help;
 mod navigation;
@@ -23,6 +24,7 @@ pub use assist::{
     CompletionItem, CompletionTarget, InlayHint, InlayKind, completion, completion_hover,
     parameter_hints,
 };
+pub use events::{CallbackAction, reed_callback_actions};
 pub use external::{DeclarationDocument, symbol_script};
 pub use language_help::LanguageHelp;
 pub use navigation::{

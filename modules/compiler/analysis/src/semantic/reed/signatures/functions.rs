@@ -199,7 +199,11 @@ impl<'a> Collector<'a, '_> {
             self.facts.error(
                 at,
                 "reed.function-body",
-                "a native declaration ends in a semicolon and other functions require bodies",
+                if native {
+                    "a native declaration ends in a semicolon and cannot supply a body"
+                } else {
+                    "a function declaring a result must supply a body"
+                },
             );
         }
     }

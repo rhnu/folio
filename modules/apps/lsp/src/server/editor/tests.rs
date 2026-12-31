@@ -542,11 +542,11 @@ fn reference_lens_resolves_to_the_real_call() {
 fn implementation_lenses_apply_to_scripts_and_instance_callables() {
     let source = "script Demo {
         property Amount: Int;
-        global fn Utility() {}
+        global fn Utility();
         fn Test() { Utility(); Amount = 1; }
-        pub fn Run() {}
+        pub fn Run();
     }
-    script Child: Demo { override fn Run() {} }";
+    script Child: Demo { override fn Run(); }";
     let context = context_file("Demo.reed", source, None, None);
     let uri = context.project.documents.uris.keys().next().unwrap();
     let lenses = context
