@@ -28,7 +28,7 @@ TextMate coloring is available immediately. The extension looks for the nearest 
 
 The first candidate starts one language server for the window. Folio analyzes `.psc` files in the project's source directory and includes `.reed` files when `experimental.reed` is enabled. Files outside all project sources and selected PSC dependencies keep syntax highlighting alone. Each project has separate diagnostics, progress, and symbol resolution. A missing SDK or invalid manifest is a project error. Other projects remain available.
 
-Reed includes the `CK` module by default. Set `skse = true` under `[languages.reed]` in an enabled project for `Menus`, `CameraStates`, runtime flags operations and typed ModEvent registrations. SDK declarations still come from project dependencies. Go to Definition opens [built-in modules](../../docs/reed.md#built-in-modules) as read-only Reed sources.
+The [Reed language guide](https://github.com/RhNu/Folio/blob/main/docs/reed.md) describes the built-in modules. Reed includes `CK` by default. Set `skse = true` under `[languages.reed]` in an enabled project for `Menus`, `CameraStates`, runtime flags operations and typed ModEvent registrations. SDK declarations still come from project dependencies. Go to Definition opens built-in modules as read-only Reed sources.
 
 The server watches resolved manifests, source directories and dependencies, including external files, local repository entries and candidate paths that do not yet exist. It updates these watches when project inputs change. Opening another file in a loaded project reuses the session's semantic view when the inputs match.
 

@@ -4,6 +4,11 @@
   "description": "Language support for Papyrus and the experimental Reed language",
   "version": "0.8.0",
   "publisher": "folio-local",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/RhNu/Folio.git",
+    "directory": "editors/vscode"
+  },
   "private": true,
   "extensionKind": [
     "workspace"
