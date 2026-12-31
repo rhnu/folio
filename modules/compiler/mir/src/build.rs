@@ -28,10 +28,12 @@ pub(super) fn lower(
         cancelled,
         strict,
         slots: HashMap::new(),
+        effects: vec![None; body.nodes.expressions().len()],
         locals: Vec::new(),
         flow: Flow::default(),
         loop_targets: None,
         deferred: Vec::new(),
+        cleanup_bindings: None,
         interrupted: false,
         errors: Vec::new(),
     };
@@ -91,11 +93,15 @@ struct Builder<'a> {
     strict: bool,
     cancelled: &'a dyn Fn() -> bool,
     slots: HashMap<Symbol, Storage>,
+    /// Static effects are shared by every visit to the same HIR expression.
+    effects: Vec<Option<Effect>>,
     locals: Vec<Local>,
     flow: Flow,
     loop_targets: Option<LoopTargets>,
     /// Lexically active cleanups along the path currently being lowered.
     deferred: Vec<ExprId>,
+    /// Bindings introduced by the current copy of a cleanup, excluding temporaries.
+    cleanup_bindings: Option<Vec<&'a Symbol>>,
     interrupted: bool,
     errors: Vec<Diagnostic>,
 }

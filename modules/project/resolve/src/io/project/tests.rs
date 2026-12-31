@@ -166,6 +166,37 @@ fn dependency_buffers_update_docs_and_navigation_without_compiling_bodies() {
 }
 
 #[test]
+fn dependency_edits_require_the_exact_captured_relative_path() {
+    let mut loaded = project();
+    let root = &loaded.dependencies[0].canonical_path;
+    let source = root.join("nested/External.psc");
+    let unrelated = root.join("other/External.psc");
+    let InputSnapshot::File { path, .. } = &mut loaded.input_snapshots[0] else {
+        panic!("expected file")
+    };
+    path.clone_from(&source);
+    let bundle = Arc::make_mut(loaded.declaration_bundles.get_mut("dependency:0").unwrap());
+    bundle.scripts[0].source.as_mut().unwrap().path = "nested/External.psc".into();
+    loaded.dependencies[0].scripts = declared_scripts(bundle, "../api", None);
+
+    let disk = loaded.resolve().unwrap();
+    let ignored = BTreeMap::from([(unrelated, Arc::<str>::from("ScriptName Wrong\n"))]);
+    let mut edits = ignored.clone();
+    let replacement: Arc<str> = "ScriptName External\nBool Function Updated() Native\n".into();
+    edits.insert(source.clone(), Arc::clone(&replacement));
+    let revision = disk.with_overlays(edits).unwrap();
+    let api = &revision.loaded().declaration_bundles["dependency:0"];
+    assert_eq!(api.scripts[0].members[0].name, "Updated");
+    assert_eq!(
+        revision.declaration_source("External").unwrap(),
+        Some((source, replacement))
+    );
+    let closed = revision.with_overlays(ignored).unwrap();
+    let api = &closed.loaded().declaration_bundles["dependency:0"];
+    assert_eq!(api.scripts[0].members[0].name, "Run");
+}
+
+#[test]
 fn dependency_signature_edits_change_provider_identity_and_reject_wrong_filenames() {
     let disk = project().resolve().unwrap();
     let original_id = disk.loaded().dependencies[0].source_id.clone();

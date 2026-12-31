@@ -22,17 +22,18 @@ pub fn check_target(
     snapshot: &ProjectSnapshot,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<Diagnostic>, BuildError> {
-    analyze(snapshot, cancelled, |_, _, _| {}).map(|(_, diagnostics)| diagnostics)
+    analyze(snapshot, None, cancelled, |_, _, _| {}).map(|(_, diagnostics)| diagnostics)
 }
 
 /// Builds retain validated Skyrim IR through the visitor. A check drops each script before the next.
 /// Never lower a partial HIR. An unrelated source error need not hide target problems elsewhere.
 pub(crate) fn analyze(
     snapshot: &ProjectSnapshot,
+    prepared: Option<ProjectPlan>,
     cancelled: &dyn Fn() -> bool,
     mut lowered: impl FnMut(&str, FileId, ValidatedScript),
 ) -> Result<(ProjectPlan, Vec<Diagnostic>), BuildError> {
-    run(snapshot, cancelled, &mut lowered, None)
+    run(snapshot, prepared, cancelled, &mut lowered, None)
 }
 
 /// Per-editor target diagnostics for unchanged, successfully bound scripts.
@@ -58,7 +59,7 @@ impl TargetCheckCache {
             self.scripts.clear();
             self.policy = Some(policy.clone());
         }
-        run(snapshot, cancelled, &mut |_, _, _| {}, Some(self)).map(|(_, issues)| issues)
+        run(snapshot, None, cancelled, &mut |_, _, _| {}, Some(self)).map(|(_, issues)| issues)
     }
 }
 
@@ -133,6 +134,7 @@ impl InvalidInputs {
 
 fn run(
     snapshot: &ProjectSnapshot,
+    prepared: Option<ProjectPlan>,
     cancelled: &dyn Fn() -> bool,
     lowered: &mut impl FnMut(&str, FileId, ValidatedScript),
     mut cache: Option<&mut TargetCheckCache>,
@@ -153,7 +155,10 @@ fn run(
     view.analysis
         .try_warm_semantics(cancelled)
         .map_err(|_cancelled| BuildError::Cancelled)?;
-    let plan = project_plan(project).map_err(BuildError::Plan)?;
+    let plan = match prepared {
+        Some(plan) => plan,
+        None => project_plan(project).map_err(BuildError::Plan)?,
+    };
     if let Some(cache) = cache.as_mut() {
         let active = plan
             .units

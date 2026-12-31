@@ -15,13 +15,7 @@ impl Binder<'_> {
         at: SourceSpan,
         access: Access,
     ) -> Option<ExprId> {
-        let root = match &receiver.kind {
-            ast::ExprKind::Member { receiver, .. } => receiver.as_ref(),
-            _ => receiver,
-        };
-        let ast::ExprKind::Name(root) = &root.kind else {
-            return None;
-        };
+        let root = constants::qualifier_root(receiver)?;
         if self.locals.contains_key(&root.text) {
             return None;
         }

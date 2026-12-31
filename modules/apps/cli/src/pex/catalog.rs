@@ -130,9 +130,7 @@ impl Catalog {
             )));
         }
         let mut primaries = project
-            .metadata()
-            .scripts
-            .iter()
+            .root_scripts()
             .filter_map(|selection| {
                 let path = selection.selected.source_path.as_deref()?;
                 (SourceLanguage::for_path(Path::new(path), project.context().dialect)

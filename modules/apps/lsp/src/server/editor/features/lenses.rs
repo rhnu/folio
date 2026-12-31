@@ -8,14 +8,10 @@ use super::{FileId, PositionIndex, QueryContext, QueryResult, Value, json, range
 impl QueryContext {
     fn implementation_count(&self, symbol: &Symbol) -> usize {
         let view = &self.project.view;
-        if !view.can_have_implementations(symbol) {
-            return 0;
-        }
-        let implementations = folio_ide::implementation_symbols(view, symbol);
         if self.virtual_documents {
-            return implementations.len();
+            return view.implementation_count(symbol);
         }
-        implementations
+        folio_ide::implementation_symbols(view, symbol)
             .iter()
             .filter(|item| self.declaration_location(item).is_some())
             .count()

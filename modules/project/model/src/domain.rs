@@ -1,6 +1,6 @@
 //! Project identities and resolved decisions, independent of file loading.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use folio_profiles::{PapyrusDialect, TargetProfile, UserFlag};
 use serde::{Deserialize, Serialize};
@@ -172,7 +172,8 @@ pub struct LoadedDependency {
     pub canonical_path: PathBuf,
     pub declaration: SourceSpan,
     pub profile: String,
-    pub scripts: Vec<DeclaredScript>,
+    /// Provider locations are immutable until this dependency is regenerated.
+    pub scripts: Arc<[DeclaredScript]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

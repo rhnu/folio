@@ -36,7 +36,7 @@ impl Parser<'_> {
                 self.expression();
             }
             self.finish();
-        } else if self.starts_variable() {
+        } else if self.starts_variable() && !self.starts_cast_or_allocation() {
             self.variable();
             self.finish();
             return;
@@ -66,6 +66,29 @@ impl Parser<'_> {
         }
         self.line_tail();
         self.finish();
+    }
+
+    /// An expression statement can also begin with two identifiers. Require
+    /// the cast type or allocation bracket so a reserved local name such as
+    /// `Int As = 1` still goes through the declaration diagnostics.
+    fn starts_cast_or_allocation(&self) -> bool {
+        let mut line = self.line_tokens();
+        let (Some(first), Some(second)) = (line.next(), line.next()) else {
+            return false;
+        };
+        if self.keyword(first, "new") {
+            return line
+                .next()
+                .is_some_and(|token| token.kind == SyntaxKind::LBracket);
+        }
+        self.keyword(second, "as")
+            && (!first.is_keyword
+                || ["self", "true", "false", "none"]
+                    .iter()
+                    .any(|word| self.keyword(first, word)))
+            && line
+                .next()
+                .is_some_and(|token| token.kind == SyntaxKind::Ident)
     }
 
     fn if_statement(&mut self) {

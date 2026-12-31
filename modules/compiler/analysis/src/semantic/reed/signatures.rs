@@ -248,12 +248,11 @@ pub(super) fn insert(
     entry: Entry,
     facts: &mut Facts,
 ) -> bool {
-    let names = &mut world
+    let unit = world
         .reed
         .units
         .get_mut(part.name())
-        .expect("collected header")
-        .names;
+        .expect("collected header");
     let info = &entry.info;
     let at = info.definition.expect("Reed definition");
     let name = &info.name;
@@ -264,12 +263,7 @@ pub(super) fn insert(
             "the __reed_ prefix is reserved for generated names",
         );
     }
-    let previous = if let Some(state) = state {
-        names.states.get(&(state.into(), name.clone()))
-    } else {
-        names.members.get(name)
-    };
-    if let Some(previous) = previous {
+    if let Some(previous) = unit.declaration(state, name) {
         if let Some(retained) = previous.info.definition {
             world.signature_owners.insert(at, retained);
         }
@@ -281,23 +275,10 @@ pub(super) fn insert(
         );
         return false;
     }
-    if entry.runtime_name() == Some(name) {
-        let collides = |other: &&Entry| {
-            other
-                .runtime_name()
-                .is_some_and(|n| n.eq_ignore_ascii_case(name))
-        };
-        let previous = if let Some(state) = state {
-            names
-                .states
-                .iter()
-                .filter(|((s, _), _)| s == state)
-                .map(|(_, item)| item)
-                .find(collides)
-        } else {
-            names.members.values().find(collides)
-        };
-        if let Some(previous) = previous {
+    if let Some(runtime) = entry.runtime_name() {
+        if runtime == name
+            && let Some(previous) = unit.runtime_entry(state, runtime)
+        {
             if let Some(retained) = previous.info.definition {
                 world.signature_owners.insert(at, retained);
             }
@@ -312,7 +293,14 @@ pub(super) fn insert(
             );
             return false;
         }
+        if runtime == name || entry.callable() {
+            unit.runtime.insert(
+                (state.unwrap_or_default().to_owned(), key(runtime)),
+                name.clone(),
+            );
+        }
     }
+    let names = &mut unit.names;
     if let Some(state) = state {
         names.states.insert((state.into(), name.clone()), entry);
     } else {
@@ -364,7 +352,7 @@ impl<'a> Collector<'a, '_> {
     fn ty(&mut self, node: &ast::TypeRef) -> Type {
         check_type(
             self.world,
-            &self.world.reed.scopes[self.part.scope],
+            self.part.scope(self.world),
             self.part.file,
             node,
             self.facts,
@@ -651,8 +639,15 @@ fn prepare_part(world: &mut World, part: Part<'_>, facts: &mut Facts) {
     for member in &part.fragment.members {
         if !matches!(member.kind, ast::MemberKind::State(_)) {
             let access = Access::explicit(&member.modifiers).unwrap_or(Access::Private);
-            names.declared.insert(member.name.text.clone(), access);
+            let callable = matches!(
+                member.kind,
+                ast::MemberKind::Function(_) | ast::MemberKind::Event(_)
+            );
+            names.declared.insert(
+                member.name.text.clone(),
+                super::ReservedMember { access, callable },
+            );
         }
     }
-    world.reed.scopes[part.scope].imports = imports(world, part, facts);
+    part.scope_mut(world).imports = imports(world, part, facts);
 }

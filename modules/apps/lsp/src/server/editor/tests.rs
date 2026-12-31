@@ -156,7 +156,7 @@ fn context_file(
             canonical_path: PathBuf::from("D:/synthetic/api"),
             declaration: spec.path.span.clone(),
             profile: bundle.profile.clone(),
-            scripts: vec![DeclaredScript {
+            scripts: [DeclaredScript {
                 name: script.name.clone(),
                 location: DeclarationLocation {
                     carrier_path: spec.path.value.clone(),
@@ -165,7 +165,8 @@ fn context_file(
                     line: script.source.as_ref().map(|source| source.line),
                     column: script.source.as_ref().map(|source| source.column),
                 },
-            }],
+            }]
+            .into(),
         });
         loaded
             .declaration_bundles
@@ -258,7 +259,7 @@ fn reopened_disk_path_does_not_capture_an_existing_dependency_buffer() {
         .unwrap();
     context.opened = documents.opened;
     assert_eq!(context.file(&uri), None);
-    assert_eq!(context.document_source(&uri).unwrap().text(), source);
+    assert_eq!(context.document_source(&uri).unwrap().body.text(), source);
     let view = &context.project.view;
     let file = view.analysis().file_ids().next().unwrap();
     let outline = view.outline(file).unwrap();

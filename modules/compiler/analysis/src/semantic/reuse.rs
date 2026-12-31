@@ -38,11 +38,12 @@ pub(super) fn attach(
     let Some(name) = previous.roots.get(&owner) else {
         return false;
     };
-    let std::collections::btree_map::Entry::Vacant(entry) = world.scripts.entry(name.clone())
+    let std::collections::btree_map::Entry::Vacant(entry) =
+        world.scripts.sources.entry(name.clone())
     else {
         return false;
     };
-    entry.insert(Arc::clone(&previous.world.scripts[name]));
+    entry.insert(Arc::clone(&previous.world.scripts.sources[name]));
     roots.insert(owner, name.clone());
     result.prior = Some(Arc::clone(&old.script));
     true
@@ -121,9 +122,10 @@ pub(super) fn reusable_units(
         if cancelled() {
             return Err(AnalysisCancelled);
         }
-        let prior = &previous.world.scripts[name];
+        let prior = &previous.world.scripts.sources[name];
         let current = world
             .scripts
+            .sources
             .get_mut(name)
             .expect("selected source has a signature");
         if Arc::ptr_eq(prior, current) {
@@ -148,7 +150,7 @@ pub(super) fn reusable_units(
         {
             *current = Arc::clone(prior);
         } else {
-            changed.insert(name.as_str());
+            changed.insert(name.clone());
         }
     }
     for (&owner, name) in roots {
@@ -180,9 +182,14 @@ fn depends_on_change(
     owner: OwnerId,
     current: &str,
     old: &AnalyzedUnit,
-    changed: &BTreeSet<&str>,
+    changed: &BTreeSet<String>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<bool, AnalysisCancelled> {
+    // The caller has already ruled out root, parent, dialect and SDK changes.
+    // A previous walk of this exact body therefore covers the same lookup paths.
+    if let Some(dependencies) = old.dependencies.get() {
+        return Ok(!dependencies.is_disjoint(changed));
+    }
     let mut checks = Cancellation::new(cancelled);
     let mut visited = BTreeSet::new();
     let mut changed_lineage = |name: &str| -> Result<bool, AnalysisCancelled> {
@@ -236,5 +243,8 @@ fn depends_on_change(
             return Ok(true);
         }
     }
+    // Only completed walks through unaffected bodies can be shared. Another
+    // view may have published the same set while this one was being checked.
+    old.dependencies.get_or_init(|| Arc::new(visited));
     Ok(false)
 }

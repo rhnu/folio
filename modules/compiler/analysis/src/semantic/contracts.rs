@@ -1,10 +1,63 @@
 //! Validate type, inheritance and state contracts against the selected script set.
 use super::{
-    AnalysisCancelled, Arc, BTreeMap, Diagnostic, HashSet, MemberInfo, MemberKind, OwnerId,
-    PapyrusDialect, ParameterDefault, ScriptInfo, Severity, Type, WorkingAnalysis, World,
+    AnalysisCancelled, AnalysisView, Arc, BTreeMap, Diagnostic, HashSet, MemberInfo, MemberKind,
+    OwnerId, PapyrusDialect, ParameterDefault, ScriptInfo, Severity, Symbol, Type, WorkingAnalysis,
+    World,
     cancellation::{Cancellation, checkpoint},
     diagnostic, key, known_type,
 };
+
+impl AnalysisView {
+    /// Whether the selected declaration identifies an instance method or event.
+    #[must_use]
+    pub fn is_instance_callable(&self, symbol: &Symbol) -> bool {
+        self.semantic().world.instance_callable(symbol).is_some()
+    }
+
+    /// Compare a candidate in a selected descendant or state with its instance
+    /// contract. The caller selects the family and excludes the declaration itself.
+    #[must_use]
+    pub fn compatible_implementation(&self, target: &Symbol, candidate: &Symbol) -> bool {
+        let world = &self.semantic().world;
+        let Some((name, contract)) = world.instance_callable(target) else {
+            return false;
+        };
+        let Some((other, member)) = world.instance_callable(candidate) else {
+            return false;
+        };
+        name.eq_ignore_ascii_case(other)
+            && matches_contract(member, contract, &mut Cancellation::new(&|| false))
+                .unwrap_or(false)
+    }
+}
+
+impl World {
+    fn instance_callable<'a>(&self, symbol: &'a Symbol) -> Option<(&'a str, &MemberInfo)> {
+        let (script, state, name) = match symbol {
+            Symbol::Member {
+                script,
+                namespace: folio_hir::MemberNamespace::Callable,
+                name,
+            } => (script, None, name),
+            Symbol::StateMember {
+                script,
+                state,
+                name,
+            } => (script, Some(state.as_str()), name),
+            _ => return None,
+        };
+        let owner = self.scripts.get(&key(script))?;
+        let declared = match state {
+            Some(state) => owner
+                .states
+                .get(&key(state))
+                .and_then(|members| members.get(&key(name))),
+            None => owner.members.callables.get(&key(name)),
+        };
+        let member = declared.or_else(|| self.reed_callable(&owner.name, state, name))?;
+        (!member.global && member.kind != MemberKind::UnknownCallable).then_some((name, member))
+    }
+}
 
 /// Recheck only the requested roots. Name and ancestor lookup still need the entire world.
 pub(super) fn validate_world(
@@ -16,7 +69,7 @@ pub(super) fn validate_world(
     let mut checks = Cancellation::new(cancelled);
     for (&owner, script_key) in roots {
         checks.check()?;
-        let script = &world.scripts[script_key];
+        let script = &world.scripts.sources[script_key];
         let file_analysis = analysis
             .units
             .get_mut(&owner)
@@ -50,52 +103,38 @@ pub(super) fn validate_world(
 }
 
 /// External signatures can depend on declarations inherited from source ancestors.
-pub(super) fn validate_external_world(
+pub(super) fn validate_external_script(
     world: &World,
+    script: &ScriptInfo,
     ancestors: &mut BTreeMap<String, Arc<ScriptInfo>>,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<Diagnostic>, AnalysisCancelled> {
-    let mut diagnostics = Vec::new();
-    let mut checks = Cancellation::new(cancelled);
-    for script in world.scripts.values() {
-        checks.check()?;
-        if script.definition.is_some() {
-            continue;
-        }
-        let ancestry = collect_ancestry(world, script, Some(ancestors), &mut checks)?;
-        validate_contracts(
-            script,
-            &ancestry.parents,
-            true,
-            &mut diagnostics,
-            &mut checks,
-        )?;
-        if let Some(parent) = &script.parent
-            && ancestry.parents.is_empty()
-        {
-            diagnostics.push(Diagnostic::new(
-                "semantic.unknown-parent",
-                Severity::Error,
-                format!(
-                    "external script {} has unknown parent {parent}",
-                    script.name
-                ),
-            ));
-        }
-        if ancestry.cyclic {
-            diagnostics.push(Diagnostic::new(
-                "semantic.inheritance-cycle",
-                Severity::Error,
-                format!(
-                    "external script {} participates in an inheritance cycle",
-                    script.name
-                ),
-            ));
-        }
-        validate_member_types(world, script, &mut diagnostics, &mut checks)?;
+    diagnostics: &mut Vec<Diagnostic>,
+    checks: &mut Cancellation<'_>,
+) -> Result<(), AnalysisCancelled> {
+    let ancestry = collect_ancestry(world, script, Some(ancestors), checks)?;
+    validate_contracts(script, &ancestry.parents, true, diagnostics, checks)?;
+    if let Some(parent) = &script.parent
+        && ancestry.parents.is_empty()
+    {
+        diagnostics.push(Diagnostic::new(
+            "semantic.unknown-parent",
+            Severity::Error,
+            format!(
+                "external script {} has unknown parent {parent}",
+                script.name
+            ),
+        ));
     }
-    checkpoint(cancelled)?;
-    Ok(diagnostics)
+    if ancestry.cyclic {
+        diagnostics.push(Diagnostic::new(
+            "semantic.inheritance-cycle",
+            Severity::Error,
+            format!(
+                "external script {} participates in an inheritance cycle",
+                script.name
+            ),
+        ));
+    }
+    validate_member_types(world, script, diagnostics, checks)
 }
 
 struct Ancestry<'a> {

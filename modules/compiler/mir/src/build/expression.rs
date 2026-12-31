@@ -198,7 +198,8 @@ impl Builder<'_> {
             return self.short_circuit(expr, operator, left, right);
         }
         let operand_type = self.body[left].result_type().clone();
-        let left = self.operand(left, self.effects(right).max(Effect::Call))?;
+        let effects = self.effects(right).max(Effect::Call);
+        let left = self.operand(left, effects)?;
         let right = self.expr(right)?;
         Some(self.compute(
             &expr.ty,

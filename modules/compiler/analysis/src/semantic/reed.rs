@@ -28,6 +28,7 @@ mod contracts;
 pub(super) mod editor;
 mod exports;
 mod incremental;
+mod lookup;
 mod modules;
 mod named;
 mod signatures;
@@ -146,11 +147,19 @@ enum Import {
     Member(String, String),
 }
 
+/// A value can hide a script qualifier before its signature or initializer
+/// is available. A function with the same name still permits qualification.
+#[derive(PartialEq, Eq)]
+struct ReservedMember {
+    access: Access,
+    callable: bool,
+}
+
 #[derive(Default, PartialEq, Eq)]
 struct Names {
     // Reserve source names before folding initializers. A later declaration
     // must shadow an import even if its value has not been evaluated yet.
-    declared: BTreeMap<String, Access>,
+    declared: BTreeMap<String, ReservedMember>,
     members: BTreeMap<String, Entry>,
     enums: BTreeMap<String, BTreeMap<String, Entry>>,
     forms: BTreeMap<String, named::FormLookup>,
@@ -164,11 +173,29 @@ struct Unit {
     module: bool,
     span: SourceSpan,
     names: Names,
+    /// Runtime dispatch names can differ from source names for both an
+    /// internal method and each of its overrides and state implementations.
+    runtime: HashMap<(String, String), String>,
     // Private return types are results of binding, never declaration inputs.
     inferred: HashMap<SourceSpan, Type>,
 }
 
 impl Unit {
+    fn declaration(&self, state: Option<&str>, name: &str) -> Option<&Entry> {
+        if let Some(state) = state {
+            self.names.states.get(&(state.to_owned(), name.to_owned()))
+        } else {
+            self.names.members.get(name)
+        }
+    }
+
+    fn runtime_entry(&self, state: Option<&str>, name: &str) -> Option<&Entry> {
+        let source = self
+            .runtime
+            .get(&(state.unwrap_or_default().to_owned(), key(name)))?;
+        self.declaration(state, source)
+    }
+
     fn member(&self, name: &str) -> Option<Entry> {
         let mut entry = self.names.members.get(name)?.clone();
         if entry.info.ty == Type::Error
@@ -186,31 +213,35 @@ impl Unit {
 #[derive(Default)]
 pub(super) struct Catalog {
     units: BTreeMap<String, Unit>,
-    scopes: Vec<Scope>,
+    scopes: HashMap<SourceSpan, Scope>,
     bodies: HashMap<SourceSpan, incremental::CachedBody>,
     facts: Facts,
 }
 
 struct Scope {
     owner: String,
-    span: SourceSpan,
+    file: FileId,
     imports: BTreeMap<String, Import>,
+    /// Bodies cannot overlap. Preserve declaration order within a body for shadowing.
+    locals: BTreeMap<usize, Arc<[ScopedLocal]>>,
 }
 
 /// A local shadows declarations throughout its lexical extent, even when it
 /// cannot be written at an assignment site.
-#[derive(Clone)]
 struct ScopedLocal {
-    scope: SourceSpan,
+    scope: TextRange,
     declaration: ReedOccurrence,
     mutable: bool,
+}
+
+impl ScopedLocal {
+    fn visible_at(&self, byte: usize) -> bool { self.scope.start <= byte && byte <= self.scope.end }
 }
 
 #[derive(Default, Clone)]
 struct Facts {
     labels: Vec<Label>,
     occurrences: BTreeMap<FileId, Vec<ReedOccurrence>>,
-    locals: Vec<ScopedLocal>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -275,7 +306,6 @@ impl Facts {
             self.occurrences.entry(file).or_default().extend(items);
         }
         self.labels.extend(other.labels);
-        self.locals.extend(other.locals);
         self.diagnostics.extend(other.diagnostics);
     }
 }
@@ -320,7 +350,6 @@ fn internal(owner: &str, name: &str) -> String {
 struct Part<'a> {
     file: FileId,
     fragment: &'a ast::Fragment,
-    scope: usize,
     owner: OwnerId,
 }
 
@@ -328,6 +357,18 @@ impl Part<'_> {
     fn at(self, name: &ast::Name) -> SourceSpan { span(self.file, name.range) }
 
     fn name(&self) -> &str { &self.fragment.name.text }
+
+    fn span(self) -> SourceSpan { span(self.file, self.fragment.range) }
+
+    fn scope(self, world: &World) -> &Scope { &world.reed.scopes[&self.span()] }
+
+    fn scope_mut(self, world: &mut World) -> &mut Scope {
+        world
+            .reed
+            .scopes
+            .get_mut(&self.span())
+            .expect("collected fragment")
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -422,14 +463,17 @@ impl<'a> Program<'a> {
             program.parts.push(Part {
                 file,
                 fragment,
-                scope: world.reed.scopes.len(),
                 owner,
             });
-            world.reed.scopes.push(Scope {
-                owner: name.clone(),
-                span: location,
-                imports: BTreeMap::new(),
-            });
+            world.reed.scopes.insert(
+                location,
+                Scope {
+                    owner: name.clone(),
+                    file,
+                    imports: BTreeMap::new(),
+                    locals: BTreeMap::new(),
+                },
+            );
         }
         world.reed.facts = facts;
         Ok(program)
@@ -459,6 +503,7 @@ fn declare_owner(
     }
     if let Some(previous) = world
         .scripts
+        .sources
         .get(&key(name))
         .filter(|p| !module || p.name == *name)
     {
@@ -481,7 +526,7 @@ fn declare_owner(
     }
     if !module {
         roots.insert(id, key(name));
-        world.scripts.insert(
+        world.scripts.sources.insert(
             key(name),
             Arc::new(ScriptInfo {
                 name: name.clone(),
@@ -509,6 +554,7 @@ fn declare_owner(
             module,
             span: at,
             names: Names::default(),
+            runtime: HashMap::new(),
             inferred: HashMap::new(),
         },
     );
@@ -594,110 +640,6 @@ impl Analysis {
 struct Owner {
     symbol: Symbol,
     definition: Option<SourceSpan>,
-}
-
-impl World {
-    /// Keep private definitions available for a diagnostic without ever
-    /// exposing them through the Papyrus member table.
-    pub(super) fn hidden_definition(&self, owner: &str, name: &str) -> Option<SourceSpan> {
-        super::world::lineage(self, owner).find_map(|parent| {
-            self.reed
-                .units
-                .get(&parent.name)?
-                .names
-                .members
-                .values()
-                .find(|entry| {
-                    entry.info.name.eq_ignore_ascii_case(name) && entry.access != Access::Export
-                })
-                .and_then(|entry| entry.info.definition)
-        })
-    }
-
-    fn exact_script(&self, name: &str) -> Option<&ScriptInfo> {
-        self.scripts
-            .get(&key(name))
-            .filter(|s| s.name == name)
-            .map(Arc::as_ref)
-    }
-
-    fn owner(&self, name: &str) -> Option<Owner> {
-        if let Some(unit) = self.reed.units.get(name) {
-            Some(Owner {
-                symbol: owner_symbol(name, unit.module),
-                definition: Some(unit.span),
-            })
-        } else {
-            let info = self.exact_script(name)?;
-            Some(Owner {
-                symbol: Symbol::Script(info.name.clone()),
-                definition: info.definition,
-            })
-        }
-    }
-
-    fn value(&self, scope: &Scope, qualifier: Option<&str>, name: &str) -> Option<Entry> {
-        let owner = qualifier.unwrap_or(&scope.owner);
-        if let Some(unit) = self.reed.units.get(owner)
-            && unit.module
-        {
-            if unit.names.declared.contains_key(name) {
-                return unit.member(name);
-            }
-        } else {
-            for ancestor in super::world::lineage(self, owner) {
-                if let Some(unit) = self.reed.units.get(&ancestor.name) {
-                    if unit
-                        .names
-                        .declared
-                        .get(name)
-                        .is_some_and(|access| access.visible(&ancestor.name, owner))
-                    {
-                        return unit.member(name);
-                    }
-                } else if let Some(info) = ancestor
-                    .members
-                    .properties
-                    .get(&key(name))
-                    .filter(|m| m.name == name)
-                {
-                    return Some(Entry::papyrus(ancestor, info));
-                }
-            }
-        }
-        if qualifier.is_none()
-            && let Some(Import::Member(owner, member)) = scope.imports.get(name)
-        {
-            return self.value(scope, Some(owner), member);
-        }
-        None
-    }
-
-    fn entry(&self, owner: &str, name: &str, callable: bool) -> Option<Entry> {
-        if let Some(unit) = self.reed.units.get(owner).filter(|unit| unit.module) {
-            return unit.member(name);
-        }
-        for ancestor in super::world::lineage(self, owner) {
-            if let Some(unit) = self.reed.units.get(&ancestor.name) {
-                if let Some(entry) = unit.member(name)
-                    && (ancestor.name == owner || entry.access != Access::Private)
-                {
-                    return Some(entry);
-                }
-            } else {
-                let table = &ancestor.members;
-                let found = if callable {
-                    table.callables.get(&key(name))
-                } else {
-                    table.properties.get(&key(name))
-                };
-                if let Some(info) = found.filter(|m| m.name == name) {
-                    return Some(Entry::papyrus(ancestor, info));
-                }
-            }
-        }
-        None
-    }
 }
 
 #[cfg(test)]

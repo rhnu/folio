@@ -1,20 +1,193 @@
 //! Script ancestry is indexed separately from callable members, so script hover
 //! never enumerates the SDK's complete member population.
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    ops::Range,
     sync::{Arc, Mutex},
 };
 
 use folio_format_declarations::MemberData;
-use folio_hir::{MemberKind, MemberNamespace, Symbol, SymbolKey};
+use folio_hir::{MemberId, MemberKind, MemberNamespace, Symbol, SymbolKey};
 
 use super::IdeSnapshot;
 
 pub(crate) struct HierarchyIndex {
     sources: BTreeSet<String>,
     parents: HashMap<String, String>,
-    children: HashMap<String, Vec<Symbol>>,
-    implementations: Mutex<HashMap<SymbolKey, Arc<Vec<Symbol>>>>,
+    families: Families,
+    callables: Mutex<Callables>,
+}
+
+/// Single inheritance makes every script and all its descendants one
+/// contiguous interval in preorder. Even a long chain needs only one entry
+/// per script, regardless of how many ancestors have been queried.
+#[derive(Default)]
+struct Families {
+    names: Vec<String>,
+    ranges: HashMap<String, Family>,
+}
+
+struct Family {
+    range: Range<usize>,
+    // A missing parent has no position. Participants in a cycle share one
+    // range, but each has a different position to exclude from its descendants.
+    position: Option<usize>,
+}
+
+impl Families {
+    fn build(
+        view: &IdeSnapshot,
+        scripts: &HashMap<String, (String, Option<String>)>,
+        parents: &HashMap<String, String>,
+    ) -> Option<Self> {
+        let mut children = HashMap::<&str, Vec<&str>>::new();
+        for (child, parent) in parents {
+            children.entry(parent).or_default().push(child);
+        }
+        let mut families = Self::default();
+        for key in scripts.keys() {
+            if families.ranges.contains_key(key) {
+                continue;
+            }
+            let mut root = key.as_str();
+            let mut path = BTreeSet::new();
+            while let Some(parent) = parents.get(root) {
+                if view.is_cancelled() {
+                    return None;
+                }
+                if !path.insert(root) {
+                    break;
+                }
+                root = parent;
+            }
+            let mut stack = vec![(root, false)];
+            while let Some((key, exiting)) = stack.pop() {
+                if view.is_cancelled() {
+                    return None;
+                }
+                let offset = families.names.len();
+                if exiting {
+                    families.ranges.get_mut(key)?.range.end = offset;
+                } else if !families.ranges.contains_key(key) {
+                    let position = scripts.get(key).map(|(name, _)| {
+                        families.names.push(name.clone());
+                        offset
+                    });
+                    families.ranges.insert(
+                        key.to_owned(),
+                        Family {
+                            range: offset..offset,
+                            position,
+                        },
+                    );
+                    stack.push((key, true));
+                    if let Some(items) = children.get(key) {
+                        stack.extend(items.iter().map(|&child| (child, false)));
+                    }
+                }
+            }
+            // An incomplete edit can introduce a cycle. Every participant
+            // reaches the same set of scripts, including branches off the cycle.
+            if path.contains(root) {
+                let range = families.ranges.get(root)?.range.clone();
+                let mut current = parents.get(root)?;
+                while current != root {
+                    families.ranges.get_mut(current)?.range = range.clone();
+                    current = parents.get(current)?;
+                }
+            }
+        }
+        Some(families)
+    }
+
+    fn get(&self, owner: &str) -> Option<&Family> { self.ranges.get(&owner.to_ascii_lowercase()) }
+
+    /// Counts and navigation use the same two slices without walking the tree.
+    fn descendants(&self, owner: &str) -> [&[String]; 2] {
+        let Some(family) = self.get(owner) else {
+            return [&[], &[]];
+        };
+        match family.position {
+            Some(id) => [
+                &self.names[family.range.start..id],
+                &self.names[id + 1..family.range.end],
+            ],
+            None => [&self.names[family.range.clone()], &[]],
+        }
+    }
+}
+
+/// Only inspect members of requested families. Each callable is stored at its
+/// declaring script's preorder position, shared by every ancestor query.
+struct Callables {
+    pending: BTreeSet<usize>,
+    by_name: BTreeMap<(String, usize), Vec<Symbol>>,
+}
+
+impl Callables {
+    fn add_script(&mut self, view: &IdeSnapshot, id: usize, owner: &str) -> Option<()> {
+        // Repeated declarations in a broken edit still represent one target.
+        let mut entries = HashMap::new();
+        let mut add = |symbol: Symbol| {
+            entries.entry(SymbolKey::new(&symbol)).or_insert(symbol);
+        };
+        if let Some(script) = view.analysis.script(owner) {
+            for (i, member) in script.members.iter().enumerate() {
+                if i.is_multiple_of(128) && view.is_cancelled() {
+                    return None;
+                }
+                if let MemberKind::Function { global: false, .. } = member.kind
+                    && matches!(
+                        member.symbol,
+                        Symbol::Member { .. } | Symbol::StateMember { .. }
+                    )
+                    && !script.module_helpers.contains(&MemberId(i))
+                {
+                    add(member.symbol.clone());
+                }
+            }
+        } else if let Some(script) = view.analysis.external_script(owner) {
+            let members = script.members.iter().map(|item| (None, item)).chain(
+                script.states.iter().flat_map(|state| {
+                    state
+                        .members
+                        .iter()
+                        .map(move |item| (Some(&state.name), item))
+                }),
+            );
+            for (i, (state, member)) in members.enumerate() {
+                if i.is_multiple_of(128) && view.is_cancelled() {
+                    return None;
+                }
+                if !matches!(
+                    member.data,
+                    MemberData::Function { global: false, .. } | MemberData::Event { .. }
+                ) {
+                    continue;
+                }
+                let symbol = if let Some(state) = state {
+                    Symbol::StateMember {
+                        script: script.name.clone(),
+                        state: state.clone(),
+                        name: member.name.clone(),
+                    }
+                } else {
+                    Symbol::Member {
+                        namespace: MemberNamespace::Callable,
+                        script: script.name.clone(),
+                        name: member.name.clone(),
+                    }
+                };
+                add(symbol);
+            }
+        }
+        for symbol in entries.into_values() {
+            let key = (crate::navigation::name(&symbol).to_ascii_lowercase(), id);
+            self.by_name.entry(key).or_default().push(symbol);
+        }
+        self.pending.remove(&id);
+        Some(())
+    }
 }
 
 impl HierarchyIndex {
@@ -59,64 +232,40 @@ impl HierarchyIndex {
             let selected = view.analysis.external_script(&script.name)?;
             scripts.insert(key, (selected.name.clone(), selected.parent.clone()));
         }
-        let mut parents = HashMap::new();
-        let mut children = HashMap::<String, Vec<Symbol>>::new();
-        for (key, (name, parent)) in scripts {
-            if let Some(parent) = parent {
-                let parent = parent.to_ascii_lowercase();
-                parents.insert(key, parent.clone());
-                children
-                    .entry(parent)
-                    .or_default()
-                    .push(Symbol::Script(name));
-            }
-        }
-        tracing::debug!(scripts = parents.len(), "editor ancestry index ready");
+        let parents = scripts
+            .iter()
+            .filter_map(|(key, (_, parent))| {
+                Some((key.clone(), parent.as_ref()?.to_ascii_lowercase()))
+            })
+            .collect();
+        let families = Families::build(view, &scripts, &parents)?;
+        tracing::debug!(
+            scripts = families.names.len(),
+            "editor ancestry index ready"
+        );
         Some(Self {
             sources,
             parents,
-            children,
-            implementations: Mutex::new(HashMap::new()),
+            callables: Mutex::new(Callables {
+                pending: (0..families.names.len()).collect(),
+                by_name: BTreeMap::new(),
+            }),
+            families,
         })
     }
 
     pub(crate) fn derives(&self, child: &str, ancestor: &str) -> bool {
-        let ancestor = ancestor.to_ascii_lowercase();
-        let mut current = self.parents.get(&child.to_ascii_lowercase());
-        let mut seen = BTreeSet::new();
-        while let Some(name) = current {
-            if *name == ancestor {
-                return true;
-            }
-            if !seen.insert(name) {
-                break;
-            }
-            current = self.parents.get(name);
+        if child.eq_ignore_ascii_case(ancestor) {
+            return false;
         }
-        false
-    }
-
-    fn descendants(&self, view: &IdeSnapshot, ancestor: &str) -> Option<Vec<Symbol>> {
-        let mut pending = vec![ancestor.to_ascii_lowercase()];
-        let mut seen = BTreeSet::new();
-        let mut result = Vec::new();
-        while let Some(name) = pending.pop() {
-            if view.is_cancelled() {
-                return None;
-            }
-            if !seen.insert(name.clone()) {
-                continue;
-            }
-            if let Some(children) = self.children.get(&name) {
-                for child in children {
-                    if let Symbol::Script(name) = child {
-                        pending.push(name.to_ascii_lowercase());
-                    }
-                    result.push(child.clone());
-                }
-            }
-        }
-        Some(result)
+        self.families
+            .get(child)
+            .and_then(|family| family.position)
+            .is_some_and(|id| {
+                self.families
+                    .get(ancestor)
+                    .is_some_and(|family| family.range.contains(&id))
+            })
     }
 
     /// Also consider incompatible signatures. Renaming into an existing dispatch
@@ -136,10 +285,11 @@ impl HierarchyIndex {
             }
             current = self.parents.get(parent);
         }
-        for child in self.descendants(view, owner)? {
-            if let Symbol::Script(script) = child {
-                relatives.insert(script.to_ascii_lowercase());
+        for child in self.families.descendants(owner).into_iter().flatten() {
+            if view.is_cancelled() {
+                return None;
             }
+            relatives.insert(child.to_ascii_lowercase());
         }
         for key in relatives {
             if view.is_cancelled() {
@@ -163,142 +313,104 @@ impl HierarchyIndex {
         Some(false)
     }
 
-    /// Find compatible overrides in selected source and external descendant scripts.
-    fn member_implementations(
+    /// A count needs neither cloned symbols nor presentation order. Use exactly
+    /// the same selected families and compatible overrides for navigation.
+    fn query(
         &self,
         view: &IdeSnapshot,
         target: &Symbol,
-        owner: &str,
-        name: &str,
-    ) -> Option<Vec<Symbol>> {
-        let Some(kind @ (_, false)) = callable_kind(view, target) else {
-            return Some(Vec::new());
-        };
-        let mut eligible = self
-            .descendants(view, owner)?
-            .into_iter()
-            .filter_map(|symbol| {
-                if let Symbol::Script(name) = symbol {
-                    Some(name.to_ascii_lowercase())
-                } else {
-                    None
+        mut output: Option<&mut Vec<Symbol>>,
+    ) -> Option<usize> {
+        if view.is_cancelled() {
+            return None;
+        }
+        let (owner, name) = match target {
+            Symbol::Script(name) | Symbol::SelfReceiver { script: name } => {
+                let descendants = self.families.descendants(name);
+                let count = descendants[0].len() + descendants[1].len();
+                if let Some(result) = output {
+                    result.reserve(count);
+                    for child in descendants.into_iter().flatten() {
+                        if view.is_cancelled() {
+                            return None;
+                        }
+                        result.push(Symbol::Script(child.clone()));
+                    }
                 }
-            })
-            .collect::<BTreeSet<_>>();
-        eligible.insert(owner.to_ascii_lowercase());
-        let mut candidates = Vec::new();
-        for child in &eligible {
+                return Some(count);
+            },
+            Symbol::Member {
+                namespace: MemberNamespace::Callable,
+                script,
+                name,
+            }
+            | Symbol::StateMember { script, name, .. } => (script, name),
+            _ => return Some(0),
+        };
+        if !view.analysis.is_instance_callable(target) {
+            return Some(0);
+        }
+        let family = self.families.get(owner)?;
+        let range = &family.range;
+        let name = name.to_ascii_lowercase();
+        // Publish a complete script at a time. Cancellation retains finished
+        // scripts, and leaves the interrupted one pending for the next request.
+        loop {
             if view.is_cancelled() {
                 return None;
             }
-            if let Some(script) = view.analysis.script(child) {
-                candidates.extend(
-                    script
-                        .members
-                        .iter()
-                        .filter(|item| {
-                            matches!(
-                                item.symbol,
-                                Symbol::Member {
-                                    namespace: MemberNamespace::Callable,
-                                    ..
-                                } | Symbol::StateMember { .. }
-                            ) && crate::navigation::name(&item.symbol).eq_ignore_ascii_case(name)
-                        })
-                        .map(|item| item.symbol.clone()),
-                );
+            let mut index = self.callables.lock().expect("callable index lock");
+            if let Some(id) = index.pending.range(range.clone()).next().copied() {
+                index.add_script(view, id, &self.families.names[id])?;
                 continue;
             }
-            let Some(script) = view.analysis.external_script(child) else {
-                continue;
-            };
-            candidates.extend(
-                script
-                    .members
-                    .iter()
-                    .filter(|item| {
-                        item.kind().namespace() == MemberNamespace::Callable
-                            && item.name.eq_ignore_ascii_case(name)
-                    })
-                    .map(|item| Symbol::Member {
-                        namespace: MemberNamespace::Callable,
-                        script: script.name.clone(),
-                        name: item.name.clone(),
-                    }),
-            );
-            for state in &script.states {
-                if view.is_cancelled() {
-                    return None;
+            let keys = (name.clone(), range.start)..(name, range.end);
+            let mut count = 0;
+            for ((_, id), members) in index.by_name.range(keys) {
+                for item in members {
+                    if view.is_cancelled() {
+                        return None;
+                    }
+                    if family.position == Some(*id) && crate::navigation::same(target, item) {
+                        continue;
+                    }
+                    if view.analysis.compatible_implementation(target, item) {
+                        count += 1;
+                        if let Some(result) = output.as_mut() {
+                            result.push(item.clone());
+                        }
+                    }
                 }
-                candidates.extend(
-                    state
-                        .members
-                        .iter()
-                        .filter(|item| item.name.eq_ignore_ascii_case(name))
-                        .map(|item| Symbol::StateMember {
-                            script: script.name.clone(),
-                            state: state.name.clone(),
-                            name: item.name.clone(),
-                        }),
-                );
             }
+            return Some(count);
         }
-        candidates.retain(|candidate| {
-            !crate::navigation::same(target, candidate)
-                && callable_kind(view, candidate) == Some(kind)
-        });
-        Some(candidates)
     }
 
     pub(crate) fn implementations(
         &self,
         view: &IdeSnapshot,
         target: &Symbol,
-    ) -> Option<Arc<Vec<Symbol>>> {
-        let key = SymbolKey::new(target);
-        if let Some(cached) = self
-            .implementations
-            .lock()
-            .expect("validated semantic index")
-            .get(&key)
-        {
-            return Some(Arc::clone(cached));
-        }
-        if view.is_cancelled() {
-            return None;
-        }
-        let mut result = match target {
-            Symbol::Script(name) | Symbol::SelfReceiver { script: name } => {
-                self.descendants(view, name)?
-            },
-            Symbol::Member {
-                namespace: MemberNamespace::Callable,
-                script: owner,
-                name,
-            }
-            | Symbol::StateMember {
-                script: owner,
-                name,
-                ..
-            } => self.member_implementations(view, target, owner, name)?,
-            _ => Vec::new(),
-        };
-        result.sort_by_key(|symbol| format!("{symbol:?}").to_ascii_lowercase());
-        result.dedup_by(|a, b| crate::navigation::same(a, b));
+    ) -> Option<Vec<Symbol>> {
+        let mut result = Vec::new();
+        self.query(view, target, Some(&mut result))?;
+        result.sort_by_cached_key(|symbol| format!("{symbol:?}").to_ascii_lowercase());
         if view.is_cancelled() {
             return None;
         }
         tracing::debug!(symbol = ?target, implementations = result.len(), "editor implementations indexed");
-        let result = Arc::new(result);
-        let mut cache = self
-            .implementations
-            .lock()
-            .expect("validated semantic index");
-        Some(Arc::clone(cache.entry(key).or_insert(result)))
+        Some(result)
     }
 }
 
 impl IdeSnapshot {
+    /// Count selected implementations when both source and generated
+    /// declarations can be shown by the client.
+    pub fn implementation_count(&self, symbol: &Symbol) -> usize {
+        self.hierarchy()
+            .and_then(|index| index.query(self, symbol, None))
+            .unwrap_or(0)
+    }
+
     /// Decide whether to offer navigation without enumerating descendants.
     pub fn can_have_implementations(&self, symbol: &Symbol) -> bool {
         match symbol {
@@ -310,28 +422,8 @@ impl IdeSnapshot {
                 namespace: MemberNamespace::Callable,
                 ..
             }
-            | Symbol::StateMember { .. } => {
-                matches!(callable_kind(self, symbol), Some((_, false)))
-            },
+            | Symbol::StateMember { .. } => self.analysis.is_instance_callable(symbol),
             _ => false,
         }
-    }
-}
-
-fn callable_kind(view: &IdeSnapshot, symbol: &Symbol) -> Option<(bool, bool)> {
-    for definition in view.definitions(symbol)? {
-        if let Some(id) = view.analysis.definition_id(*definition)
-            && let Some(member) = view.analysis.member(id)
-        {
-            return match member.kind {
-                MemberKind::Function { event, global, .. } => Some((event, global)),
-                _ => None,
-            };
-        }
-    }
-    match crate::presentation::external_member(view, symbol)?.data {
-        MemberData::Function { global, .. } => Some((false, global)),
-        MemberData::Event { .. } => Some((true, false)),
-        _ => None,
     }
 }

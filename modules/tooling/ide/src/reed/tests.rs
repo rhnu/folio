@@ -8,6 +8,7 @@ use crate::{
     rename, semantic_tokens, signature_help, syntax_outline,
 };
 
+mod incremental;
 mod language;
 mod outline;
 mod presentation;
@@ -334,22 +335,6 @@ fn different_owners_in_an_impl_file_navigate_to_their_own_primary_declaration() 
 }
 
 #[test]
-fn a_changed_definition_location_invalidates_uses_in_other_parts() {
-    let primary = "script Counter { property Value: Int = 0; }";
-    let part = "impl Counter; fn Read(): Int => Value;";
-    let view = sources(&[primary, part]);
-    let at = part.find("Value").unwrap();
-    let before = crate::source_declaration(&view, FileId(1), at).unwrap();
-    let replacement = format!("// moved\n{primary}");
-    let next = view
-        .preview(BTreeMap::from([(FileId(0), replacement.clone().into())]))
-        .unwrap();
-    let after = crate::source_declaration(&next, FileId(1), at).unwrap();
-    assert_eq!(before.range.start, primary.find("Value").unwrap());
-    assert_eq!(after.range.start, replacement.find("Value").unwrap());
-}
-
-#[test]
 fn aliases_navigate_to_the_module_and_keep_their_local_spelling() {
     let module = "module Math; pub fn Twice(value: Int): Int => value * 2;";
     let source = "script A { import Math.Twice as Double; fn Read(): Int => Double(4); }";
@@ -481,32 +466,6 @@ fn papyrus_completion_checks_the_exported_accessor_at_the_cursor() {
     assert_eq!(names("Cost\n"), ["Cost", "Count"]);
     assert_eq!(names("Cost ="), ["Change", "Cost"]);
     assert_eq!(names("Cost +="), ["Cost"]);
-}
-
-#[test]
-fn replacing_a_module_by_a_script_reindexes_the_same_name_and_range() {
-    let mut host = AnalysisHost::new();
-    let file = FileId(0);
-    host.apply_batch([InputEdit::Upsert {
-        file,
-        revision: Revision(1),
-        source: SourceContent::Text("module     A;".into(), SourceLanguage::Reed),
-    }])
-    .unwrap();
-    let old = IdeSnapshot::new(host.view(), false);
-    let script = folio_hir::Symbol::Script("A".into());
-    assert!(crate::definition_of(&old, &script).is_none());
-    host.upsert(
-        file,
-        Revision(2),
-        "ScriptName A\n".into(),
-        folio_papyrus::PapyrusDialect::Skyrim,
-    )
-    .unwrap();
-    let current = host.view();
-    current.hir(file).unwrap();
-    let next = IdeSnapshot::with_previous(current, false, Some(&old));
-    assert_eq!(crate::definition_of(&next, &script).unwrap().file, file);
 }
 
 #[test]

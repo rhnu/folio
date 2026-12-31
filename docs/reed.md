@@ -85,7 +85,7 @@ import Limits.CanSpend as Allowed;
 fn CanSpendOne() => Allowed(1, Remaining);
 ```
 
-The same file-scoped form works for `script Example;` and `module Helpers;`. It cannot be mixed with top-level blocks. An import belongs to its own declaration. Two parts of a script may use the same alias for different global functions or constants.
+The same file-scoped form works for `script Example;` and `module Helpers;`. It cannot be mixed with top-level blocks. An import belongs to its own declaration. A local binding or visible member with the same name as a module or script takes precedence in a qualified expression. Two parts of a script may use the same alias for different global functions or constants.
 
 - Declare each script once. The primary declaration sets the name, parent and instance storage. A file may also contain unrelated declarations.
 - An `impl` contributes to a Reed script in the same root project. It may add functions, events, states, constants and computed or manual properties. A dependency or Papyrus source cannot supply the missing primary.
@@ -227,7 +227,7 @@ fn Apply(id: Int, add: Int, remove: Int, count: Int): Int {
 }
 ```
 
-A `match` evaluates its subject once and takes the first matching arm. Each pattern compares the saved value with a literal, constant, enum member, parameter or initialized local. Use a local for a menu ID obtained at runtime. Use `|` between alternatives and a final `_` for all remaining values. Duplicate patterns and arms after complete coverage are errors. Every match must cover its subject. A `Bool` or an ordinary enum can omit `_` when all values are listed. An arbitrary `Int` still needs a fallback even if its known values come from an enum.
+A `match` evaluates its subject once and takes the first matching arm. Each pattern compares the saved value with a literal, constant, enum member, parameter or initialized local. Use a local for a menu ID obtained at runtime. Use `|` between alternatives and a final `_` for all remaining values. Duplicate patterns and arms after complete coverage are errors. For string patterns, duplicate detection ignores ASCII case, so `"Yes"` and `"yes"` cover the same value. Every match must cover its subject. A `Bool` or an ordinary enum can omit `_` when all values are listed. An arbitrary `Int` still needs a fallback even if its known values come from an enum.
 
 An arm accepts an expression, a block, an assignment or a direct `return`, `break` or `continue`. Separate arms with commas. The comma after a braced body is optional. Continuing arms must have compatible results. A block with statements and no tail supplies no value. A loop transfer targets the enclosing loop. Matching a nullable local against `none` excludes that case from later arms.
 

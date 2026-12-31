@@ -28,6 +28,16 @@ impl Workspace {
                     .lock()?
                     .open(uri, version, Arc::from(text), canonical_or_parent);
             let Some(path) = path else {
+                let alias = self.documents.lock()?.opened.rejected_path(uri).cloned();
+                if let Some(alias) = alias {
+                    self.diagnostics.dirty = true;
+                    self.index.edit(&alias);
+                    if self.multi {
+                        self.notify_owner(uri, None, Some(
+                            "This file is open under another path. Close both copies and reopen this one to enable project features.",
+                        ))?;
+                    }
+                }
                 return Ok(());
             };
             self.diagnostics.dirty = true;
@@ -115,7 +125,18 @@ impl Workspace {
             }
             return Ok(());
         }
-        let Some(path) = self.documents.lock()?.opened.path(uri).cloned() else {
+        let path = {
+            let mut documents = self.documents.lock()?;
+            if let Some(alias) = documents.opened.rejected_path(uri).cloned() {
+                documents.close(uri).expect("known document alias");
+                drop(documents);
+                self.index.edit(&alias);
+                self.diagnostics.dirty = true;
+                return Ok(());
+            }
+            documents.opened.path(uri).cloned()
+        };
+        let Some(path) = path else {
             return Ok(());
         };
         self.cancel_owner_requests(&path)?;
@@ -206,19 +227,28 @@ impl Workspace {
         }
         // A manifest edit can change the exclusion reason without assigning an owner.
         if self.multi && (changed || owner.is_none()) {
-            let mut params = json!({"uri":uri,"project":owner});
-            if owner.is_none() {
-                params["reason"] = json!(reason);
-            }
-            send(
-                &self.output,
-                &json!({"jsonrpc":"2.0","method":"folio/ownership","params":params}),
-            )?;
+            self.notify_owner(uri, owner.as_deref(), reason.as_deref())?;
         }
         if changed {
             self.owners.insert(path.clone(), owner);
         }
         Ok(())
+    }
+
+    fn notify_owner(
+        &self,
+        uri: &str,
+        owner: Option<&str>,
+        reason: Option<&str>,
+    ) -> Result<(), LspError> {
+        let mut params = json!({"uri":uri,"project":owner});
+        if owner.is_none() {
+            params["reason"] = json!(reason);
+        }
+        send(
+            &self.output,
+            &json!({"jsonrpc":"2.0","method":"folio/ownership","params":params}),
+        )
     }
 
     pub(super) fn inputs_changed<'a>(
@@ -259,6 +289,14 @@ impl Workspace {
                 self.retire_project(&id)?;
             } else if let Some(project) = self.projects.get_mut(&id) {
                 project.reload_report(true)?;
+            } else if self.multi
+                && self.residency.has_declarations(&id)
+                && self.discovery.folder_for(&manifest).is_some()
+                && manifest.is_file()
+            {
+                // Physical buffers are rebound below. An open declaration tab
+                // receives no new didOpen when its manifest reappears.
+                self.ensure_project(manifest)?;
             }
         }
         for path in &paths {

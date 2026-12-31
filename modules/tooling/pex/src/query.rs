@@ -1,6 +1,9 @@
 //! Located queries over the decoded prefix of a PEX. Selection uses physical
 //! identities, so two states or objects with the same name never share offsets.
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
 
 use folio_format_pex::{
     PexFile, PexFunction, PexInspection, PexInstruction, PexMemberId, PexMemberKind, PexObject,
@@ -87,6 +90,7 @@ struct Object<'a> {
     parent: &'a str,
     fields: HashMap<String, &'a str>,
     auto: HashMap<String, &'a str>,
+    members: OnceLock<deps::ObjectMembers>,
 }
 
 struct Frame<'a> {
@@ -153,6 +157,7 @@ impl<'a> Query<'a> {
                     body,
                     fields,
                     auto,
+                    members: OnceLock::new(),
                     name: text(file, body.name),
                     parent: text(file, body.parent_class_name),
                 },

@@ -99,20 +99,23 @@ pub fn format_source(source: &str, dialect: PapyrusDialect) -> Result<String, Fo
     if !formatted.is_empty() && !formatted.ends_with(['\r', '\n']) {
         formatted.push_str(preferred_newline(source));
     }
-    let check = parse(&formatted, dialect);
-    if !check.errors.is_empty()
-        || !significant(&tokens).eq(significant(
-            &check
-                .syntax()
-                .descendants_with_tokens()
-                .filter_map(folio_papyrus::SyntaxElement::into_token)
-                .collect::<Vec<_>>(),
-        ))
-    {
-        tracing::warn!("formatted candidate changed syntax tokens");
-        return Err(FormatError::ChangedTokens);
+    let changed = formatted != source;
+    if changed {
+        let check = parse(&formatted, dialect);
+        if !check.errors.is_empty()
+            || !significant(&tokens).eq(significant(
+                &check
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(folio_papyrus::SyntaxElement::into_token)
+                    .collect::<Vec<_>>(),
+            ))
+        {
+            tracing::warn!("formatted candidate changed syntax tokens");
+            return Err(FormatError::ChangedTokens);
+        }
     }
-    tracing::debug!(changed = formatted != source, "source formatted");
+    tracing::debug!(changed, "source formatted");
     Ok(formatted)
 }
 

@@ -16,7 +16,8 @@ fn emission_errors_preserve_warnings_from_the_same_target_plan() {
     loaded.root.manifest.compilation.fill_missing_arguments = true;
     let project = loaded.resolve().unwrap();
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
-    let target = target_plan(&snapshot, &|| false).unwrap();
+    let plan = plan::project_plan(&project).unwrap();
+    let target = target_plan(&snapshot, Some(plan), &|| false).unwrap();
     let context = BuildContext {
         snapshot: &snapshot,
         debug_info: true,
@@ -52,7 +53,7 @@ fn a_semantic_error_in_a_non_emitting_file_prevents_artifact_generation() {
         let snapshot = crate::ProjectAnalysis::new()
             .sync_project(&project)
             .unwrap();
-        let Err(BuildError::Diagnostics(issues)) = target_plan(&snapshot, &|| false) else {
+        let Err(BuildError::Diagnostics(issues)) = target_plan(&snapshot, None, &|| false) else {
             panic!("an invalid project must stop before generating any artifacts");
         };
         assert!(

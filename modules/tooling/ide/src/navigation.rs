@@ -52,7 +52,7 @@ pub(crate) fn collect_occurrences(
                 definition: item.definition,
             });
         }
-        result.sort_by_key(|item| (item.span.range.start, item.span.range.end));
+        // Analysis publishes Reed occurrences in physical source order.
         result.dedup_by(|a, b| a.span == b.span && same(&a.symbol, &b.symbol));
         return Some(result);
     }
@@ -200,7 +200,7 @@ pub fn references_of(
     include_declaration: bool,
 ) -> Vec<SourceSpan> {
     let definition = definition_of(view, symbol);
-    reference_spans(view, symbol, definition, include_declaration)
+    view.reference_spans(symbol, definition, include_declaration)
 }
 
 pub(crate) fn references_to(
@@ -208,12 +208,16 @@ pub(crate) fn references_to(
     target: &SymbolOccurrence,
     include_declaration: bool,
 ) -> Vec<SourceSpan> {
-    reference_spans(view, &target.symbol, target.definition, include_declaration)
+    view.reference_spans(&target.symbol, target.definition, include_declaration)
 }
 
 /// External parameter labels have a callable identity but no local source span.
 /// Ambiguous locals, in contrast, must never be merged by spelling.
-fn identifiable(view: &IdeSnapshot, symbol: &Symbol, definition: Option<SourceSpan>) -> bool {
+pub(crate) fn identifiable(
+    view: &IdeSnapshot,
+    symbol: &Symbol,
+    definition: Option<SourceSpan>,
+) -> bool {
     if definition.is_some() {
         return true;
     }
@@ -224,41 +228,6 @@ fn identifiable(view: &IdeSnapshot, symbol: &Symbol, definition: Option<SourceSp
         },
         _ => true,
     }
-}
-
-pub(crate) fn reference_locations<'v>(
-    view: &'v IdeSnapshot,
-    symbol: &Symbol,
-    definition: Option<SourceSpan>,
-    include_declaration: bool,
-) -> impl Iterator<Item = SourceSpan> + 'v {
-    let local = matches!(symbol, Symbol::Local { .. } | Symbol::Parameter { .. });
-    let occurrences = if identifiable(view, symbol, definition) {
-        view.references(symbol)
-    } else {
-        None
-    };
-    occurrences
-        .unwrap_or(&[])
-        .iter()
-        .filter(move |item| {
-            (!local || item.definition == definition)
-                && (include_declaration || Some(item.span) != item.definition)
-        })
-        .map(|item| item.span)
-}
-
-fn reference_spans(
-    view: &IdeSnapshot,
-    symbol: &Symbol,
-    definition: Option<SourceSpan>,
-    include_declaration: bool,
-) -> Vec<SourceSpan> {
-    let mut result =
-        reference_locations(view, symbol, definition, include_declaration).collect::<Vec<_>>();
-    result.sort_by_key(|span| (span.file, span.range.start, span.range.end));
-    result.dedup();
-    result
 }
 
 pub fn document_highlights(view: &IdeSnapshot, file: FileId, byte: usize) -> Vec<SourceSpan> {
@@ -311,7 +280,7 @@ pub fn implementations_of(view: &IdeSnapshot, target: &Symbol) -> Vec<SourceSpan
 pub fn implementation_symbols(view: &IdeSnapshot, target: &Symbol) -> Vec<Symbol> {
     view.hierarchy()
         .and_then(|index| index.implementations(view, target))
-        .map_or_else(Vec::new, |symbols| (*symbols).clone())
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

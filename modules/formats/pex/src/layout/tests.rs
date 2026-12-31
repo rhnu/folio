@@ -1,4 +1,4 @@
-use crate::{PexFile, PexReadError, PexValue, PexWriteError};
+use crate::{PexFile, PexLayout, PexReadError, PexTextField, PexValue, PexWriteError};
 
 // One object, one state, one function. Hand-assembled to avoid validating the
 // encoder against a decoder with the same assumptions.
@@ -34,6 +34,51 @@ fn preserve_wire_choices_and_only_replace_a_changed_constant() {
     let boolean = expected.len() - 5;
     expected[boolean] = 0;
     assert_eq!(file.write_preserving().unwrap(), expected);
+}
+
+#[test]
+fn interning_utf8_respects_mixed_encodings_before_and_after_normalization() {
+    // Return the UTF-8 entry first and the Windows-1252 entry second. Both
+    // display as é, and both remain referenced after normalization.
+    let mut bytes = example(45, &[0, 2, 26, 2, 0, 2, 26, 2, 0, 4]);
+    bytes[23] = 5;
+    bytes.splice(29..35, [0, 2, 0xC3, 0xA9, 0, 1, b'F', 0, 1, 0xE9]);
+    let original = PexFile::read_external(&bytes).unwrap();
+    for mut file in [original.normalized().unwrap(), original] {
+        let member = file.member_ids().next().unwrap();
+        let utf8 = file.intern("é").unwrap();
+        let code = &file.function(member).unwrap().instructions;
+        assert_eq!(code[0].arguments, [PexValue::String(utf8)]);
+        let PexValue::String(legacy) = code[1].arguments[0] else {
+            panic!()
+        };
+        assert_ne!(utf8, legacy);
+        assert_eq!(
+            file.layout.original_text(PexTextField::String(legacy)),
+            Some(&[0xE9][..])
+        );
+        assert_eq!(file.string_table().len(), 5);
+        assert_eq!(file.intern("é").unwrap(), utf8);
+    }
+}
+
+#[test]
+fn interning_honors_layout_edits_without_changing_existing_slots() {
+    let mut file = PexFile::default();
+    let first = file.intern("é").unwrap();
+    file.layout
+        .set_original_text(PexTextField::String(first), vec![0xE9]);
+    let second = file.intern("é").unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        file.layout.original_text(PexTextField::String(first)),
+        Some(&[0xE9][..])
+    );
+    file.layout = PexLayout::default();
+    file.layout
+        .set_original_text(PexTextField::String(second), vec![0xE9]);
+    assert_eq!(file.intern("é").unwrap(), first);
+    assert_eq!(file.string_table().len(), 2);
 }
 
 #[test]

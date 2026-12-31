@@ -255,7 +255,7 @@ fn resolve_dependencies(
             abi: dependency.profile.clone(),
             reason: "dependency API requires an external runtime".into(),
         });
-        for script in &dependency.scripts {
+        for script in dependency.scripts.iter() {
             providers
                 .entry(script.name.to_ascii_lowercase())
                 .or_default()

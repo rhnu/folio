@@ -21,7 +21,7 @@ Salsa reuses queries within a process; the disk cache reuses artifacts across pr
 
 Disk fingerprints cover compiler identity, root source text, normalized APIs of selected declarations, dependency entry order and provider selection, target rules, user flags, and settings that affect output. Parameter defaults and unknown API facts are part of the declaration API digest.
 
-A fully selected dependency from a verified capture supplies its original normalized API digest. If any scripts are shadowed, only the selected subset contributes. A mutable input record cannot establish that its digest still matches its declarations.
+A fully selected dependency from a verified capture supplies its original normalized API digest. If any scripts are shadowed, only the selected subset contributes. A mutable input record cannot establish that its digest still matches its declarations. The [declaration digest](../../modules/formats/declarations/src/lib.rs) sorts references to the selected scripts and streams canonical JSON into the hash one normalized script at a time. Documentation and generation locations stay outside this representation.
 
 The [command fingerprint](../../modules/project/build/src/fingerprint.rs) includes enabled source extensions, the target ABI and limits, PEX game ID and write version, and structured feature selections in script-key order. Each selection carries the operation, selected representation, final script key, portable source path and byte range. Internal file numbers, diagnostic text and Rust debug formatting are outside this identity. The full text of an `impl` or `module` file participates even when the file contributes no primary declaration. An edit to an inlined body therefore invalidates the build even when its signature is unchanged.
 
@@ -57,7 +57,7 @@ The [reader](../../modules/formats/pex/src/reader.rs) recognizes the Skyrim game
 
 The [original layout](../../modules/formats/pex/src/layout.rs) records byte order, object size conventions, non-UTF-8 bytes, exceptional flags, Boolean representations and trailing data. [`write_preserving`](../../modules/formats/pex/src/writer.rs) retains these choices and checks that the edit is safe. Incomplete records, invalid indices and uncertain relocations prevent the affected output. The compiler uses strict `write_to_vec` validation for new artifacts.
 
-[Normalization](../../modules/formats/pex/src/normalize.rs) is explicit. It rebuilds the table in reference order, omits unreferenced entries and merges identical encoded strings. Different byte sequences that display as the same string stay distinct. All references, including debug records, are relocated. Opaque data that could contain a reference blocks normalization. See [assembly and recovery](tooling.md#editing-and-recovery) for the two listing formats.
+[Normalization](../../modules/formats/pex/src/normalize.rs) is explicit. It rebuilds the table in reference order, omits unreferenced entries and merges identical encoded strings. Different byte sequences that display as the same string stay distinct. When adding UTF-8 text, [string interning](../../modules/formats/pex/src/model.rs) checks the current layout of matching entries. It appends a new entry if none has the requested bytes. All references, including debug records, are relocated. Opaque data that could contain a reference blocks normalization. See [assembly and recovery](tooling.md#editing-and-recovery) for the two listing formats.
 
 ## PEX branches
 
@@ -71,7 +71,7 @@ The Skyrim assembler can record a function under the empty state even when its s
 
 The strict compiler writer rejects both mapping issues. Preserving an external file leaves unrelated mappings intact. An empty line map on a resolved function is valid for both reading and writing. Distributed SKSE 2.2.8 `Armor`, `Race`, and `GameData` use this form for generated `GetState` and `GotoState` helpers. The compiler-provided state methods have documentation but no source debug records.
 
-Each PEX header names one source file. The [build](../../modules/project/build/src/execute.rs) records the file containing the primary declaration. With debug information enabled, the [backend](../../modules/backends/pex/src/lib.rs) records instruction lines for source functions whose blocks and instructions all originate in that file. It omits the function's debug record for a separate `impl` file or a body with cross-file instructions. Compiler diagnostics retain the original file identities.
+Each PEX header names one source file. The [build](../../modules/project/build/src/execute.rs) records the file containing the primary declaration. With debug information enabled, the build shares the primary source's line index across all scripts emitted from it. The [backend](../../modules/backends/pex/src/lib.rs) records instruction lines for source functions whose blocks and instructions all originate in that file. It omits the function's debug record for a separate `impl` file or a body with cross-file instructions. Compiler diagnostics retain the original file identities.
 
 ## Output ownership and recovery
 

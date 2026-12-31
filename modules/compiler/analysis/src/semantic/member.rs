@@ -76,7 +76,10 @@ impl AnalysisView {
             restore_signatures(&mut host, declared, dialect);
         }
         inspect_host(world, &host, &mut result);
-        world.scripts.insert(script_key.clone(), Arc::new(host));
+        world
+            .scripts
+            .sources
+            .insert(script_key.clone(), Arc::new(host));
         let root = view
             .parse(file)
             .expect("the isolated view contains one file")
@@ -236,7 +239,7 @@ fn callable_contract<'a>(host: &'a ScriptInfo, symbol: &Symbol) -> Option<&'a Me
 /// Reject its use in a patch without requiring unrelated bodies to compile.
 fn validate_used_signatures(project: &Signatures<'_>, script_key: &str, result: &mut UnitAnalysis) {
     let world = &project.world;
-    let host = &world.scripts[script_key];
+    let host = &world.scripts.sources[script_key];
     let mut errors = super::HashMap::new();
     let source_issues = project
         .analysis

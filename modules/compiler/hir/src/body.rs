@@ -12,6 +12,11 @@ use crate::{Binding, DeclarationFact, NameRef, Symbol, Type};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ExprId(usize);
 
+impl ExprId {
+    /// Use the same dense index for side tables scoped to the owning body.
+    pub const fn index(self) -> usize { self.0 }
+}
+
 /// Index into the owning body's statement table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StmtId(usize);

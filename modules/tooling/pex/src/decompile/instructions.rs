@@ -38,7 +38,7 @@ impl Frame<'_> {
             if field.auto {
                 self.context.resolve_self_property(field.name)?;
             }
-            return Ok(Expr::Field(identifier(field.name)?.to_owned()));
+            return Ok(Expr::Field(self.field_name(identifier(field.name)?)));
         }
         if let Some(property) = self.inherited.get(&raw.to_ascii_lowercase()) {
             return Ok(Expr::Field(property.name.clone()));

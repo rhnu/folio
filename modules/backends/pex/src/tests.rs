@@ -305,7 +305,7 @@ fn relative_transfers_and_debug_lines_follow_emitted_program_counters() {
     input.functions.push(function);
     let options = EmissionOptions {
         debug_info: true,
-        source_text: BTreeMap::from([(FileId(1), "a\nb\nc\nd\ne\nf\ng\n".into())]),
+        source_lines: Some((FileId(1), Arc::new(LineIndex::new("a\nb\nc\nd\ne\nf\ng\n")))),
         ..EmissionOptions::default()
     };
     let mut emitter = Emitter::new(&input, &options);
@@ -365,7 +365,7 @@ fn a_foreign_source_omits_only_the_affected_debug_record() {
     input.functions.extend([local, expanded]);
     let options = EmissionOptions {
         debug_info: true,
-        source_text: BTreeMap::from([(FileId(1), "a".into()), (FileId(2), "b".into())]),
+        source_lines: Some((FileId(1), Arc::new(LineIndex::new("a")))),
         ..Default::default()
     };
     let mut emitter = Emitter::new(&input, &options);

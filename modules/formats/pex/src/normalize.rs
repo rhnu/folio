@@ -51,7 +51,6 @@ impl PexFile {
                         .set_original_text(PexTextField::String(new), bytes.to_vec());
                 }
                 result.strings.push(text.clone());
-                result.string_lookup.insert(text.clone(), new);
                 known.insert(bytes, new);
                 new
             };

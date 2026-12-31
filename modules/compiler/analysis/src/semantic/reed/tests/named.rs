@@ -178,6 +178,28 @@ fn forms_resolve_at_each_read_and_follow_changes_to_the_declared_id() {
 }
 
 #[test]
+fn repairing_the_form_api_rebinds_reads_with_an_explicit_result_type() {
+    let source = r#"script User; form Ward: Spell = "Pack.esp" @ 1; fn Use(): Spell? => Ward;"#;
+    let invalid = GAME.replace("String file", "Int file");
+    let mut analysis = host(&[source, FORM, SPELL, &invalid]);
+    assert_eq!(codes(&analysis.view(), 0), ["reed.form-api"]);
+
+    analysis.apply_batch([edit(3, 2, GAME)]).unwrap();
+    let repaired = analysis.view();
+    valid(&repaired);
+    assert!(
+        repaired
+            .script("User")
+            .unwrap()
+            .expressions()
+            .any(|(_, expr)| {
+                matches!(&expr.kind, ExpressionKind::Call { target: Some(target), .. }
+            if target.name == "GetFormFromFile")
+            })
+    );
+}
+
+#[test]
 fn forms_require_a_compatible_api_and_preserve_nullability() {
     let source = r#"script User; form Ward: Spell = "Pack.esp" @ 1;"#;
     for (text, code) in [

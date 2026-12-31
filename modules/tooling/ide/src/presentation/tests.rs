@@ -118,24 +118,24 @@ fn external_manual_property_hover_includes_known_accessor_shapes() {
 #[test]
 fn virtual_declarations_retain_exact_name_ranges_for_unknown_callable() {
     let view = external();
-    let document = declaration_document(&view, "Api").unwrap();
+    let document = view
+        .declaration_document("Api", PapyrusDialect::Skyrim)
+        .unwrap();
     assert_eq!(document.declarations.len(), 3);
     for (symbol, range) in &document.declarations {
         assert_eq!(
-            &document.text[range.start..range.end],
+            &document.text()[range.start..range.end],
             crate::navigation::name(symbol)
         );
     }
-    assert!(document.text.contains("; Int Callable Work"));
-    assert!(document.text.contains("Default for amount is unknown"));
-    assert!(!document.text.contains("EndFunction"));
-    let source = crate::ExternalSource::generated("; 来源 🦊\n".into(), document);
-    let at = source.text().find("Work").unwrap() + 1;
-    let dialect = folio_papyrus::PapyrusDialect::Skyrim;
-    let (hover, range) = source.hover(&view, at, dialect).unwrap();
-    assert_eq!(&source.text()[range.start..range.end], "Work");
+    assert!(document.text().contains("; Int Callable Work"));
+    assert!(document.text().contains("Default for amount is unknown"));
+    assert!(!document.text().contains("EndFunction"));
+    let at = document.text().find("Work").unwrap() + 1;
+    let (hover, range) = document.hover(&view, at).unwrap();
+    assert_eq!(&document.text()[range.start..range.end], "Work");
     assert_eq!(hover.documentation.as_deref(), Some("Performs work."));
-    assert_eq!(hover.symbol, source.symbol_at(&view, at, dialect));
+    assert_eq!(hover.symbol, document.symbol_at(at));
 }
 
 #[test]

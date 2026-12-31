@@ -1,9 +1,6 @@
 //! Skyrim PEX emission from validated, target-legal Skyrim IR.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 use folio_diagnostics::{Diagnostic, Severity};
 use folio_format_pex::{
@@ -28,7 +25,9 @@ pub struct EmissionOptions {
     pub computer_name: String,
     pub compilation_time: u64,
     pub debug_info: bool,
-    pub source_text: BTreeMap<FileId, Arc<str>>,
+    /// A PEX header identifies a single primary source. Standalone callers
+    /// without its line index can still emit debug records with unknown lines.
+    pub source_lines: Option<(FileId, Arc<LineIndex>)>,
 }
 
 /// Select the same binary layout for planning, fingerprints and emission.
@@ -121,7 +120,6 @@ struct Emitter<'a> {
     options: &'a EmissionOptions,
     file: PexFile,
     debug_functions: Vec<PexDebugFunctionInfo>,
-    line_indices: BTreeMap<FileId, LineIndex>,
 }
 
 impl<'a> Emitter<'a> {
@@ -142,7 +140,6 @@ impl<'a> Emitter<'a> {
             options,
             file,
             debug_functions: Vec::new(),
-            line_indices: BTreeMap::new(),
         }
     }
 
@@ -416,14 +413,15 @@ impl<'a> Emitter<'a> {
         })
     }
 
-    fn line(&mut self, source: SourceSpan) -> Result<u16, Diagnostic> {
-        let Some(text) = self.options.source_text.get(&source.file) else {
+    fn line(&self, source: SourceSpan) -> Result<u16, Diagnostic> {
+        let Some((_, index)) = self
+            .options
+            .source_lines
+            .as_ref()
+            .filter(|(file, _)| *file == source.file)
+        else {
             return Ok(0);
         };
-        let index = self
-            .line_indices
-            .entry(source.file)
-            .or_insert_with(|| LineIndex::from_arc(Arc::clone(text)));
         let Some((line, _)) = index.line_col(source.range.start) else {
             return Err(error(
                 source,

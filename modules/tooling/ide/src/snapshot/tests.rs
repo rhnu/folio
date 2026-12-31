@@ -95,6 +95,59 @@ fn warmed_indices_keep_sibling_local_scope_identity() {
 }
 
 #[test]
+fn script_counts_exclude_the_owner_even_in_an_incomplete_hierarchy() {
+    let view = project(&[
+        ("A", "ScriptName A Extends B\n"),
+        ("B", "ScriptName B Extends A\n"),
+        ("Leaf", "ScriptName Leaf Extends A\n"),
+        ("First", "ScriptName First Extends Missing\n"),
+        ("Second", "ScriptName Second Extends Missing\n"),
+    ]);
+    for (owner, expected) in [
+        ("A", ["B", "Leaf"]),
+        ("B", ["A", "Leaf"]),
+        ("Missing", ["First", "Second"]),
+    ] {
+        let target = Symbol::Script(owner.into());
+        assert_eq!(view.implementation_count(&target), 2);
+        assert_eq!(
+            crate::implementation_symbols(&view, &target),
+            expected.map(|name| Symbol::Script(name.into()))
+        );
+    }
+}
+
+#[test]
+fn only_distinct_overrides_with_compatible_parameters_and_results_are_counted() {
+    let view = project(&[
+        ("Base", "ScriptName Base\nInt Function Work(Int n) Native\n"),
+        (
+            "Child",
+            "ScriptName Child Extends Base\nInt Function Work(Int n) Native\nInt Function Work(Int n) Native\n",
+        ),
+        (
+            "Other",
+            "ScriptName Other Extends Base\nInt Function Work(Bool n) Native\n",
+        ),
+        (
+            "NoResult",
+            "ScriptName NoResult Extends Base\nFunction Work(Int n) Native\n",
+        ),
+    ]);
+    let callable = |script: &str| Symbol::Member {
+        namespace: folio_hir::MemberNamespace::Callable,
+        script: script.into(),
+        name: "Work".into(),
+    };
+    let target = callable("Base");
+    assert_eq!(view.implementation_count(&target), 1);
+    assert_eq!(
+        crate::implementation_symbols(&view, &target),
+        [callable("Child")]
+    );
+}
+
+#[test]
 fn cancelled_hierarchy_build_can_retry_and_preserves_transitive_overrides() {
     let base = "Scriptname Base\nFunction Work()\nEndFunction\n";
     let child = "Scriptname Child Extends Base\nFunction work()\nEndFunction\n";
@@ -119,8 +172,19 @@ fn cancelled_hierarchy_build_can_retry_and_preserves_transitive_overrides() {
         name: "wOrK".into(),
     };
     let actual = crate::implementation_symbols(&view, &target);
+    assert_eq!(view.implementation_count(&target), 2);
     assert_eq!(actual.len(), 2);
     assert!(actual.iter().any(|symbol| matches!(symbol, Symbol::StateMember { script, state, .. } if script == "Leaf" && state == "Busy")));
+    let child_target = Symbol::Member {
+        namespace: folio_hir::MemberNamespace::Callable,
+        script: "Child".into(),
+        name: "Work".into(),
+    };
+    let inherited = crate::implementation_symbols(&view, &child_target);
+    assert_eq!(view.implementation_count(&child_target), 1);
+    assert!(
+        matches!(inherited.as_slice(), [Symbol::StateMember { script, .. }] if script == "Leaf")
+    );
     assert_eq!(crate::implementation_symbols(&view, &target), actual);
 }
 

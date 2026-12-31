@@ -1,9 +1,11 @@
 //! Constant evaluation is intentionally separate from runtime body execution.
 //! It produces a checked target literal, never a new source expression.
+use std::collections::{HashMap, VecDeque};
+
 use super::{
     super::{AnalysisCancelled, cancellation::checkpoint},
-    Access, Constant, ConstantValue as Value, Entry, Facts, Import, MemberInfo, MemberKind,
-    MemberNamespace, Part, Program, PropertyForm, Scope, SourceSpan, Symbol, Type, World,
+    Access, Constant, ConstantValue as Value, Entry, Facts, MemberInfo, MemberKind,
+    MemberNamespace, OwnerId, Part, Program, PropertyForm, Scope, SourceSpan, Symbol, Type, World,
     assignable, ast, check_type, display, internal, span,
 };
 
@@ -60,8 +62,11 @@ pub(super) fn evaluate(
         E::Binary {
             left, op, right, ..
         } => {
-            let left = evaluate(left, resolve)?;
-            let right = evaluate(right, resolve)?;
+            // Discover all forward references in one pass. A pending left
+            // operand must not hide dependencies in the right operand.
+            let left = evaluate(left, resolve);
+            let right = evaluate(right, resolve);
+            let (left, right) = (left?, right?);
             if matches!(left.ty, Type::Enum { .. }) || matches!(right.ty, Type::Enum { .. }) {
                 if left.ty != right.ty {
                     return None;
@@ -158,6 +163,18 @@ pub(super) fn combine_flags(left: &Constant, op: &str, right: &Constant) -> Opti
     Some(Constant::from(result.to_string()))
 }
 
+/// Locals shadow the first name in both Owner.Constant and Owner.Type.Variant.
+pub(super) fn qualifier_root(receiver: &ast::Expr) -> Option<&ast::Name> {
+    let root = match &receiver.kind {
+        ast::ExprKind::Member { receiver, .. } => receiver.as_ref(),
+        _ => receiver,
+    };
+    let ast::ExprKind::Name(name) = &root.kind else {
+        return None;
+    };
+    Some(name)
+}
+
 /// Resolve both an imported type and a fully qualified Owner.Type with the
 /// same visibility and binding rules in constant and executable expressions.
 pub(super) fn enumeration(
@@ -180,25 +197,25 @@ pub(super) fn enumeration(
         },
         _ => return None,
     };
-    let qualifier = owner.map(|q| match scope.imports.get(&q.text) {
-        Some(Import::Owner(alias)) => alias,
-        _ => &q.text,
-    });
-    let entry = world.value(scope, qualifier.map(String::as_str), &name.text)?;
+    let qualifier = match owner {
+        Some(q) => Some(world.qualifier(scope, &q.text)?),
+        None => None,
+    };
+    let entry = world.value(scope, qualifier, &name.text)?;
     if !matches!(entry.symbol, Symbol::Enum { .. }) {
         return None;
     }
     if let (Some(q), Some(owner)) = (owner, qualifier) {
         let binding = world.owner(owner)?;
         facts.record(
-            span(scope.span.file, q.range),
+            span(scope.file, q.range),
             binding.symbol,
-            Type::Script(owner.clone()),
+            Type::Script(owner.to_owned()),
             binding.definition,
             false,
         );
     }
-    facts.reference(span(scope.span.file, name.range), &entry);
+    facts.reference(span(scope.file, name.range), &entry);
     Some(entry)
 }
 
@@ -209,7 +226,18 @@ pub(super) fn resolve(
     qualifier: Option<&ast::Expr>,
     name: &ast::Name,
 ) -> Option<Folded> {
-    let file = scope.span.file;
+    resolve_waiting(world, scope, facts, qualifier, name, &mut |_, _| {})
+}
+
+fn resolve_waiting(
+    world: &World,
+    scope: &Scope,
+    facts: &mut Facts,
+    qualifier: Option<&ast::Expr>,
+    name: &ast::Name,
+    pending: &mut dyn FnMut(OwnerId, &str),
+) -> Option<Folded> {
+    let file = scope.file;
     let owner_name = if let Some(receiver) = qualifier {
         if let Some(enumeration) = enumeration(world, scope, facts, receiver) {
             let variant = world.variants(&enumeration.info.ty)?.get(&name.text)?;
@@ -225,23 +253,20 @@ pub(super) fn resolve(
         let ast::ExprKind::Name(qualifier) = &receiver.kind else {
             return None;
         };
-        let owner = match scope.imports.get(&qualifier.text) {
-            Some(Import::Owner(owner)) => owner,
-            _ => &qualifier.text,
-        };
+        let owner = world.qualifier(scope, &qualifier.text)?;
         let binding = world.owner(owner)?;
         facts.record(
             span(file, qualifier.range),
             binding.symbol,
-            Type::Script(owner.clone()),
+            Type::Script(owner.to_owned()),
             binding.definition,
             false,
         );
-        Some(owner.as_str())
+        Some(owner)
     } else {
         None
     };
-    let entry = world.value(scope, owner_name, &name.text)?;
+    let entry = world.lookup_value(scope, owner_name, &name.text, pending)?;
     if !entry.visible(&scope.owner) {
         return None;
     }
@@ -290,7 +315,7 @@ pub(super) fn initializer(
     ty: &Type,
 ) -> Option<Constant> {
     let at = span(part.file, expr.range);
-    let Some(value) = folded(world, &world.reed.scopes[part.scope], facts, expr) else {
+    let Some(value) = folded(world, part.scope(world), facts, expr) else {
         facts.error(
             at,
             "reed.constant-required",
@@ -301,15 +326,22 @@ pub(super) fn initializer(
     convert(world, value, ty, at, facts)
 }
 
+struct Pending<'a> {
+    part: Part<'a>,
+    name: &'a ast::Name,
+    expr: &'a ast::Expr,
+    access: Access,
+    declared: Option<Type>,
+    remaining: usize,
+}
+
 impl Program<'_> {
-    /// Pending constants are revisited only while a declaration was resolved.
-    /// Cycles and non-constant references therefore terminate without recursion.
-    pub(super) fn constants(
+    fn pending_constants(
         &self,
-        world: &mut World,
+        world: &World,
         facts: &mut Facts,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<(), AnalysisCancelled> {
+    ) -> Result<Vec<Option<Pending<'_>>>, AnalysisCancelled> {
         let mut pending = Vec::new();
         for &part in &self.parts {
             for member in &part.fragment.members {
@@ -319,6 +351,7 @@ impl Program<'_> {
                 if binding.kind != ast::BindingKind::Const {
                     continue;
                 }
+                checkpoint(cancelled)?;
                 let at = part.at(&member.name);
                 super::signatures::modifiers(
                     part,
@@ -343,52 +376,88 @@ impl Program<'_> {
                         "public constants need an explicit type",
                     );
                 }
-                let ty = binding.ty.as_ref().map(|node| {
-                    check_type(
-                        world,
-                        &world.reed.scopes[part.scope],
-                        part.file,
-                        node,
-                        facts,
-                    )
-                });
-                pending.push((part, &member.name, expr, access, ty));
+                let ty = binding
+                    .ty
+                    .as_ref()
+                    .map(|node| check_type(world, part.scope(world), part.file, node, facts));
+                pending.push(Some(Pending {
+                    part,
+                    name: &member.name,
+                    expr,
+                    access,
+                    declared: ty,
+                    remaining: 0,
+                }));
             }
         }
-        while !pending.is_empty() {
-            let before = pending.len();
-            let mut unresolved = Vec::new();
-            for (part, name, expr, access, declared) in pending {
-                checkpoint(cancelled)?;
-                let mut refs = Facts::default();
-                let Some(value) = folded(world, &world.reed.scopes[part.scope], &mut refs, expr)
-                else {
-                    unresolved.push((part, name, expr, access, declared));
-                    continue;
-                };
-                facts.merge(refs);
-                let at = part.at(name);
-                let ty = declared.unwrap_or_else(|| value.ty.clone());
-                if ty == Type::None {
-                    facts.error(
-                        at,
-                        "reed.type-required",
-                        "give this none constant a nullable reference type",
-                    );
-                    continue;
+        Ok(pending)
+    }
+
+    /// Evaluate each expression once, then at most once more when all its
+    /// forward references are available. Cycles stay pending without recursion.
+    pub(super) fn constants(
+        &self,
+        world: &mut World,
+        facts: &mut Facts,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), AnalysisCancelled> {
+        let mut pending = self.pending_constants(world, facts, cancelled)?;
+        let mut waiting = HashMap::<OwnerId, HashMap<String, Vec<usize>>>::new();
+        let mut ready = (0..pending.len()).collect::<VecDeque<_>>();
+        while let Some(index) = ready.pop_front() {
+            checkpoint(cancelled)?;
+            let mut job = pending[index].take().expect("queued constant");
+            let Pending {
+                part, name, expr, ..
+            } = job;
+            let scope = part.scope(world);
+            let mut refs = Facts::default();
+            let mut wait_for = |owner, member: &str| {
+                waiting
+                    .entry(owner)
+                    .or_default()
+                    .entry(member.into())
+                    .or_default()
+                    .push(index);
+                job.remaining += 1;
+            };
+            let value = evaluate(expr, &mut |qualifier, reference| {
+                resolve_waiting(world, scope, &mut refs, qualifier, reference, &mut wait_for)
+            });
+            let Some(value) = value else {
+                pending[index] = Some(job);
+                continue;
+            };
+            facts.merge(refs);
+            let at = part.at(name);
+            let ty = job.declared.unwrap_or_else(|| value.ty.clone());
+            if ty == Type::None {
+                facts.error(
+                    at,
+                    "reed.type-required",
+                    "give this none constant a nullable reference type",
+                );
+                continue;
+            }
+            let Some(value) = convert(world, value, &ty, span(part.file, expr.range), facts) else {
+                continue;
+            };
+            if declare(world, part, name, job.access, ty, value, facts)
+                && let Some(users) = waiting
+                    .get_mut(&part.owner)
+                    .and_then(|owner| owner.remove(&name.text))
+            {
+                for user in users {
+                    let dependent = pending[user].as_mut().expect("waiting constant");
+                    dependent.remaining -= 1;
+                    if dependent.remaining == 0 {
+                        ready.push_back(user);
+                    }
                 }
-                let Some(value) = convert(world, value, &ty, span(part.file, expr.range), facts)
-                else {
-                    continue;
-                };
-                declare(world, part, name, access, ty, value, facts);
-            }
-            pending = unresolved;
-            if before == pending.len() {
-                break;
             }
         }
-        for (part, name, ..) in pending {
+        for Pending { part, name, .. } in pending.into_iter().flatten() {
+            checkpoint(cancelled)?;
             facts.error(part.at(name),"reed.constant-required","constant contains a cycle, an inaccessible name or an unsupported constant expression");
         }
         Ok(())
@@ -403,7 +472,7 @@ fn declare(
     ty: Type,
     value: Constant,
     facts: &mut Facts,
-) {
+) -> bool {
     let at = part.at(name);
     let symbol = Symbol::Member {
         namespace: MemberNamespace::Variable,
@@ -429,7 +498,9 @@ fn declare(
             definition: Some(at),
         },
     };
-    if super::signatures::insert(world, part, None, entry, facts) {
-        facts.declare(at, symbol, ty);
+    if !super::signatures::insert(world, part, None, entry, facts) {
+        return false;
     }
+    facts.declare(at, symbol, ty);
+    true
 }

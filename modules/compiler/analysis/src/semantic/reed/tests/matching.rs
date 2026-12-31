@@ -93,6 +93,10 @@ fn invalid_cases_are_diagnosed_even_with_a_valid_fallback() {
             "match 1.0 { -0.0 | 0 => 1, _ => 3 }",
             "reed.duplicate-pattern",
         ),
+        (
+            r#"match "ok" { "OK" => 1, "ok" => 2, _ => 3 }"#,
+            "reed.duplicate-pattern",
+        ),
         ("match n { ok => 1, _ => 2 }", "reed.type-mismatch"),
         ("match n { 0 => false, _ => 2 }", "reed.branch-type"),
         ("match n { Next() => 1, _ => 2 }", "reed.match-pattern"),

@@ -72,12 +72,10 @@ pub fn project_plan(project: &ResolvedProject) -> Result<ProjectPlan, PlanError>
     let context = project.context();
     let target = context.target;
     let package = &metadata.root;
-    let mut scripts = Vec::new();
-    for selection in &metadata.scripts {
+    let roots = project.root_scripts();
+    let mut scripts = Vec::with_capacity(roots.len());
+    for selection in roots {
         let provider = &selection.selected;
-        if provider.package != *package {
-            continue;
-        }
         let path = provider
             .source_path
             .as_ref()

@@ -58,6 +58,7 @@ struct Binder<'a> {
     nodes: BodyNodes,
     facts: Facts,
     locals: BTreeMap<String, Local>,
+    scoped_locals: Vec<super::ScopedLocal>,
     declarations: Vec<DeclarationFact>,
     flow: Flow,
     /// Facts common to the condition's false edge and every break in this loop.
@@ -96,14 +97,21 @@ impl Program<'_> {
             let checked = if let Some(prior) = reuse.lookup(world, job, member, &source) {
                 prior
             } else {
-                Arc::new(check_body(view, world, member, job, cancelled)?)
+                let checked = Arc::new(check_body(view, world, member, job, cancelled)?);
+                reuse.retain(world, job, member, source, Arc::clone(&checked));
+                checked
             };
+            if !checked.locals.is_empty() {
+                job.part
+                    .scope_mut(world)
+                    .locals
+                    .insert(job.syntax.range().start, Arc::clone(&checked.locals));
+            }
             let mut body = checked.body.clone();
             body.member = job.id;
             script.bodies.push(body);
             script.declarations.extend_from_slice(&checked.declarations);
             facts.merge(checked.facts.clone());
-            reuse.retain(world, job, member, source, checked);
         }
         reuse.finish(world);
         for issue in facts.diagnostics.drain(..) {
@@ -163,6 +171,7 @@ fn check_body(
         },
         declarations: binder.declarations,
         facts: binder.facts,
+        locals: binder.scoped_locals.into(),
     })
 }
 
@@ -179,7 +188,7 @@ impl<'a> Binder<'a> {
         let extent = job.syntax.range();
         let mut this = Self {
             world,
-            scope: &world.reed.scopes[job.part.scope],
+            scope: job.part.scope(world),
             member,
             file,
             global: matches!(member.kind, HirMemberKind::Function { global: true, .. }),
@@ -187,6 +196,7 @@ impl<'a> Binder<'a> {
             nodes: BodyNodes::default(),
             facts: Facts::default(),
             locals: BTreeMap::new(),
+            scoped_locals: Vec::new(),
             declarations: Vec::new(),
             flow: Flow::default(),
             loop_exit: None,
@@ -233,14 +243,11 @@ impl<'a> Binder<'a> {
             definition: Some(d.span),
             declaration: true,
         };
-        self.facts.locals.push(super::ScopedLocal {
-            scope: span(
-                self.file,
-                TextRange {
-                    start,
-                    end: self.block_end,
-                },
-            ),
+        self.scoped_locals.push(super::ScopedLocal {
+            scope: TextRange {
+                start,
+                end: self.block_end,
+            },
             declaration: item.clone(),
             mutable: local.mutable,
         });

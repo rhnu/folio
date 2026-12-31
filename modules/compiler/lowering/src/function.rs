@@ -104,6 +104,7 @@ pub(super) struct FunctionLowerer<'a> {
     target: TargetProfile,
     function: Function,
     slots: Vec<Option<SlotId>>,
+    void_result: Option<SlotId>,
     shadowing_parameters: HashMap<String, usize>,
     used_names: BTreeSet<String>,
     instructions: Vec<Instruction>,
@@ -189,6 +190,7 @@ impl<'a> FunctionLowerer<'a> {
             target,
             function,
             slots: vec![None; body.locals.len()],
+            void_result: None,
             shadowing_parameters,
             used_names,
             instructions: Vec::new(),
@@ -380,6 +382,16 @@ impl<'a> FunctionLowerer<'a> {
                     .ok()?,
             });
             SlotId::Local(index)
+        } else if local.ty == Type::Void {
+            // A void call must have a destination, but Skyrim IR forbids
+            // reading it. The same slot can receive every such result.
+            if let Some(slot) = self.void_result {
+                slot
+            } else {
+                let slot = self.temp(&local.ty, local.span)?;
+                self.void_result = Some(slot);
+                slot
+            }
         } else {
             self.temp(&local.ty, local.span)?
         };

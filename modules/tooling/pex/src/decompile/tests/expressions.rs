@@ -118,6 +118,59 @@ fn generated_none_cast_to_reference_is_a_contextual_none_argument() {
 }
 
 #[test]
+fn none_keeps_the_declared_array_type_for_length_search_and_indexing() {
+    let mut file = empty_script();
+    let mut f = function(&mut file, "Read", "Int");
+    let array = local(&mut file, &mut f, "::temp0", "Int[]");
+    let result = local(&mut file, &mut f, "result", "Int");
+    f.instructions = vec![
+        op(Op::Assign, [array, Value::None]),
+        op(Op::ArrayLength, [result, array]),
+        op(Op::Assign, [array, Value::None]),
+        op(
+            Op::ArrayFindElement,
+            [array, result, Integer(5), Integer(0)],
+        ),
+        op(Op::Assign, [array, Value::None]),
+        op(Op::ArraySetElement, [array, Integer(1), Integer(3)]),
+        op(Op::Assign, [array, Value::None]),
+        op(Op::ArrayGetElement, [result, array, Integer(2)]),
+        op(Op::Return, [result]),
+    ];
+    let text = single(&mut file, f);
+    let receiver = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Int[] "))
+        .unwrap();
+    for suffix in [".Length", ".Find(5, 0)", "[1] = 3", "[2]"] {
+        assert!(text.contains(&format!("{receiver}{suffix}")), "{text}");
+    }
+}
+
+#[test]
+fn none_keeps_the_declared_script_type_for_property_access_and_calls() {
+    let mut file = empty_script();
+    let mut f = function(&mut file, "Update", "None");
+    let receiver = local(&mut file, &mut f, "::temp0", "Other");
+    let count = id(&mut file, "Count");
+    let run = id(&mut file, "Run");
+    f.instructions = vec![
+        op(Op::Cast, [receiver, Value::None]),
+        op(Op::PropSet, [count, receiver, Integer(1)]),
+        op(Op::Cast, [receiver, Value::None]),
+        PexInstruction::new_variadic(Op::CallMethod, vec![run, receiver, Value::None], vec![])
+            .unwrap(),
+    ];
+    let text = single(&mut file, f);
+    let receiver = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Other "))
+        .unwrap();
+    assert!(text.contains(&format!("{receiver}.Count = 1")), "{text}");
+    assert!(text.contains(&format!("{receiver}.Run()")), "{text}");
+}
+
+#[test]
 fn array_creation_and_search_keep_start_index_and_element_type() {
     let mut file = empty_script();
     let mut f = function(&mut file, "Index", "Int");

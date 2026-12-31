@@ -172,7 +172,7 @@ pub(super) fn declared_scripts(
     bundle: &DeclarationBundle,
     carrier: &str,
     pex_paths: Option<&[String]>,
-) -> Vec<DeclaredScript> {
+) -> Arc<[DeclaredScript]> {
     bundle
         .scripts
         .iter()

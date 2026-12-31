@@ -15,11 +15,9 @@ fn language(text: &str, needle: &str) -> (Hover, TextRange) {
 }
 
 fn help_at(text: &str, byte: usize) -> Option<(Hover, TextRange)> {
-    crate::ExternalSource::psc("Example", text.into()).hover(
-        &project(&[]),
-        byte,
-        PapyrusDialect::Skyrim,
-    )
+    let view = project(&[]);
+    view.psc_document("Example", text.into(), PapyrusDialect::Skyrim)
+        .hover(&view, byte)
 }
 
 #[test]

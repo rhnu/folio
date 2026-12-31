@@ -105,6 +105,9 @@ fn rejects_reserved_names_in_every_declaration_position() {
         "ScriptName Sample\nFunction Return() Native\n",
         "ScriptName Sample\nEvent Self() Native\n",
         "ScriptName Sample\nFunction Run(Int as) Native\n",
+        "ScriptName Sample\nFunction Run()\nInt As = 1\nEndFunction\n",
+        "ScriptName Sample\nFunction Run()\nLength As Int\nEndFunction\n",
+        "ScriptName Sample\nvalue As Sample\n",
         "ScriptName Sample\nFunction Run()\nInt lEnGtH\nEndFunction\n",
         "ScriptName Sample\nLength x\n",
     ] {
@@ -114,6 +117,22 @@ fn rejects_reserved_names_in_every_declaration_position() {
         "ScriptName Sample Hidden\nInt Conditional\nFunction Run(Int value)\nInt size = values.Length\nEndFunction\n",
     );
     assert!(valid.errors.is_empty(), "{:?}", valid.errors);
+}
+
+#[test]
+fn casts_and_array_allocations_can_start_call_statements() {
+    let result = parsed(
+        "ScriptName Sample\nInt Function Ping() Native\nFunction Run(Sample value)\n value As Sample.Ping()\n Self aS Sample.Ping()\n New Int[2].Find(0)\nEndFunction\n",
+    );
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(
+        result
+            .syntax()
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::CallExpr)
+            .count(),
+        3
+    );
 }
 
 #[test]

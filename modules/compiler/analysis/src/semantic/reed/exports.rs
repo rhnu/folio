@@ -37,7 +37,7 @@ pub(super) fn project(world: &mut World) {
         if unit.module {
             continue;
         }
-        let Some(script) = world.scripts.get_mut(&key(name)) else {
+        let Some(script) = world.scripts.sources.get_mut(&key(name)) else {
             continue;
         };
         let script = Arc::make_mut(script);

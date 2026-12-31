@@ -199,8 +199,7 @@ impl Program<'_> {
                 checkpoint(cancelled)?;
                 let access = visibility(part, member, facts);
                 let at = part.at(&member.name);
-                let target =
-                    check_type(world, &world.reed.scopes[part.scope], part.file, ty, facts);
+                let target = check_type(world, part.scope(world), part.file, ty, facts);
                 let form = Type::Script("Form".into());
                 if target != Type::Error
                     && (!matches!(target, Type::Script(_)) || !assignable(world, &target, &form))

@@ -33,6 +33,8 @@ pub(super) struct AnalyzedUnit {
     revision: folio_source::Revision,
     pub script: Arc<Script>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Successful Papyrus bodies share their lookup dependencies across edits.
+    dependencies: std::sync::OnceLock<Arc<BTreeSet<String>>>,
 }
 
 mod index;
@@ -171,10 +173,31 @@ impl MemberTable {
 #[derive(Default)]
 struct World {
     reed: reed::Catalog,
-    scripts: BTreeMap<String, Arc<ScriptInfo>>,
+    scripts: ScriptTable,
     /// A parameter, accessor or duplicate can carry the diagnostic for the
     /// declaration retained during recovery by either frontend.
     signature_owners: HashMap<SourceSpan, SourceSpan>,
+}
+
+/// Only source signatures belong to this generation. A replacement member can
+/// shadow an SDK entry here without mutating the shared declaration index.
+#[derive(Default)]
+struct ScriptTable {
+    sources: BTreeMap<String, Arc<ScriptInfo>>,
+    external: Arc<ExternalDeclarations>,
+}
+
+impl World {
+    fn new(external: &Arc<ExternalDeclarations>) -> Self {
+        Self {
+            reed: reed::Catalog::default(),
+            scripts: ScriptTable {
+                sources: BTreeMap::new(),
+                external: Arc::clone(external),
+            },
+            signature_owners: HashMap::new(),
+        }
+    }
 }
 
 fn key(name: &str) -> String { name.to_ascii_lowercase() }
@@ -309,7 +332,7 @@ fn collect_signatures<'a>(
         diagnostics: BTreeMap::new(),
         project_diagnostics: Vec::new(),
     };
-    let mut world = World::default();
+    let mut world = World::new(&view.external_declarations);
     let mut roots = BTreeMap::new();
     collect_source_scripts(view, cancelled, &mut analysis, &mut world, &mut roots)?;
     let mut program =
@@ -317,7 +340,6 @@ fn collect_signatures<'a>(
     for (&owner, name) in &roots {
         analysis.index.scripts.insert(name.clone(), owner);
     }
-    collect_external_scripts(view, cancelled, &mut analysis, &mut world)?;
     collect_source_members(view, cancelled, &mut analysis, &mut world, &roots)?;
     program.signatures(&mut analysis, &mut world, cancelled)?;
     Ok(Signatures {
@@ -344,13 +366,10 @@ pub(super) fn analyze_with_cancel(
     let mut reusable = reuse::reusable_units(view, &analysis, &mut world, &roots, cancelled)?;
     let pending = reuse::pending_units(&roots, &reusable, &mut analysis, cancelled)?;
     export_inherited_members(&mut analysis, &world, &pending, cancelled)?;
-    if !view.external_declarations.entries.is_empty() {
-        analysis.project_diagnostics.extend(
-            view.external_declarations
-                .validate_world(&world, &roots, cancelled)?
-                .iter()
-                .cloned(),
-        );
+    if !view.external_declarations.bundles.is_empty() {
+        analysis
+            .project_diagnostics
+            .extend(world.validate_external(cancelled)?.iter().cloned());
     }
     validate_world(&world, &mut analysis, &pending, cancelled)?;
     for (&owner, script_key) in pending.iter() {
@@ -383,7 +402,7 @@ pub(super) fn analyze_with_cancel(
     tracing::debug!(
         elapsed_us = started.elapsed().as_micros(),
         units = analysis.units.len(),
-        external_scripts = world.scripts.len() - roots.len(),
+        external_scripts = world.scripts.external.len(),
         "semantic analysis complete"
     );
     let mut units = BTreeMap::new();
@@ -403,6 +422,7 @@ pub(super) fn analyze_with_cancel(
                 })
                 .map_or_else(|| Arc::new(result.script), |old| Arc::clone(&old.script)),
             diagnostics: result.diagnostics,
+            dependencies: std::sync::OnceLock::new(),
         });
         analysis.index.register(owner, &unit.script);
         for issue in &unit.diagnostics {
@@ -434,7 +454,7 @@ mod pipeline;
 mod reed;
 mod reuse;
 use exports::{export_inherited_members, export_referenced_members};
-use pipeline::{collect_external_scripts, collect_source_members, collect_source_scripts};
+use pipeline::{collect_source_members, collect_source_scripts};
 
 #[derive(Clone)]
 struct Local {
@@ -474,7 +494,7 @@ mod editor;
 mod file;
 mod scope;
 mod world;
-use contracts::{validate_external_defaults, validate_external_world, validate_world};
+use contracts::{validate_external_defaults, validate_external_script, validate_world};
 pub(super) use editor::completion_candidates;
 use file::analyze_file;
 use world::{

@@ -253,6 +253,13 @@ fn pattern_value(value: &Value, subject: &Type) -> Value {
     match value {
         Value::Int(n) if *subject == Type::Float => Value::FloatBits((*n as f32).to_bits()),
         Value::FloatBits(bits) if *bits == (-0f32).to_bits() => Value::FloatBits(0),
+        // Skyrim compares strings without regard to ASCII case. Preserve the
+        // source spelling in the literal and normalize only the coverage key.
+        Value::String(text)
+            if *subject == Type::String && text.bytes().any(|b| b.is_ascii_uppercase()) =>
+        {
+            Value::String(text.to_ascii_lowercase().into())
+        },
         other => other.clone(),
     }
 }

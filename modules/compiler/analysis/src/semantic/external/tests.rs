@@ -17,6 +17,30 @@ fn with_external(scripts: &str) -> AnalysisHost {
 }
 
 #[test]
+fn a_source_can_hide_and_release_an_invalid_external_signature_across_views() {
+    let mut host = with_external(r#"{"name":"Api","parent":"Absent"}"#);
+    let initial = host.view();
+    let file = FileId(0);
+    host.upsert(
+        file,
+        Revision(1),
+        "ScriptName API\n".into(),
+        PapyrusDialect::Skyrim,
+    )
+    .unwrap();
+    let shadowed = host.view();
+    let conflicts = shadowed.project_diagnostics();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].code, "semantic.duplicate-script");
+    host.remove(file, Revision(2)).unwrap();
+    let restored = host.view().project_diagnostics();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].code, "semantic.unknown-parent");
+    assert_eq!(initial.project_diagnostics(), restored);
+    assert_eq!(shadowed.project_diagnostics(), conflicts);
+}
+
+#[test]
 fn unicode_case_mapping_does_not_turn_an_unrelated_api_into_an_ascii_type() {
     let mut host = with_external(r#"{"name":"\u212a"}"#);
     host.upsert(
@@ -67,31 +91,23 @@ fn cancelled_external_state_validation_retries_without_partial_diagnostics() {
         r#"{{"name":"Api","states":[{{"name":"Busy","members":[{methods}]}}]}}"#
     ));
     let view = host.view();
-    let external = &view.external_declarations;
-    let world = World {
-        scripts: BTreeMap::from([("api".into(), Arc::clone(&external.entries[0].info))]),
-        ..World::default()
-    };
+    let world = World::new(&view.external_declarations);
     // A single project entry must still yield during its state-member checks.
     let polls = Cell::new(0);
-    let interrupted = external.validate_world(&world, &BTreeMap::new(), &|| {
+    let interrupted = world.validate_external(&|| {
         polls.set(polls.get() + 1);
         polls.get() >= 4
     });
     assert!(matches!(interrupted, Err(AnalysisCancelled)));
 
-    let retried = external
-        .validate_world(&world, &BTreeMap::new(), &|| false)
-        .unwrap();
+    let retried = world.validate_external(&|| false).unwrap();
     assert_eq!(retried.len(), 256);
     assert!(
         retried
             .iter()
             .all(|issue| issue.code == "semantic.state-contract")
     );
-    let cached = external
-        .validate_world(&world, &BTreeMap::new(), &|| false)
-        .unwrap();
+    let cached = world.validate_external(&|| false).unwrap();
     assert!(Arc::ptr_eq(&retried, &cached));
 }
 
@@ -213,10 +229,7 @@ fn body_and_member_changes_reuse_external_validation_but_source_headers_invalida
     )
     .unwrap();
     let first = host.view();
-    let initial = first
-        .external_declarations
-        .validate_world(&first.semantic().world, &first.semantic().roots, &|| false)
-        .unwrap();
+    let initial = first.semantic().world.validate_external(&|| false).unwrap();
     assert!(initial.is_empty());
     host.upsert(
         file,
@@ -227,10 +240,9 @@ fn body_and_member_changes_reuse_external_validation_but_source_headers_invalida
     .unwrap();
     let second = host.view();
     let reused = second
-        .external_declarations
-        .validate_world(&second.semantic().world, &second.semantic().roots, &|| {
-            false
-        })
+        .semantic()
+        .world
+        .validate_external(&|| false)
         .unwrap();
     assert!(Arc::ptr_eq(&initial, &reused));
     host.upsert(
@@ -241,10 +253,7 @@ fn body_and_member_changes_reuse_external_validation_but_source_headers_invalida
     )
     .unwrap();
     let third = host.view();
-    let changed = third
-        .external_declarations
-        .validate_world(&third.semantic().world, &third.semantic().roots, &|| false)
-        .unwrap();
+    let changed = third.semantic().world.validate_external(&|| false).unwrap();
     assert!(
         changed
             .iter()

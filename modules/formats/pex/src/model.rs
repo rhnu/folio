@@ -1,4 +1,7 @@
-use super::{HashMap, PexInstruction, PexTarget, PexValue, PexVersion, PexWriteError, ensure_u16};
+use super::{
+    HashMap, PexInstruction, PexLayout, PexTarget, PexTextField, PexValue, PexVersion,
+    PexWriteError, ensure_u16,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PexStringId(u16);
@@ -144,12 +147,59 @@ impl PexDebugFunctionType {
     }
 }
 
+/// Display text can identify several encodings. Keep the common case to one
+/// ID per string and only allocate alternate lists for actual duplicates.
+#[derive(Debug, Clone, Default)]
+struct StringLookup {
+    preferred: HashMap<String, PexStringId>,
+    others: HashMap<String, Vec<PexStringId>>,
+}
+
+impl StringLookup {
+    fn new(strings: &[String]) -> Self {
+        let mut lookup = Self::default();
+        lookup.preferred.reserve(strings.len());
+        for (index, text) in (0u16..).zip(strings) {
+            lookup.insert(text, PexStringId::new(index));
+        }
+        lookup
+    }
+
+    fn insert(&mut self, text: &str, id: PexStringId) {
+        if let Some(previous) = self.preferred.insert(text.to_owned(), id) {
+            self.others
+                .entry(text.to_owned())
+                .or_default()
+                .push(previous);
+        }
+    }
+
+    fn utf8(&mut self, text: &str, layout: &PexLayout) -> Option<PexStringId> {
+        let preferred = self.preferred.get_mut(text)?;
+        // The layout is editable independently of the table. Recheck the
+        // selected ID and promote a matching alternate for subsequent lookups.
+        let matches =
+            |id| layout.encoded_text(PexTextField::String(id).slot(), text) == text.as_bytes();
+        if layout.has_legacy_text() && !matches(*preferred) {
+            let other = self
+                .others
+                .get_mut(text)?
+                .iter_mut()
+                .rev()
+                .find(|id| matches(**id))?;
+            std::mem::swap(preferred, other);
+        }
+        Some(*preferred)
+    }
+}
+
 /// In-memory PEX file model for Skyrim-family PEX files.
 #[derive(Debug, Clone)]
 pub struct PexFile {
     pub(crate) header: PexHeader,
     pub(crate) strings: Vec<String>,
-    pub(crate) string_lookup: HashMap<String, PexStringId>,
+    // Read-only inspection and declaration extraction need no reverse index.
+    string_lookup: Option<StringLookup>,
     /// Encoding choices omitted from the executable model.
     pub layout: super::PexLayout,
     pub(crate) incomplete: bool,
@@ -176,7 +226,7 @@ impl PexFile {
         Self {
             header,
             strings: Vec::new(),
-            string_lookup: HashMap::new(),
+            string_lookup: None,
             layout: super::PexLayout::default(),
             incomplete: false,
             debug_info: None,
@@ -192,15 +242,25 @@ impl PexFile {
     /// Whether all structural boundaries and references were decoded.
     pub const fn is_complete(&self) -> bool { !self.incomplete }
 
+    /// Reuse an entry only when its preserved bytes match the supplied UTF-8.
     /// # Errors
-    /// Returns an error if the string or the resulting string table exceeds PEX limits.
+    /// Rejects format limits and a conflicting layout for the new entry.
     pub fn intern(&mut self, text: impl AsRef<str>) -> Result<PexStringId, PexWriteError> {
         let text = text.as_ref();
-        if let Some(id) = self.string_lookup.get(text) {
+        let lookup = self
+            .string_lookup
+            .get_or_insert_with(|| StringLookup::new(&self.strings));
+        if let Some(id) = lookup.utf8(text, &self.layout) {
             tracing::trace!(id = id.index(), "reusing PEX string");
-            return Ok(*id);
+            return Ok(id);
         }
-
+        if self.layout.has_legacy_text()
+            && self.layout.encoded_text(3 + self.strings.len(), text) != text.as_bytes()
+        {
+            return Err(PexWriteError::LayoutConflict(
+                "new string slot requires a different encoding",
+            ));
+        }
         self.push_string(text)
     }
 
@@ -220,7 +280,9 @@ impl PexFile {
 
         let id = PexStringId::new(ensure_u16("string table", self.strings.len())?);
         tracing::trace!(id = id.index(), len = text.len(), "appended PEX string");
-        self.string_lookup.insert(text.clone(), id);
+        if let Some(lookup) = &mut self.string_lookup {
+            lookup.insert(&text, id);
+        }
         self.strings.push(text);
         Ok(id)
     }

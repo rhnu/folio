@@ -1,12 +1,12 @@
 //! Source and portable declarations share one presentation and virtual source format.
-use std::{collections::HashMap, fmt::Write, sync::Arc};
+use std::fmt::Write;
 
 use folio_format_declarations::{Member, MemberData, Parameter, PropertyAccess};
-use folio_hir::{ParameterDefault, SourceLanguage, Symbol, SymbolKey, Type};
-use folio_papyrus::SyntaxKind;
-use folio_source::{LineIndex, TextRange};
+use folio_hir::{ParameterDefault, SourceLanguage, Symbol, Type};
+use folio_papyrus::{PapyrusDialect, SyntaxKind};
+use folio_source::TextRange;
 
-use crate::{Hover, IdeSnapshot, symbols};
+use crate::{DeclarationDocument, Hover, IdeSnapshot, symbols};
 
 pub fn hover_symbol(view: &IdeSnapshot, symbol: &Symbol) -> Option<Hover> {
     if let Symbol::Intrinsic { name } = symbol {
@@ -411,65 +411,11 @@ fn member_declaration(member: &Member) -> String {
     declaration
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DeclarationDocument {
-    pub text: Arc<str>,
-    pub declarations: Vec<(Symbol, TextRange)>,
-    ranges: HashMap<SymbolKey, Option<TextRange>>,
-    lines: Arc<LineIndex>,
-}
-
-impl DeclarationDocument {
-    pub(crate) fn new(text: Arc<str>, declarations: Vec<(Symbol, TextRange)>) -> Self {
-        let mut ranges = HashMap::with_capacity(declarations.len());
-        for (symbol, range) in &declarations {
-            // A duplicated declaration in an edited dependency has no unique target.
-            ranges
-                .entry(SymbolKey::new(symbol))
-                .and_modify(|value| *value = None)
-                .or_insert(Some(*range));
-        }
-        let lines = Arc::new(LineIndex::from_arc(Arc::clone(&text)));
-        Self {
-            text,
-            declarations,
-            ranges,
-            lines,
-        }
-    }
-
-    pub(crate) fn span(&self, symbol: &Symbol) -> Option<TextRange> {
-        let key = match symbol {
-            Symbol::ParentReceiver { script } => SymbolKey::new(&Symbol::Script(script.clone())),
-            _ => SymbolKey::new(symbol),
-        };
-        self.ranges.get(&key).copied().flatten()
-    }
-
-    pub fn declaration_range(
-        &self,
-        symbol: &Symbol,
-        encoding: crate::PositionEncoding,
-    ) -> Option<crate::Range> {
-        let range = self.span(symbol)?;
-        crate::PositionIndex {
-            text: &self.text,
-            lines: Arc::clone(&self.lines),
-        }
-        .range(range, encoding)
-    }
-}
-
-/// Virtual documents are shared by requests against the same selected declarations.
-pub fn declaration_document(
-    view: &IdeSnapshot,
-    script_name: &str,
-) -> Option<Arc<DeclarationDocument>> {
-    view.api_document(script_name)
-}
-
 /// Render only recovered API facts; the virtual document contains no invented bodies.
-pub(crate) fn render_document(script: &folio_format_declarations::Script) -> DeclarationDocument {
+pub(crate) fn render_document(
+    script: &folio_format_declarations::Script,
+    dialect: PapyrusDialect,
+) -> DeclarationDocument {
     let mut declarations = vec![(
         Symbol::Script(script.name.clone()),
         TextRange {
@@ -520,7 +466,7 @@ pub(crate) fn render_document(script: &folio_format_declarations::Script) -> Dec
         }
         text.push_str("EndState\n\n");
     }
-    DeclarationDocument::new(text.into(), declarations)
+    DeclarationDocument::new(text.into(), declarations, dialect)
 }
 
 fn append_documentation(text: &mut String, documentation: Option<&str>) {

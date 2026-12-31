@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 use folio_format_declarations::{
     Member, MemberData, MemberKind, ParameterDefault, PropertyAccess, Script,
 };
-use folio_format_pex::{PexFile, PexFunction, PexObject, PexStringId, PexValue, PexVariable};
+use folio_format_pex::{
+    PexFile, PexFunction, PexObject, PexOpcode, PexStringId, PexValue, PexVariable,
+};
 use folio_profiles::{FlagScope, TargetAbi};
 
 use super::{Declarations, SKYRIM};
@@ -80,6 +82,7 @@ pub(super) struct Context<'a> {
     // Ambiguous storage only invalidates declarations and bodies using it.
     fields: HashMap<String, Option<Field<'a>>>,
     properties: HashSet<String>,
+    callables: HashSet<String>,
     pub declaration: Option<&'a ScriptIndex<'a>>,
     pub ambiguous_declarations: Vec<&'a str>,
     parents: Vec<&'a ScriptIndex<'a>>,
@@ -157,6 +160,14 @@ impl<'a> Context<'a> {
                 .and_modify(|value| *value = None)
                 .or_insert(field);
         }
+        let callables = object
+            .states
+            .iter()
+            .filter(|state| file.resolve_string(state.name) == Some(""))
+            .flat_map(|state| &state.functions)
+            .filter_map(|function| file.resolve_string(function.name))
+            .map(str::to_ascii_lowercase)
+            .collect();
         let mut flags = HashMap::new();
         for flag in &file.user_flags {
             let name = string(file, flag.name)?;
@@ -172,6 +183,7 @@ impl<'a> Context<'a> {
             parent,
             fields,
             properties,
+            callables,
             declaration,
             ambiguous_declarations,
             parents,
@@ -200,6 +212,22 @@ impl<'a> Context<'a> {
                 .or_else(|| parent.properties.get(key))
                 .copied()
         })
+    }
+
+    /// A script qualifier is looked up after ordinary members. Named-state
+    /// implementations participate in direct calls only, never as receivers.
+    fn shadows_script(&self, key: &str) -> bool {
+        self.fields
+            .get(key)
+            .is_some_and(|field| field.is_none_or(|f| !f.auto))
+            || self.properties.contains(key)
+            || self.callables.contains(key)
+            || TargetAbi::SkyrimSe.is_state_method(key)
+            || self.parents.iter().any(|parent| {
+                parent.fields.contains_key(key)
+                    || parent.properties.contains_key(key)
+                    || parent.callables.contains_key(key)
+            })
     }
 
     /// Papyrus resolves both a bare name and Self.name to a field first.
@@ -428,8 +456,8 @@ pub(super) fn literal(file: &PexFile, value: PexValue) -> Result<String, String>
     })
 }
 
-/// Only frame storage can use generated source aliases. A persistent field's
-/// spelling may already be present in a save, and must never be silently changed.
+/// Locals and anonymous parameters can use generated source aliases. Persistent
+/// fields and known parameter labels must retain their source names.
 pub(super) struct Slot {
     pub name: String,
     pub ty: String,
@@ -462,17 +490,8 @@ impl<'a> Frame<'a> {
             by_key: HashMap::new(),
             reserved: HashSet::new(),
         };
-        for (index, parameter) in function.parameters.iter().enumerate() {
-            let raw = context.text(parameter.name)?;
-            let decoded = TargetAbi::SkyrimSe.parameter_name(index, raw);
-            let ty = source_type(context.text(parameter.type_name)?)?;
-            let preferred = if SKYRIM.is_identifier(decoded) {
-                decoded.to_owned()
-            } else {
-                format!("arg{index}")
-            };
-            frame.insert(raw, &preferred, ty, false)?;
-        }
+        frame.reserve_qualifiers()?;
+        frame.parameters()?;
         for (index, local) in function.locals.iter().enumerate() {
             let raw = context.text(local.name)?;
             let name = raw.to_ascii_lowercase();
@@ -495,12 +514,68 @@ impl<'a> Frame<'a> {
             } else {
                 format!("local{index}")
             };
-            frame.insert(raw, &preferred, spelling, temporary)?;
+            let name = frame.reserve(&preferred);
+            frame.insert(raw, name, spelling, temporary)?;
         }
         if !context.parent.is_empty() {
             frame.collect_inherited()?;
         }
         Ok(frame)
+    }
+
+    /// All recovered locals are declared at function entry. Reserve script
+    /// names even if a local originally lived in a disjoint lexical scope.
+    fn reserve_qualifiers(&mut self) -> Result<(), String> {
+        for instruction in &self.function.instructions {
+            if instruction.opcode == PexOpcode::CallStatic
+                && let Some(PexValue::Identifier(id)) = instruction.arguments.first()
+            {
+                let name = self.context.text(*id)?;
+                let key = name.to_ascii_lowercase();
+                if self.reserved.contains(&key) {
+                    continue;
+                }
+                if self.context.shadows_script(&key) {
+                    return Err(format!("a member shadows static call qualifier {name:?}"));
+                }
+                self.reserved.insert(key);
+            }
+        }
+        Ok(())
+    }
+
+    fn parameters(&mut self) -> Result<(), String> {
+        // Claim known labels before generating any positional alias. Renaming
+        // one of these labels would redirect or break named arguments.
+        let mut parameters = Vec::with_capacity(self.function.parameters.len());
+        for (index, parameter) in self.function.parameters.iter().enumerate() {
+            let raw = self.context.text(parameter.name)?;
+            let decoded = TargetAbi::SkyrimSe.parameter_name(index, raw);
+            let ty = source_type(self.context.text(parameter.type_name)?)?;
+            let label = SKYRIM.is_identifier(decoded).then_some(decoded);
+            if let Some(name) = label
+                && !self.reserved.insert(name.to_ascii_lowercase())
+            {
+                return Err(format!(
+                    "parameter {name:?} conflicts with a static call qualifier or another parameter"
+                ));
+            }
+            parameters.push((raw, label, ty));
+        }
+        for (index, (raw, label, ty)) in parameters.into_iter().enumerate() {
+            let name = label.map_or_else(|| self.reserve(&format!("arg{index}")), str::to_owned);
+            self.insert(raw, name, ty, false)?;
+        }
+        Ok(())
+    }
+
+    /// A decoded parameter can shadow an object slot in the recovered PSC.
+    pub fn field_name(&self, name: &str) -> String {
+        if self.reserved.contains(&name.to_ascii_lowercase()) {
+            format!("Self.{name}")
+        } else {
+            name.to_owned()
+        }
     }
 
     /// Inherited Auto storage is omitted from a child's variable table.
@@ -565,7 +640,7 @@ impl<'a> Frame<'a> {
     fn insert(
         &mut self,
         raw: &str,
-        preferred: &str,
+        name: String,
         ty: String,
         temporary: bool,
     ) -> Result<(), String> {
@@ -574,7 +649,6 @@ impl<'a> Frame<'a> {
         if self.by_key.insert(key, id).is_some() {
             return Err(format!("ambiguous frame slot {raw:?}"));
         }
-        let name = self.reserve(preferred);
         if !temporary && !is_void(&ty) && name != raw {
             self.original_names.push((raw.to_owned(), name.clone()));
         }

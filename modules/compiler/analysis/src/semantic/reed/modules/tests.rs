@@ -118,6 +118,7 @@ fn add(
             id: OwnerId { file, ordinal: 0 },
             module: policy.is_some(),
             names: Names::default(),
+            runtime: HashMap::new(),
             inferred: HashMap::new(),
             span: SourceSpan {
                 file,

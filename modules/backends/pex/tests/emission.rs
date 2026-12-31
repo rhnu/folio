@@ -5,7 +5,7 @@ use folio_skyrim_ir::{
     BasicBlock, BlockId, Function, FunctionOrigin, Instruction, Local, Op, Script, SlotId,
     Terminator, Type, Value, Variable,
 };
-use folio_source::{FileId, SourceSpan, TextRange};
+use folio_source::{FileId, LineIndex, SourceSpan, TextRange};
 
 fn source(start: usize) -> SourceSpan {
     SourceSpan {
@@ -122,9 +122,9 @@ fn emits_branch_relative_to_instruction_and_state_runtime() {
 fn emits_debug_lines_for_source_instructions() {
     let mut options = EmissionOptions {
         debug_info: true,
+        source_lines: Some((FileId(1), std::sync::Arc::new(LineIndex::new("a\nb\n")))),
         ..EmissionOptions::default()
     };
-    options.source_text.insert(FileId(1), "a\nb\n".into());
     let mut script = script(vec![]);
     script.functions.last_mut().unwrap().blocks[0].source = source(2);
     let bytes = emit(&script, &options).unwrap();

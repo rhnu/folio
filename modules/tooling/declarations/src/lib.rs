@@ -125,11 +125,7 @@ pub fn generate_validated(
         digest_input(&mut digest, input.path, input.text.as_bytes());
         scripts.push(extract(input, options.dialect)?);
     }
-    scripts.sort_by(|a, b| {
-        a.name
-            .to_ascii_lowercase()
-            .cmp(&b.name.to_ascii_lowercase())
-    });
+    scripts.sort_by_cached_key(|script| script.name.to_ascii_lowercase());
     let bundle = options.bundle(digest.finalize(), scripts)?;
     tracing::info!(source = %bundle.origin.source, scripts = bundle.scripts.len(), "generated declarations");
     Ok(bundle)

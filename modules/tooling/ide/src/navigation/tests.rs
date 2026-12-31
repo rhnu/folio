@@ -96,11 +96,22 @@ fn types_and_inheritance_are_semantic_script_references() {
 #[test]
 fn parameter_references_include_named_argument_labels() {
     let text = "Scriptname Example\nFunction Work(Int amount)\n Int result = amount\nEndFunction\nFunction Use()\n Work(amount=1)\nEndFunction\n";
-    let view = project(&[("Example", text)]);
-    let file = file(&view, "Example");
+    let caller = "Scriptname Client\nExample Property Owner Auto\nFunction Run(Int amount)\n Owner.Work(AMOUNT=amount)\nEndFunction\n";
+    let view = project(&[("Example", text), ("Client", caller)]);
+    let provider = file(&view, "Example");
+    let client = file(&view, "Client");
+    let at = text.find("amount").unwrap();
+    let parameter = symbol_at(&view, provider, at).unwrap();
+    assert_eq!(view.reference_count(&parameter.symbol), 3);
+    let spans = references(&view, provider, at, true);
+    assert_eq!(spans.len(), 4);
     assert_eq!(
-        references(&view, file, text.find("amount").unwrap(), true).len(),
-        3
+        references(&view, client, caller.find("AMOUNT").unwrap(), true),
+        spans
+    );
+    assert_eq!(
+        references(&view, client, caller.find("amount").unwrap(), false).len(),
+        1
     );
 }
 
@@ -128,7 +139,7 @@ fn script_occurrences_preserve_identifier_ranges_and_skip_unknown_types() {
 #[test]
 fn selected_external_descendants_and_state_implementations_are_included() {
     use folio_format_declarations::{DeclarationBundle, Member, MemberData, Origin, Script, State};
-    let text = "Scriptname Base\nFunction Work()\nEndFunction\nInt Property Count Auto\nFunction Utility() Global\nEndFunction\n";
+    let text = "Scriptname Base\nEvent Work()\nEndEvent\nFunction Notify()\nEndFunction\nInt Property Count Auto\nFunction Utility() Global\nEndFunction\n";
     let mut view = project(&[("Base", text)]);
     let member = |name: &str, global| Member {
         name: name.into(),
@@ -150,6 +161,13 @@ fn selected_external_descendants_and_state_implementations_are_included() {
         imports: Vec::new(),
         members: vec![
             member("Work", false),
+            Member {
+                data: MemberData::Event {
+                    native: true,
+                    parameters: Vec::new(),
+                },
+                ..member("Notify", false)
+            },
             member("Count", false),
             member("Utility", false),
         ],
@@ -188,18 +206,16 @@ fn selected_external_descendants_and_state_implementations_are_included() {
         implementation_symbols(&view, &Symbol::Script("Base".into())),
         vec![Symbol::Script("ExternalChild".into())]
     );
-    assert_eq!(
-        implementation_symbols(
-            &view,
-            &Symbol::Member {
-                namespace: folio_hir::MemberNamespace::Callable,
-                script: "Base".into(),
-                name: "Work".into()
-            }
-        )
-        .len(),
-        2
-    );
+    // Dependencies can implement an event with a void function and vice versa.
+    for (name, count) in [("Work", 2), ("Notify", 1)] {
+        let target = Symbol::Member {
+            namespace: folio_hir::MemberNamespace::Callable,
+            script: "Base".into(),
+            name: name.into(),
+        };
+        assert_eq!(view.implementation_count(&target), count);
+        assert_eq!(implementation_symbols(&view, &target).len(), count);
+    }
     for name in ["Count", "Utility"] {
         assert_eq!(
             implementation_symbols(

@@ -308,7 +308,7 @@ fn generated_state_methods_require_the_exact_behavior() {
 }
 
 #[test]
-fn positional_parameter_aliases_do_not_collide_with_other_slots() {
+fn positional_parameter_aliases_preserve_later_named_arguments() {
     let mut file = empty_script();
     let mut f = function(&mut file, "Sum", "Int");
     let alias = parameter(&mut file, &mut f, "::not_a_name", "Int");
@@ -316,7 +316,101 @@ fn positional_parameter_aliases_do_not_collide_with_other_slots() {
     let sum = local(&mut file, &mut f, "::temp0", "Int");
     f.instructions = vec![op(Op::IAdd, [sum, alias, valid]), op(Op::Return, [sum])];
     let text = single(&mut file, f);
-    assert!(text.contains("Return arg0 + arg0_2"), "{text}");
+    let generated = text
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("Int Function Sum(Int ")?
+                .strip_suffix(", Int arg0)")
+        })
+        .expect("the second parameter retains its label");
+    assert!(!generated.eq_ignore_ascii_case("arg0"));
+    assert!(
+        text.contains(&format!("Return {generated} + arg0")),
+        "{text}"
+    );
+}
+
+#[test]
+fn frame_aliases_cannot_capture_static_call_qualifiers() {
+    let mut file = empty_script();
+    let mut f = function(&mut file, "Run", "None");
+    parameter(&mut file, &mut f, "0", "Int");
+    let variable = local(&mut file, &mut f, "utility", "Other");
+    let method = id(&mut file, "Start");
+    f.instructions = vec![
+        op(Op::Assign, [variable, Value::None]),
+        op(
+            Op::CallStatic,
+            [id(&mut file, "Utility"), method, Value::None],
+        ),
+        op(Op::CallStatic, [id(&mut file, "Arg0"), method, Value::None]),
+    ];
+    let text = single(&mut file, f);
+    let alias = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Other "))
+        .unwrap();
+    assert!(!alias.eq_ignore_ascii_case("utility"));
+    assert!(text.contains(&format!("{alias} = None")));
+    assert!(!text.to_ascii_lowercase().contains("run(int arg0)"));
+    assert!(text.contains("Utility.Start()"));
+    assert!(text.contains("Arg0.Start()"));
+}
+
+#[test]
+fn static_calls_report_unrepresentable_label_or_member_collisions() {
+    let mut file = empty_script();
+    let mut f = function(&mut file, "Run", "None");
+    parameter(&mut file, &mut f, "::folio_arg0_utility", "Other");
+    f.instructions.push(op(
+        Op::CallStatic,
+        [
+            id(&mut file, "Utility"),
+            id(&mut file, "Start"),
+            Value::None,
+        ],
+    ));
+    file.objects[0].states[0].functions.push(f);
+    let partial = |file: &PexFile| {
+        let output = decompile(file, &DecompileOptions::default()).unwrap();
+        assert!(!output.complete);
+        assert!(output.source.contains("CALLSTATIC Utility Start"));
+    };
+    partial(&file);
+    file.objects[0].states[0].functions[0].parameters.clear();
+    let callable = function(&mut file, "utility", "None");
+    file.objects[0].states[0].functions.push(callable);
+    partial(&file);
+    let callable = file.objects[0].states[0].functions.pop().unwrap();
+    let state = intern(&mut file, "Ready");
+    file.objects[0].states.push(PexState {
+        name: state,
+        functions: vec![callable],
+    });
+    let output = source(&file, DecompileOptions::default());
+    assert!(output.source.contains("Utility.Start()"));
+}
+
+#[test]
+fn decoded_parameter_sharing_a_field_name_preserves_the_argument_label() {
+    let mut file = empty_script();
+    let mut f = function(&mut file, "Add", "Int");
+    let arg = parameter(&mut file, &mut f, "::folio_arg0_Count", "Int");
+    let field = PexVariable {
+        name: intern(&mut file, "count"),
+        type_name: intern(&mut file, "Int"),
+        user_flags: 0,
+        default_value: Integer(0),
+    };
+    let sum = local(&mut file, &mut f, "::temp0", "Int");
+    f.instructions = vec![
+        op(Op::IAdd, [sum, Identifier(field.name), arg]),
+        op(Op::Return, [sum]),
+    ];
+    file.objects[0].variables.push(field);
+    let text = single(&mut file, f);
+    assert!(text.contains("Function Add(Int Count)"));
+    assert!(text.contains("Return Self.count + Count"), "{text}");
 }
 
 #[test]

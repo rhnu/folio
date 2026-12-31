@@ -9,8 +9,11 @@ use super::{Builder, Effect};
 use crate::{Dispatch, Operand, Rvalue};
 
 impl Builder<'_> {
-    pub(super) fn effects(&self, id: ExprId) -> Effect {
-        match &self.body[id].kind {
+    pub(super) fn effects(&mut self, id: ExprId) -> Effect {
+        if let Some(effect) = self.effects[id.index()] {
+            return effect;
+        }
+        let effect = match &self.body[id].kind {
             ExpressionKind::Block { statements, tail } => {
                 if statements.is_empty() {
                     tail.map_or(Effect::Pure, |value| self.effects(value))
@@ -69,7 +72,9 @@ impl Builder<'_> {
             | ExpressionKind::Place(Place::Field | Place::Frame | Place::AutoProperty { .. })
             | ExpressionKind::Reference(_)
             | ExpressionKind::Missing => Effect::Pure,
-        }
+        };
+        self.effects[id.index()] = Some(effect);
+        effect
     }
 
     fn dispatch(&mut self, dispatch: &BoundDispatch, effect: Effect) -> Option<Dispatch> {

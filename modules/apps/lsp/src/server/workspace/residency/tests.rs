@@ -94,6 +94,21 @@ fn read_only_declarations_keep_their_project_until_the_last_document_closes() {
 }
 
 #[test]
+fn only_open_declarations_need_their_retired_project_when_its_manifest_returns() {
+    let mut state = Residency::default();
+    state.open_declaration("a", "Actor".into());
+    state.open_declaration("a", "Game".into());
+    state.retired("a", 4);
+    state.retired("b", 6);
+    assert!(state.has_declarations("a"));
+    assert!(!state.has_declarations("b"));
+    state.close_declaration("a", "Actor");
+    assert!(state.has_declarations("a"));
+    state.close_declaration("a", "Game");
+    assert!(!state.has_declarations("a"));
+}
+
+#[test]
 fn reopening_cannot_reuse_a_retired_generation_even_after_another_project_closes() {
     let mut state = Residency::default();
     state.retired("old", 18);

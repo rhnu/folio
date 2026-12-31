@@ -67,9 +67,61 @@ fn duplicate_open_and_alias_notifications_cannot_steal_an_overlay() {
         ),
         Err(EditError::NotOpen)
     );
-    assert_eq!(documents.close(alias), Err(EditError::NotOpen));
+    assert_eq!(documents.opened.resolve(alias), None);
+    assert_eq!(documents.opened.uri(&path).as_deref(), Some(uri));
+    assert_eq!(
+        documents.opened.entries().collect::<Vec<_>>(),
+        [(uri, &path)]
+    );
+    assert!(
+        documents
+            .edit_document(alias, path.clone(), |_| None)
+            .is_none()
+    );
+    documents.close(alias).unwrap();
     assert_eq!(documents.files.text(&path), Some("first"));
     assert_eq!(documents.opened.path(uri), Some(&path));
+}
+
+#[test]
+fn rejected_alias_blocks_disk_edits_until_its_own_close() {
+    let mut live = SessionDocuments::default();
+    let path = PathBuf::from("project/Owner.psc");
+    let original = "file:///link/Owner.psc";
+    let alias = "file:///alias/Owner.psc";
+    let equivalent = "file:///alias/%4Fwner.psc";
+    let disk = path_to_uri(&path);
+    let mut index = DocumentIndex::default();
+    index.paths.insert(path.clone(), folio_source::FileId(1));
+    let before = live.opened.clone();
+    let edit = |live: &SessionDocuments| {
+        live.edit_document(&disk, path.clone(), |_| Some(Arc::from("disk")))
+    };
+    let pending = edit(&live).unwrap();
+    live.open(original, 1, Arc::from("first"), |_| Some(path.clone()))
+        .unwrap();
+    assert!(
+        live.open(alias, 1, Arc::from("second"), |_| Some(path.clone()))
+            .is_none()
+    );
+    let routed = live.opened.clone();
+    assert_eq!(routed.uri(&path).as_deref(), Some(original));
+    live.close(original).unwrap();
+    assert_eq!(live.opened.resolve(equivalent), None);
+    assert_eq!(live.opened.uri(&path), None);
+    assert!(live.opened.paths().next().is_none());
+    assert!(edit(&live).is_none());
+    assert!(!pending.current(&live));
+    assert!(!live.edits_current(&index, &before, &BTreeMap::new()));
+
+    live.close(equivalent).unwrap();
+    assert_eq!(live.opened.uri(&path).as_deref(), Some(disk.as_str()));
+    assert!(edit(&live).is_some());
+    live.open(alias, 1, Arc::from("reopened"), |_| Some(path.clone()))
+        .unwrap();
+    assert_eq!(routed.uri(&path).as_deref(), Some(original));
+    assert_eq!(live.opened.uri(&path).as_deref(), Some(alias));
+    assert_eq!(live.opened.resolve(equivalent), Some(path));
 }
 
 #[test]

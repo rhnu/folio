@@ -119,10 +119,8 @@ fn decode(bytes: &[u8], external: bool) -> Result<PexInspection, PexReadError> {
 
 fn read_tables(reader: &mut BinaryReader<'_>, file: &mut PexFile) -> Result<(), PexReadError> {
     let count = reader.read_u16("string table count")?;
-    for index in 0..count {
+    for _ in 0..count {
         let text = reader.read_counted_str("string table entry")?;
-        file.string_lookup
-            .insert(text.clone(), PexStringId::new(index));
         file.strings.push(text);
     }
     let len = file.strings.len();

@@ -37,6 +37,47 @@ pub(super) struct QueryContext {
 
 pub(super) type QueryResult = Result<Value, (i32, String)>;
 
+/// The optional project header consists of complete lines. The IDE indexes
+/// only the provider's body so a path change can reuse the same syntax.
+struct ExternalDocument {
+    body: Arc<folio_ide::DeclarationDocument>,
+    header: String,
+}
+
+impl ExternalDocument {
+    fn into_text(mut self) -> String {
+        self.header.push_str(self.body.text());
+        self.header
+    }
+
+    fn offset(
+        &self,
+        mut position: folio_ide::Position,
+        encoding: PositionEncoding,
+    ) -> Option<usize> {
+        position.line = position
+            .line
+            .checked_sub(u32::try_from(self.header.lines().count()).ok()?)?;
+        self.body.positions().offset(position, encoding)
+    }
+
+    fn range(&self, span: TextRange, encoding: PositionEncoding) -> Option<folio_ide::Range> {
+        let mut range = self.body.positions().range(span, encoding)?;
+        let lines = u32::try_from(self.header.lines().count()).ok()?;
+        range.start.line = range.start.line.checked_add(lines)?;
+        range.end.line = range.end.line.checked_add(lines)?;
+        Some(range)
+    }
+
+    fn declaration_range(
+        &self,
+        symbol: &Symbol,
+        encoding: PositionEncoding,
+    ) -> Option<folio_ide::Range> {
+        self.range(self.body.span(symbol)?, encoding)
+    }
+}
+
 enum EditorQuery {
     Semantic(QueryContext),
     Formatting(requests::Formatting),
@@ -571,7 +612,7 @@ impl QueryContext {
             .collect()
     }
 
-    fn document_source(&self, uri: &str) -> Option<folio_ide::ExternalSource<'_>> {
+    fn document_source(&self, uri: &str) -> Option<ExternalDocument> {
         if let Some(owner) = presentation::virtual_owner(uri) {
             return self.generated_source(&owner);
         }
@@ -584,9 +625,21 @@ impl QueryContext {
                 .get(uri)
                 .or_else(|| documents.external_paths.get(&uri_to_path(uri)?))?
         };
-        Some(folio_ide::ExternalSource::psc(
-            owner,
-            self.project.declaration_source(owner)?.1,
+        Some(self.psc_source(owner)?.1)
+    }
+
+    fn psc_source(&self, owner: &str) -> Option<(PathBuf, ExternalDocument)> {
+        let (path, text) = self.project.declaration_source(owner)?;
+        Some((
+            path,
+            ExternalDocument {
+                body: self.project.view.psc_document(
+                    owner,
+                    text,
+                    self.project.resolved.context().dialect,
+                ),
+                header: String::new(),
+            },
         ))
     }
 
@@ -596,22 +649,14 @@ impl QueryContext {
             return Some((occurrence.symbol, occurrence.definition));
         }
         let (source, byte) = self.external_at(params)?;
-        let symbol = source.symbol_at(
-            &self.project.view,
-            byte,
-            self.project.resolved.context().dialect,
-        )?;
+        let symbol = source.body.symbol_at(byte)?;
         Some((symbol, None))
     }
 
-    fn external_at(&self, params: &Value) -> Option<(folio_ide::ExternalSource<'_>, usize)> {
+    fn external_at(&self, params: &Value) -> Option<(ExternalDocument, usize)> {
         let uri = params["textDocument"]["uri"].as_str()?;
         let source = self.document_source(uri)?;
-        let byte = folio_ide::offset(
-            source.text(),
-            parse_position(&params["position"])?,
-            self.encoding,
-        )?;
+        let byte = source.offset(parse_position(&params["position"])?, self.encoding)?;
         Some((source, byte))
     }
 }

@@ -1,7 +1,12 @@
 //! Dependency sites and declaration resolution without a guessed load order.
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
 
-use folio_format_declarations::{Member, MemberData, MemberKind, PropertyAccess, Script};
+use folio_format_declarations::{
+    Member, MemberData, MemberKind, MemberNamespace, PropertyAccess, Script,
+};
 use folio_profiles::{PapyrusDialect, TargetAbi};
 
 use super::{Call, Frame, Hit, Op, PexInstruction, Query, Value, destination, text};
@@ -15,7 +20,45 @@ pub struct Candidate<'a> {
 /// Reusable name index borrowing the entire batch's declaration sources.
 pub struct DependencyIndex<'a> {
     provided: bool,
-    scripts: HashMap<String, Vec<Candidate<'a>>>,
+    scripts: HashMap<String, Vec<Provider<'a>>>,
+}
+
+/// The catalog can contain thousands of SDK scripts. Index the members only
+/// when a lookup reaches an unambiguous provider, then share it across inputs.
+struct Provider<'a> {
+    candidate: Candidate<'a>,
+    members: OnceLock<HashMap<String, Vec<&'a Member>>>,
+}
+
+fn callable(member: &Member) -> bool { member.kind().namespace() == MemberNamespace::Callable }
+
+impl<'a> Provider<'a> {
+    fn named(&self, key: &str) -> &[&'a Member] {
+        let members = self.members.get_or_init(|| {
+            let script = self.candidate.script;
+            let states = script
+                .states
+                .iter()
+                .flat_map(|s| &s.members)
+                .filter(|m| callable(m));
+            let mut index = HashMap::<String, Vec<_>>::new();
+            for member in script.members.iter().chain(states) {
+                index
+                    .entry(member.name.to_ascii_lowercase())
+                    .or_default()
+                    .push(member);
+            }
+            index
+        });
+        members.get(key).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// A selection restricts call sites, never the declarations they can use.
+#[derive(Default)]
+pub(super) struct ObjectMembers {
+    functions: HashMap<String, Vec<(usize, usize)>>,
+    properties: HashSet<String>,
 }
 
 enum Compatibility {
@@ -74,6 +117,29 @@ fn script_type<'a>(ty: &'a str, owner: &str) -> Option<&'a str> {
 }
 
 impl Frame<'_> {
+    fn object_members(&self) -> &ObjectMembers {
+        self.object.members.get_or_init(|| {
+            let mut members = ObjectMembers::default();
+            for (state_id, state) in self.object.body.states.iter().enumerate() {
+                for (index, function) in state.functions.iter().enumerate() {
+                    members
+                        .functions
+                        .entry(text(self.file, function.name).to_ascii_lowercase())
+                        .or_default()
+                        .push((state_id, index));
+                }
+            }
+            members.properties.extend(
+                self.object
+                    .body
+                    .properties
+                    .iter()
+                    .map(|property| text(self.file, property.name).to_ascii_lowercase()),
+            );
+            members
+        })
+    }
+
     fn dependencies(&self, index: &DependencyIndex<'_>, hits: &mut Vec<Hit>) {
         let function = self.function;
         let types = std::iter::once(("return", function.return_type_name))
@@ -112,48 +178,9 @@ impl Frame<'_> {
                 call.owner = member.ty();
                 inferred = Some((owner, member));
             }
-            // GotoState dispatches optional callbacks on Self even if the
-            // empty state, all named states and the SDK omit the declaration.
-            if inst.opcode == Op::CallMethod
-                && let Some(signature) = implicit_signature(call.name)
-            {
-                if let Some((status, reason)) = index.implicit_issue(self, inst, &call, signature) {
-                    let mut hit = self
-                        .hit("call", call.qualified(), Some(pc))
-                        .with_detail(reason);
-                    hit.status = Some(status);
-                    hits.push(hit);
-                }
+            let Some(mut hit) = self.call_dependency(index, pc, inst, call) else {
                 continue;
-            }
-            if call
-                .owner
-                .is_some_and(|name| name.eq_ignore_ascii_case(self.object.name))
-            {
-                // Local implementations are not external dependencies. The
-                // parent is relevant if Self dispatch only finds one there.
-                if self
-                    .object
-                    .body
-                    .states
-                    .iter()
-                    .flat_map(|state| &state.functions)
-                    .any(|function| text(self.file, function.name).eq_ignore_ascii_case(call.name))
-                {
-                    continue;
-                }
-                if self.object.parent.is_empty() {
-                    let mut hit = self
-                        .hit("call", call.qualified(), Some(pc))
-                        .with_detail("no matching declaration or parent");
-                    hit.status = Some("missing");
-                    hits.push(hit);
-                    continue;
-                }
-                call.owner = Some(self.object.parent);
-            }
-            let mut hit = self.hit("call", call.qualified(), Some(pc));
-            index.resolve_call(self, inst, &call, &mut hit);
+            };
             if let Some((owner, member)) = inferred {
                 hit.evidence = Some("inferred");
                 let kind = if member.kind() == MemberKind::Property {
@@ -169,6 +196,68 @@ impl Frame<'_> {
             }
             hits.push(hit);
         }
+    }
+
+    /// Successful local and implicit calls need no dependency entry. All
+    /// reported calls share the receiver evidence collected by the caller.
+    fn call_dependency<'f>(
+        &'f self,
+        index: &DependencyIndex<'_>,
+        pc: usize,
+        inst: &PexInstruction,
+        mut call: Call<'f>,
+    ) -> Option<Hit> {
+        let issue = |(status, reason): (&'static str, String)| {
+            let mut hit = self
+                .hit("call", call.qualified(), Some(pc))
+                .with_detail(reason);
+            hit.status = Some(status);
+            hit
+        };
+        // GotoState dispatches optional callbacks on Self even if the
+        // empty state, all named states and the SDK omit the declaration.
+        if inst.opcode == Op::CallMethod
+            && let Some(signature) = implicit_signature(call.name)
+        {
+            return index
+                .implicit_issue(self, inst, &call, signature)
+                .map(issue);
+        }
+        if inst.opcode != Op::CallParent
+            && call
+                .owner
+                .is_some_and(|name| name.eq_ignore_ascii_case(self.object.name))
+        {
+            // The inspected object is authoritative even without an SDK.
+            if let Some(targets) = self
+                .object_members()
+                .functions
+                .get(&call.name.to_ascii_lowercase())
+            {
+                let signatures = targets.iter().map(|&(state, item)| {
+                    let target = &self.object.body.states[state].functions[item];
+                    (
+                        target.is_global,
+                        target
+                            .parameters
+                            .iter()
+                            .map(|p| text(self.file, p.type_name)),
+                        text(self.file, target.return_type_name),
+                    )
+                });
+                return index.signature_issue(self, inst, signatures).map(issue);
+            }
+            if self.object.parent.is_empty() {
+                return Some(issue((
+                    "missing",
+                    "no matching declaration or parent".into(),
+                )));
+            }
+            call.owner = Some(self.object.parent);
+        }
+        let mut hit = self.hit("call", call.qualified(), Some(pc));
+        index.resolve_call(self, inst, &call, &mut hit);
+        Some(hit)
     }
 }
 
@@ -196,10 +285,13 @@ impl<'a> DependencyIndex<'a> {
                 .scripts
                 .entry(candidate.script.name.to_ascii_lowercase())
                 .or_default()
-                .push(candidate);
+                .push(Provider {
+                    candidate,
+                    members: OnceLock::new(),
+                });
         }
         for matches in index.scripts.values_mut() {
-            matches.sort_by_key(|candidate| candidate.source);
+            matches.sort_by_key(|provider| provider.candidate.source);
         }
         index
     }
@@ -213,11 +305,9 @@ impl<'a> DependencyIndex<'a> {
         let raw = frame.ident(value)?;
         let (name, kind) = if let Some(name) = TargetAbi::SkyrimSe.auto_property_name(raw) {
             if frame
-                .object
-                .body
+                .object_members()
                 .properties
-                .iter()
-                .any(|p| text(frame.file, p.name).eq_ignore_ascii_case(name))
+                .contains(&name.to_ascii_lowercase())
             {
                 return None;
             }
@@ -228,16 +318,18 @@ impl<'a> DependencyIndex<'a> {
             return None;
         };
         let mut parent = frame.object.parent;
+        let key = name.to_ascii_lowercase();
         let mut seen = HashSet::from([frame.object.name.to_ascii_lowercase()]);
         while seen.insert(parent.to_ascii_lowercase()) {
-            let [candidate] = self.scripts.get(&parent.to_ascii_lowercase())?.as_slice() else {
+            let [provider] = self.scripts.get(&parent.to_ascii_lowercase())?.as_slice() else {
                 return None;
             };
-            let script = candidate.script;
-            let mut matches = script
-                .members
+            let script = provider.candidate.script;
+            let mut matches = provider
+                .named(&key)
                 .iter()
-                .filter(|m| m.kind() == kind && m.name.eq_ignore_ascii_case(name));
+                .copied()
+                .filter(|m| m.kind() == kind);
             if let Some(member) = matches.next() {
                 return (matches.next().is_none()
                     && matches!(
@@ -264,7 +356,7 @@ impl<'a> DependencyIndex<'a> {
             .or_else(|| self.inherited_storage(frame, value)?.1.ty())
     }
 
-    fn resolve(&self, name: &str, hit: &mut Hit) -> Option<&'a Script> {
+    fn resolve(&self, name: &str, hit: &mut Hit) -> Option<&Provider<'a>> {
         if !self.provided {
             hit.status = Some("unprovided");
             return None;
@@ -275,12 +367,12 @@ impl<'a> DependencyIndex<'a> {
             .map_or(&[][..], Vec::as_slice);
         hit.candidates = matches
             .iter()
-            .map(|candidate| candidate.source.to_owned())
+            .map(|provider| provider.candidate.source.to_owned())
             .collect();
         match matches {
             [one] => {
                 hit.status = Some("resolved");
-                Some(one.script)
+                Some(one)
             },
             [] => {
                 hit.status = Some("missing");
@@ -306,47 +398,42 @@ impl<'a> DependencyIndex<'a> {
             return;
         };
         let mut visited = HashSet::new();
+        let key = call.name.to_ascii_lowercase();
         loop {
             if !visited.insert(name.to_ascii_lowercase()) {
                 hit.status = Some("unknown");
                 hit.detail = Some(format!("inheritance cycle at {name}"));
                 return;
             }
-            let Some(script) = self.resolve(name, hit) else {
+            let Some(provider) = self.resolve(name, hit) else {
                 if visited.len() > 1 {
                     hit.detail = Some(format!("while looking in ancestor {name}"));
                 }
                 return;
             };
-            let mut declarations = script
-                .members
+            let mut declarations = provider
+                .named(&key)
                 .iter()
-                .chain(script.states.iter().flat_map(|state| &state.members))
-                .filter(|item| {
-                    matches!(
-                        item.kind(),
-                        MemberKind::Function | MemberKind::Event | MemberKind::UnknownCallable
-                    ) && item.name.eq_ignore_ascii_case(call.name)
-                })
+                .copied()
+                .filter(|member| callable(member))
                 .peekable();
             if declarations.peek().is_some() {
-                // A proven mismatch takes precedence over missing evidence in
-                // another argument, the return slot or a state implementation.
-                let mut unknown = None;
-                if let Some(reason) =
-                    declarations.find_map(|member| self.mismatch(frame, inst, member, &mut unknown))
-                {
-                    hit.status = Some("signature-mismatch");
-                    hit.detail = Some(reason);
-                } else if let Some(reason) = unknown {
-                    hit.status = Some("unknown");
+                let signatures = declarations.map(|member| {
+                    (
+                        member.is_global(),
+                        member.parameters().iter().map(|p| p.ty.as_str()),
+                        member.ty().unwrap_or("None"),
+                    )
+                });
+                if let Some((status, reason)) = self.signature_issue(frame, inst, signatures) {
+                    hit.status = Some(status);
                     hit.detail = Some(reason);
                 } else if visited.len() > 1 {
                     hit.detail = Some(format!("inherited from {name}"));
                 }
                 return;
             }
-            let Some(parent) = script.parent.as_deref() else {
+            let Some(parent) = provider.candidate.script.parent.as_deref() else {
                 hit.status = Some("missing");
                 hit.detail = Some(format!(
                     "no declaration of {} on the receiver or its ancestors",
@@ -385,23 +472,34 @@ impl<'a> DependencyIndex<'a> {
         }
     }
 
-    fn mismatch(
+    /// Static and instance dispatch select separate tables. Check every
+    /// matching state implementation, preferring proven errors to unknowns.
+    fn signature_issue<'m, P: ExactSizeIterator<Item = &'m str>>(
         &self,
         frame: &Frame<'_>,
         inst: &PexInstruction,
-        member: &Member,
-        unknown: &mut Option<String>,
-    ) -> Option<String> {
-        if member.is_global() != (inst.opcode == Op::CallStatic) {
-            return Some("static and instance dispatch differ".into());
+        signatures: impl Iterator<Item = (bool, P, &'m str)>,
+    ) -> Option<(&'static str, String)> {
+        let mut matched = false;
+        let mut unknown = None;
+        for (global, parameters, result) in signatures {
+            if global != (inst.opcode == Op::CallStatic) {
+                continue;
+            }
+            matched = true;
+            if let Some(reason) =
+                self.operand_mismatch(frame, inst, parameters, result, &mut unknown)
+            {
+                return Some(("signature-mismatch", reason));
+            }
         }
-        self.operand_mismatch(
-            frame,
-            inst,
-            member.parameters().iter().map(|p| p.ty.as_str()),
-            member.ty().unwrap_or("None"),
-            unknown,
-        )
+        if !matched {
+            return Some((
+                "signature-mismatch",
+                "static and instance dispatch differ".into(),
+            ));
+        }
+        unknown.map(|reason| ("unknown", reason))
     }
 
     fn operand_mismatch<'m>(
@@ -508,12 +606,12 @@ impl<'a> DependencyIndex<'a> {
             // external declaration set omits it or describes an older binary.
             let parent = if current.eq_ignore_ascii_case(frame.object.name) {
                 (!frame.object.parent.is_empty()).then_some(frame.object.parent)
-            } else if let Some([candidate]) = self
+            } else if let Some([provider]) = self
                 .scripts
                 .get(&current.to_ascii_lowercase())
                 .map(Vec::as_slice)
             {
-                candidate.script.parent.as_deref()
+                provider.candidate.script.parent.as_deref()
             } else {
                 return Unknown;
             };

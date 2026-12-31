@@ -162,6 +162,17 @@ impl Expr {
         }
     }
 
+    /// None needs the slot's declared type for member lookup and indexing.
+    /// In argument or assignment position the consumer supplies that type.
+    fn replace_receiver(&mut self, slot: SlotId, producer: &mut Option<Self>) -> Inline {
+        if self.slot() == Some(slot)
+            && matches!(producer, Some(Self::Literal(value)) if value == "None")
+        {
+            return Inline::Stop;
+        }
+        self.replace_first(slot, producer)
+    }
+
     /// A local holding Self has object access. Substituting Self directly
     /// could select a field instead of the requested property.
     fn replace_property_receiver(&mut self, slot: SlotId, producer: &mut Option<Self>) -> Inline {
@@ -170,7 +181,7 @@ impl Expr {
         {
             return Inline::Stop;
         }
-        self.replace_first(slot, producer)
+        self.replace_receiver(slot, producer)
     }
 
     /// The producer already ran before this instruction. Inline it only if
@@ -203,9 +214,13 @@ impl Expr {
             },
             // Keep computed array indices in locals. The original Skyrim
             // compiler can miscompile a nested Find call in this position.
-            Self::Index(array, _) => array.replace_first(slot, producer).or_stop(),
+            Self::Index(array, _) => array.replace_receiver(slot, producer).or_stop(),
             Self::Call(receiver, _, args) => {
-                for expr in std::iter::once(receiver.as_mut()).chain(args.iter_mut()) {
+                match receiver.replace_receiver(slot, producer) {
+                    Inline::Skip => {},
+                    result => return result,
+                }
+                for expr in args {
                     match expr.replace_first(slot, producer) {
                         Inline::Skip => {},
                         result => return result,
@@ -290,7 +305,7 @@ impl Action {
             Self::Assign(lhs, rhs) => {
                 // A property/array store evaluates its address before its value.
                 let address = match lhs {
-                    Expr::Index(array, _) => array.replace_first(id, &mut value).or_stop(),
+                    Expr::Index(array, _) => array.replace_receiver(id, &mut value).or_stop(),
                     Expr::Property(receiver, _) => {
                         receiver.replace_property_receiver(id, &mut value)
                     },

@@ -190,12 +190,14 @@ impl ProjectPlan {
 
 fn target_plan(
     snapshot: &ProjectSnapshot,
+    prepared: Option<ProjectPlan>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<TargetPlan, BuildError> {
     let mut scripts = BTreeMap::new();
-    let (project, diagnostics) = check::analyze(snapshot, cancelled, |script, file, ir| {
-        scripts.insert(script.to_owned(), (file, ir));
-    })?;
+    let (project, diagnostics) =
+        check::analyze(snapshot, prepared, cancelled, |script, file, ir| {
+            scripts.insert(script.to_owned(), (file, ir));
+        })?;
     if diagnostics
         .iter()
         .any(|issue| issue.severity == Severity::Error)
@@ -360,7 +362,7 @@ pub fn build_project(
     // source diagnostics first, as a full target check would.
     let prior = output::read_index(&build_root);
     // Caller-assembled projects and editor overlays still need projection.
-    let mut inputs = None;
+    let mut prepared = None;
     if let Ok(output::IndexRead::Complete(previous)) = &prior
         && project.is_disk_capture()
         && previous
@@ -377,13 +379,14 @@ pub fn build_project(
             verify_current_inputs(project, compiler_identity, &key)?;
             return plan.reuse_verified(previous, &build_root, cancelled, None);
         }
-        inputs = Some(key);
+        prepared = Some((key, plan));
     }
     let snapshot = ProjectAnalysis::new()
         .sync_project(project)
         .map_err(BuildError::Analysis)?;
     tracing::Span::current().record("revision", snapshot.view().analysis.generation());
-    let target = target_plan(&snapshot, &|| cancelled.load(Ordering::Relaxed))?;
+    let (inputs, plan) = prepared.unzip();
+    let target = target_plan(&snapshot, plan, &|| cancelled.load(Ordering::Relaxed))?;
     if cancelled.load(Ordering::Relaxed) {
         return Err(BuildError::Cancelled);
     }
@@ -542,17 +545,10 @@ impl BuildContext<'_> {
         unit: &plan::BuildUnit,
     ) -> Result<Vec<PreparedArtifact>, BuildError> {
         let mut generated = Vec::with_capacity(unit.scripts.len());
-        // Inline bodies and impl fragments can point into any source in this
-        // revision. Share their text across all artifacts of the same unit.
+        // Scripts from one Reed file share the same physical line index.
+        let view = self.snapshot.view();
         let mut options = folio_backend_pex::EmissionOptions {
             debug_info: self.debug_info,
-            source_text: self
-                .snapshot
-                .view()
-                .sources
-                .iter()
-                .map(|(&file, input)| (file, std::sync::Arc::clone(&input.text)))
-                .collect(),
             ..Default::default()
         };
         for script in &unit.scripts {
@@ -566,7 +562,14 @@ impl BuildContext<'_> {
                 .ok_or_else(|| BuildError::MissingSemantic(script.script.clone()))?;
             options
                 .source_file_name
-                .clone_from(&self.snapshot.view().sources[file].display_path);
+                .clone_from(&view.sources[file].display_path);
+            if self.debug_info {
+                let lines = view
+                    .analysis
+                    .line_index(*file)
+                    .expect("a lowered script has an analyzed primary source");
+                options.source_lines = Some((*file, lines));
+            }
             let bytes = folio_backend_pex::emit_validated(ir, &options).map_err(|mut issues| {
                 issues.extend_from_slice(&self.target.diagnostics);
                 crate::sort_diagnostics(&mut issues);

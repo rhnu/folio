@@ -1,7 +1,7 @@
 //! Bind values and lvalues with the same receiver and access checks.
 use super::{
-    super::Import, Binder, Binding, E, Entry, ExprId, Local, MemberKind, Place, ReceiverKind,
-    SourceSpan, Symbol, Type, ast, display, reference,
+    Binder, Binding, E, Entry, ExprId, Local, MemberKind, Place, ReceiverKind, SourceSpan, Symbol,
+    Type, ast, display, reference,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,21 +51,13 @@ impl Binder<'_> {
                 }),
             );
         }
-        // Instance names take precedence over type qualifiers.
-        if name.text == "self"
-            || self
-                .world
-                .entry(owner, &name.text, false)
-                .is_some_and(|entry| !entry.callable())
-        {
+        if name.text == "self" {
             return self.expr(expr);
         }
-        let qualifier = match self.scope.imports.get(&name.text) {
-            Some(Import::Owner(alias)) => alias,
-            _ => &name.text,
-        };
-        if let Some(super::super::Owner { symbol, definition }) = self.world.owner(qualifier) {
-            let ty = Type::Script(qualifier.clone());
+        if let Some(qualifier) = self.world.qualifier(self.scope, &name.text)
+            && let Some(super::super::Owner { symbol, definition }) = self.world.owner(qualifier)
+        {
+            let ty = Type::Script(qualifier.to_owned());
             self.facts
                 .record(at, symbol.clone(), ty.clone(), definition, false);
             return self.push(

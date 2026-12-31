@@ -258,12 +258,22 @@ fn imports_and_definition_moves_invalidate_successful_bindings() {
     replace_source(&mut host, 0, 1, provider);
     replace_source(&mut host, 1, 1, consumer);
     replace_source(&mut host, 2, 1, "ScriptName Extra\n");
+    replace_source(&mut host, 3, 1, "ScriptName Other\n");
     let at = consumer.find("Ping").unwrap();
     let first = host.view();
     assert_eq!(
         first.definition(FileId(1), at).unwrap().range.start,
         provider.find("Ping").unwrap()
     );
+    // Unrelated API changes exercise both discovery and reuse of the caller's dependencies.
+    for revision in 2..=3 {
+        let unrelated = format!("ScriptName Other\nInt Property N{revision} Auto\n");
+        replace_source(&mut host, 3, revision, &unrelated);
+        assert_eq!(
+            host.view().definition(FileId(1), at),
+            first.definition(FileId(1), at)
+        );
+    }
     let moved = provider.replace("Function", "; comment\nFunction");
     replace_source(&mut host, 0, 2, &moved);
     let second = host.view();

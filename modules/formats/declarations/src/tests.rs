@@ -14,6 +14,39 @@ fn local_payload_keeps_source_and_documentation_and_rejects_truncation() {
 }
 
 #[test]
+fn api_digest_preserves_the_normalized_carrier_identity() {
+    // This bundle already has canonical order and no provenance. Its ordinary
+    // serialization is the input used by existing artifact fingerprints.
+    let mut bundle: DeclarationBundle = serde_json::from_str(
+        r#"{
+        "format":"folio-declarations","schema":2,"profile":"papyrus-skyrim",
+        "origin":{"source":""},
+        "scripts":[
+            {"name":"alpha","flags":["Hidden","Native"],"imports":["A","b"],
+             "members":[{"name":"Add","kind":"function","parameters":[{"name":"n","ty":"Int"}]},
+                        {"name":"Size","kind":"variable","ty":"Int"}],
+             "states":[{"name":"Busy","members":[{"name":"Add","kind":"function"}]},
+                       {"name":"Idle"}]},
+            {"name":"Zulu","parent":"alpha"}
+        ]}"#,
+    )
+    .unwrap();
+    let expected = blake3::hash(&serde_json::to_vec(&bundle).unwrap())
+        .to_hex()
+        .to_string();
+    bundle.origin.source = "local".into();
+    let script = &mut bundle.scripts[0];
+    script.documentation = Some("Notes".into());
+    script.states[0].members[0].documentation = Some("Native call".into());
+    script.members.reverse();
+    script.imports.reverse();
+    script.flags.reverse();
+    script.states.reverse();
+    bundle.scripts.reverse();
+    assert_eq!(semantic_digest(&bundle), expected);
+}
+
+#[test]
 fn selected_api_identity_tracks_only_visible_signatures() {
     let mut bundle = decode(
         br#"{

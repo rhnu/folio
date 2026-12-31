@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn repeated_void_calls_preserve_effects_with_a_bounded_frame() {
+    let mut body = TestBody::default();
+    let calls = (0..3)
+        .map(|_| Statement::Expression(body.method("Notify", Type::Void, vec![], &[])))
+        .collect();
+    let mut input = body.program(calls, Type::Void);
+    input
+        .members_mut()
+        .push(callable("Notify", Type::Void, true));
+    let target = TargetProfile {
+        max_frame_slots: 2,
+        ..TargetProfile::skyrim_se()
+    };
+    let output = lower_script(&input, target, &[]).unwrap();
+    let calls = operations(source_function(&output, "Use"))
+        .filter(|op| matches!(op, Op::CallMethod { name, .. } if name == "Notify"))
+        .count();
+    assert_eq!(calls, 3);
+}
+
+#[test]
 fn defaulted_arguments_count_toward_the_packed_call_limit() {
     let mut body = TestBody::default();
     let call = body.method(

@@ -32,7 +32,7 @@ fn fixture(names: &[&str]) -> (LoadedRoot, Vec<LoadedDependency>) {
             canonical_path: PathBuf::from("/api.json"),
             declaration: specification.path.span.clone(),
             profile: "papyrus-skyrim".into(),
-            scripts: vec![DeclaredScript {
+            scripts: [DeclaredScript {
                 name: "Actor".into(),
                 location: DeclarationLocation {
                     carrier_path: "api.json".into(),
@@ -41,7 +41,8 @@ fn fixture(names: &[&str]) -> (LoadedRoot, Vec<LoadedDependency>) {
                     line: None,
                     column: None,
                 },
-            }],
+            }]
+            .into(),
         })
         .collect();
     (
@@ -89,7 +90,7 @@ fn root_script_has_highest_precedence() {
 fn duplicates_inside_one_provider_are_conflicts() {
     let (root, mut dependencies) = fixture(&["api"]);
     let duplicate = dependencies[0].scripts[0].clone();
-    dependencies[0].scripts.push(duplicate);
+    dependencies[0].scripts = [duplicate.clone(), duplicate].into();
     assert!(matches!(
         resolve(&root, &dependencies).unwrap_err().kind,
         ResolveErrorKind::ScriptConflict(_)

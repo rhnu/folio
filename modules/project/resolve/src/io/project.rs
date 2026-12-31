@@ -1,10 +1,10 @@
 //! Immutable provider selections and source buffers for one project revision.
-use std::{borrow::Cow, sync::Mutex};
+use std::borrow::Cow;
 
 use folio_declaration_tools::{GenerationOptions, SourceInput, generate};
 use folio_format_declarations::semantic_digest;
 use folio_profiles::SourceLanguage;
-use folio_project_model::{CompilationContext, Metadata, ScriptProvider};
+use folio_project_model::{CompilationContext, Metadata, ScriptProvider, ScriptSelection};
 
 use super::{
     Arc, BTreeMap, BTreeSet, DependencyKind, InputSnapshot, LoadError, LoadedProject,
@@ -12,8 +12,10 @@ use super::{
     graph, relative_portable,
 };
 
+mod inputs;
 mod refresh;
 mod syntax;
+use inputs::EditorInputs;
 pub(super) use syntax::{ParsedRoots, RootParser};
 
 /// The project, declaration environment and source buffers which produced these selections.
@@ -27,15 +29,6 @@ pub struct ResolvedProject {
     editor: Arc<EditorInputs>,
 }
 
-/// Inputs shared by editor revisions of the same disk capture.
-#[derive(Default)]
-struct EditorInputs {
-    /// Reed primaries and PSC dependency buffers used for the initial selection.
-    initial: Arc<BTreeMap<PathBuf, Arc<str>>>,
-    /// One PSC dependency file may be included with different encodings.
-    by_occurrence: Mutex<BTreeMap<usize, BTreeMap<PathBuf, Arc<str>>>>,
-}
-
 /// Issued only for a verified disk load that never escaped as a mutable `LoadedProject`.
 struct Capture {
     start: PathBuf,
@@ -45,14 +38,30 @@ struct Capture {
 struct Selection {
     capture: Option<Capture>,
     loaded: LoadedProject,
-    metadata: Arc<Metadata>,
+    providers: Arc<Providers>,
     roots: Arc<BTreeMap<PathBuf, usize>>,
+}
+
+/// Keep only positions and counts alongside the resolver's sorted, unique script keys.
+/// Both source refreshes and live edits can retain the entire selection.
+struct Providers {
+    metadata: Metadata,
+    root_scripts: Vec<usize>,
+    dependency_counts: Vec<usize>,
 }
 
 impl Selection {
     fn new(loaded: LoadedProject) -> Result<Self, LoadError> {
         let metadata = graph::resolve(&loaded.root, &loaded.dependencies)
             .map_err(|cause| LoadError::Resolve(Box::new(cause)))?;
+        let mut root_scripts = Vec::new();
+        let mut dependency_counts = vec![0; loaded.dependencies.len()];
+        for (position, selection) in metadata.scripts.iter().enumerate() {
+            match selection.selected.package.source {
+                SourceId::Project => root_scripts.push(position),
+                SourceId::Dependency { index, .. } => dependency_counts[index] += 1,
+            }
+        }
         let roots = loaded
             .source_inputs
             .iter()
@@ -63,7 +72,11 @@ impl Selection {
             capture: None,
             roots: Arc::new(roots),
             loaded,
-            metadata: Arc::new(metadata),
+            providers: Arc::new(Providers {
+                metadata,
+                root_scripts,
+                dependency_counts,
+            }),
         })
     }
 }
@@ -141,15 +154,13 @@ impl LoadedProject {
         selection.capture = capture;
         let disk = Arc::new(selection);
         let initial = Arc::new(buffers);
+        let dependencies = disk.loaded.dependencies.len();
         Ok(ResolvedProject {
             current: Arc::clone(&disk),
             disk,
             overlays: Arc::clone(&initial),
             syntax,
-            editor: Arc::new(EditorInputs {
-                initial,
-                ..EditorInputs::default()
-            }),
+            editor: Arc::new(EditorInputs::new(initial, dependencies)),
         })
     }
 }
@@ -284,7 +295,38 @@ impl ResolvedProject {
     pub fn loaded(&self) -> &LoadedProject { &self.current.loaded }
 
     #[must_use]
-    pub fn metadata(&self) -> &Metadata { &self.current.metadata }
+    pub fn metadata(&self) -> &Metadata { &self.current.providers.metadata }
+
+    /// Root primaries in deterministic output order, independent of the size of the SDK.
+    pub fn root_scripts(&self) -> impl ExactSizeIterator<Item = &ScriptSelection> {
+        let providers = &self.current.providers;
+        providers
+            .root_scripts
+            .iter()
+            .map(|&position| &providers.metadata.scripts[position])
+    }
+
+    /// Count only scripts selected from this manifest occurrence, excluding shadowed APIs.
+    #[must_use]
+    pub fn dependency_script_count(&self, index: usize) -> usize {
+        self.current
+            .providers
+            .dependency_counts
+            .get(index)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Find a whole-script selection with the same case folding as the resolver.
+    #[must_use]
+    pub fn script_selection(&self, name: &str) -> Option<&ScriptSelection> {
+        let scripts = &self.metadata().scripts;
+        let key = name.to_ascii_lowercase();
+        let position = scripts
+            .binary_search_by(|entry| entry.script.cmp(&key))
+            .ok()?;
+        Some(&scripts[position])
+    }
 
     #[must_use]
     pub fn context(&self) -> &CompilationContext { &self.loaded().root.manifest.compilation }
@@ -416,12 +458,7 @@ impl ResolvedProject {
     }
 
     fn dependency_location(&self, owner: &str) -> Option<(PathBuf, usize)> {
-        let scripts = &self.metadata().scripts;
-        let name = owner.to_ascii_lowercase();
-        let position = scripts
-            .binary_search_by(|entry| entry.script.cmp(&name))
-            .ok()?;
-        let provider = &scripts[position].selected;
+        let provider = &self.script_selection(owner)?.selected;
         let SourceId::Dependency { index, .. } = provider.package.source else {
             return None;
         };
@@ -436,11 +473,8 @@ impl ResolvedProject {
             return false;
         };
         let loaded = &self.disk.loaded;
-        let snapshot = loaded.input_snapshots.iter().find(|s| {
-            matches!(s,
-            InputSnapshot::File {path: p,..} if p == &path)
-        });
-        snapshot.is_some_and(|s| super::verify_snapshots(std::slice::from_ref(s)).is_ok())
+        let snapshot = self.editor.file(loaded, &path);
+        snapshot.is_some_and(|(_, s)| super::verify_snapshots(std::slice::from_ref(s)).is_ok())
             && self.overlays.get(&path).is_none_or(|text| {
                 self.editor
                     .dependency_text(loaded, index, &path)
@@ -541,42 +575,6 @@ fn apply_root_overlays(
     Ok(())
 }
 
-impl EditorInputs {
-    /// Buffers are handled by the caller and never enter the disk cache.
-    fn dependency_text(
-        &self,
-        loaded: &LoadedProject,
-        index: usize,
-        path: &Path,
-    ) -> Result<Arc<str>, LoadError> {
-        let mut cache = self.by_occurrence.lock().expect("PSC text cache poisoned");
-        let texts = cache.entry(index).or_default();
-        if let Some(text) = texts.get(path) {
-            return Ok(Arc::clone(text));
-        }
-        let bytes = loaded
-            .input_snapshots
-            .iter()
-            .find_map(|snapshot| match snapshot {
-                InputSnapshot::File {
-                    path: candidate,
-                    bytes,
-                } if candidate == path => Some(bytes),
-                _ => None,
-            })
-            .ok_or_else(|| LoadError::InputChanged(path.to_owned()))?;
-        let encoding = loaded.root.manifest.dependencies[index].encoding;
-        let text = decode_source(bytes, encoding)
-            .map(Arc::from)
-            .map_err(|reason| LoadError::SourceDeclarations {
-                path: path.to_owned(),
-                reason,
-            })?;
-        texts.insert(path.to_owned(), Arc::clone(&text));
-        Ok(text)
-    }
-}
-
 /// Regenerate only changed PSC providers. A documentation-only edit still updates navigation.
 fn apply_dependency_overlays(
     loaded: &mut Cow<'_, LoadedProject>,
@@ -592,30 +590,42 @@ fn apply_dependency_overlays(
             .declaration_bundles
             .get(&dependency.source_key)
             .ok_or_else(|| LoadError::InputChanged(dependency.canonical_path.clone()))?;
-        if !buffers
+        let root = &dependency.canonical_path;
+        let mut paths = buffers
             .keys()
-            .chain(texts.initial.keys())
-            .any(|path| path.starts_with(&dependency.canonical_path))
-        {
+            .chain(
+                texts
+                    .initial
+                    .keys()
+                    .filter(|path| !buffers.contains_key(*path)),
+            )
+            .filter_map(|path| Some((path, path.strip_prefix(root).ok()?)))
+            .peekable();
+        if paths.peek().is_none() {
             continue;
         }
+        let positions = texts.script_positions(index, root, original)?;
         let mut replacements = Vec::new();
-        for script in &original.scripts {
-            let Some(source) = script.source.as_ref() else {
-                return Err(LoadError::InvalidPath {
-                    path: dependency.canonical_path.clone(),
-                    reason: "PSC dependency has no source mapping",
-                });
+        for (path, relative) in paths {
+            let Some(&position) = positions.get(relative) else {
+                continue;
             };
-            let path = dependency.canonical_path.join(&source.path);
-            let replacement = match (buffers.get(&path), texts.initial.get(&path)) {
-                (Some(text), Some(initial)) if text != initial => Arc::clone(text),
-                (Some(text), None) if *text != texts.dependency_text(loaded, index, &path)? => {
+            let replacement = match (buffers.get(path), texts.initial.get(path)) {
+                (Some(text), Some(initial)) if !syntax::same_text(text, initial) => {
                     Arc::clone(text)
                 },
-                (None, Some(_)) => texts.dependency_text(loaded, index, &path)?,
+                (Some(text), None)
+                    if !syntax::same_text(text, &texts.dependency_text(loaded, index, path)?) =>
+                {
+                    Arc::clone(text)
+                },
+                (None, Some(_)) => texts.dependency_text(loaded, index, path)?,
                 _ => continue,
             };
+            let source = original.scripts[position]
+                .source
+                .as_ref()
+                .expect("indexed PSC source");
             replacements.push((source.path.as_str(), replacement));
         }
         if replacements.is_empty() {
@@ -636,17 +646,18 @@ fn apply_dependency_overlays(
             path: dependency.canonical_path.clone(),
             cause,
         })?;
-        // Extraction enforces the filename and sorts scripts by case-insensitive name.
-        // An edit can replace only an existing script, never introduce a second provider.
+        // Extraction enforces the filename. Keep the original carrier order
+        // even when edited scripts are returned in a different order.
         let mut bundle = Cow::Borrowed(original.as_ref());
         for script in edits.scripts {
-            let name = script.name.to_ascii_lowercase();
-            let position = original
-                .scripts
-                .binary_search_by_key(&name, |entry| entry.name.to_ascii_lowercase())
-                .map_err(|_insertion_index| {
-                    LoadError::InputChanged(dependency.canonical_path.clone())
-                })?;
+            let source = script.source.as_ref().expect("generated PSC source");
+            let position = positions[Path::new(&source.path)];
+            if !original.scripts[position]
+                .name
+                .eq_ignore_ascii_case(&script.name)
+            {
+                return Err(LoadError::InputChanged(root.clone()));
+            }
             if script != original.scripts[position] {
                 bundle.to_mut().scripts[position] = script;
             }

@@ -121,8 +121,8 @@ fn selected_psc_and_virtual_declarations_share_language_help_and_preserve_member
     let mut context = dependency(source);
     let psc_uri = path_to_uri(&PathBuf::from("D:/synthetic/api/External.psc"));
     let virtual_uri = presentation::virtual_uri(&context.project_id, "External");
-    let generated = context.generated_source("External").unwrap();
-    for (uri, text) in [(&psc_uri, source), (&virtual_uri, generated.text())] {
+    let generated = context.generated_source("External").unwrap().into_text();
+    for (uri, text) in [(&psc_uri, source), (&virtual_uri, generated.as_str())] {
         for needle in ["ScriptName", "Int", "42", "Auto", "Native"] {
             let result = value(&context, uri, text, needle);
             assert_ne!(result, Value::Null, "{uri}: {needle}");
@@ -164,8 +164,8 @@ fn dependency_hover_preserves_encoded_literal_ranges_and_prefixed_declarations()
     let mut context = dependency(source);
     let psc_uri = path_to_uri(&PathBuf::from("D:/synthetic/api/External.psc"));
     let virtual_uri = presentation::virtual_uri(&context.project_id, "External");
-    let generated = context.generated_source("External").unwrap();
-    for (uri, text) in [(&psc_uri, source), (&virtual_uri, generated.text())] {
+    let generated = context.generated_source("External").unwrap().into_text();
+    for (uri, text) in [(&psc_uri, source), (&virtual_uri, generated.as_str())] {
         let line = text.lines().position(|line| line.contains("雪🦊")).unwrap();
         for (encoding, width) in [(PositionEncoding::Utf16, 5), (PositionEncoding::Utf8, 9)] {
             context.encoding = encoding;
@@ -197,6 +197,36 @@ fn dependency_hover_preserves_encoded_literal_ranges_and_prefixed_declarations()
                 "start":{"line":declaration_line,"character":21},
                 "end":{"line":declaration_line,"character":24},
             })
+        );
+    }
+}
+
+#[test]
+fn virtual_header_does_not_shift_columns_or_resolve_into_the_body() {
+    let context = dependency("ScriptName External\nInt Property Count Auto\n");
+    let mut source = context.generated_source("External").unwrap();
+    source.header = "; 来源 🦊\r\n\r\n".into();
+    let symbol = Symbol::Script("External".into());
+    for encoding in [PositionEncoding::Utf16, PositionEncoding::Utf8] {
+        let range = source.declaration_range(&symbol, encoding).unwrap();
+        assert_eq!(
+            range.start,
+            folio_ide::Position {
+                line: 2,
+                character: 11
+            }
+        );
+        let byte = source.offset(range.start, encoding).unwrap();
+        assert_eq!(source.body.symbol_at(byte).as_ref(), Some(&symbol));
+        assert_eq!(
+            source.offset(
+                folio_ide::Position {
+                    line: 0,
+                    character: 2
+                },
+                encoding
+            ),
+            None
         );
     }
 }

@@ -141,17 +141,22 @@ impl Binder<'_> {
 
     fn local_constant(&mut self, expr: &ast::Expr) -> Option<constants::Folded> {
         constants::evaluate(expr, &mut |qualifier, name| {
-            if qualifier.is_none()
-                && let Some(local) = self.locals.get(&name.text)
-            {
+            let root = match qualifier {
+                Some(receiver) => constants::qualifier_root(receiver)?,
+                None => name,
+            };
+            if let Some(local) = self.locals.get(&root.text) {
                 let d = &local.declaration;
                 self.facts.record(
-                    self.at(name.range),
+                    self.at(root.range),
                     d.symbol.clone(),
                     d.ty.clone(),
                     Some(d.span),
                     false,
                 );
+                if qualifier.is_some() {
+                    return None;
+                }
                 return Some(constants::Folded {
                     value: local.constant.clone()?,
                     ty: d.ty.clone(),

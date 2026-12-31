@@ -6,17 +6,23 @@ use std::{
 
 use folio_analysis::{AnalysisCancelled, AnalysisView, SingleFlight};
 use folio_hir::{Symbol, SymbolKey};
+use folio_papyrus::PapyrusDialect;
 use folio_source::{FileId, SourceSpan};
 
 use crate::{DeclarationDocument, Outline, PositionIndex, navigation::SymbolOccurrence};
 
 mod hierarchy;
+mod references;
 pub(crate) use hierarchy::HierarchyIndex;
+use references::{FileOccurrences, ReferenceIndex};
 
 type DeclarationIndex = HashMap<SymbolKey, Vec<SourceSpan>>;
-type PscDocuments =
-    Mutex<HashMap<(String, folio_papyrus::PapyrusDialect), Arc<DeclarationDocument>>>;
-type ApiDocuments = Mutex<HashMap<String, Arc<DeclarationDocument>>>;
+type Declarations = Arc<SingleFlight<DeclarationIndex>>;
+type Occurrences = BTreeMap<FileId, Arc<FileOccurrences>>;
+type DocumentKey = (String, PapyrusDialect);
+type DocumentSlot = Arc<OnceLock<Arc<DeclarationDocument>>>;
+type PscDocuments = Mutex<HashMap<DocumentKey, (Arc<str>, DocumentSlot)>>;
+type ApiDocuments = Mutex<HashMap<DocumentKey, DocumentSlot>>;
 
 #[derive(Default)]
 struct SyntaxCache {
@@ -27,9 +33,9 @@ struct QueryCache {
     syntax: BTreeMap<FileId, Arc<SyntaxCache>>,
     api: Arc<ApiDocuments>,
     psc: Arc<PscDocuments>,
-    occurrences: BTreeMap<FileId, Arc<SingleFlight<Vec<SymbolOccurrence>>>>,
-    declarations: Arc<SingleFlight<DeclarationIndex>>,
-    references: SingleFlight<HashMap<SymbolKey, Vec<SymbolOccurrence>>>,
+    occurrences: Occurrences,
+    declarations: Declarations,
+    references: SingleFlight<ReferenceIndex>,
     hierarchy: SingleFlight<HierarchyIndex>,
 }
 
@@ -82,20 +88,11 @@ impl IdeSnapshot {
                 analysis.external_declarations(),
             )
         });
-        // Occurrences also depend on type references and named argument definitions
-        // from other files. A matching local parse alone cannot prove their validity.
-        let stable = same_api.filter(|old| old.same_definitions(&analysis));
-        let occurrences = analysis
-            .file_ids()
-            .map(|file| {
-                let cell = stable.and_then(|old| {
-                    let before = old.analysis.cached_hir(file)?;
-                    let after = analysis.cached_hir(file)?;
-                    Arc::ptr_eq(before, after).then(|| Arc::clone(&old.cache.occurrences[&file]))
-                });
-                (file, cell.unwrap_or_default())
-            })
-            .collect();
+        let (mut occurrences, declarations) =
+            previous.map_or_default(|old| old.shared_bindings(&analysis, same_api.is_some()));
+        for file in analysis.file_ids() {
+            occurrences.entry(file).or_default();
+        }
         Self {
             analysis,
             has_source_issues,
@@ -104,7 +101,7 @@ impl IdeSnapshot {
                 api: same_api.map_or_default(|old| Arc::clone(&old.cache.api)),
                 psc: same_api.map_or_default(|old| Arc::clone(&old.cache.psc)),
                 occurrences,
-                declarations: stable.map_or_default(|old| Arc::clone(&old.cache.declarations)),
+                declarations,
                 references: SingleFlight::default(),
                 hierarchy: SingleFlight::default(),
             }),
@@ -112,7 +109,44 @@ impl IdeSnapshot {
         }
     }
 
-    fn same_definitions(&self, next: &AnalysisView) -> bool {
+    /// Consider only previously queried files. Reed supplies physical bindings
+    /// for every owner in a file. Papyrus also consults the project declaration
+    /// index for types and named arguments, so hold those entries until it matches.
+    fn shared_bindings(&self, next: &AnalysisView, same_api: bool) -> (Occurrences, Declarations) {
+        let mut retained = Occurrences::new();
+        let mut papyrus = Vec::new();
+        for (&file, cache) in &self.cache.occurrences {
+            if cache.items.get().is_none() {
+                continue;
+            }
+            if let Some(before) = self.analysis.cached_reed_occurrences(file) {
+                if next.cached_reed_occurrences(file) == Some(before) {
+                    retained.insert(file, Arc::clone(cache));
+                }
+            } else if same_api
+                && let Some(before) = self.analysis.cached_hir(file)
+                && let Some(after) = next.cached_hir(file)
+                && Arc::ptr_eq(before, after)
+            {
+                papyrus.push((file, cache));
+            }
+        }
+        if same_api
+            && (!papyrus.is_empty() || self.cache.declarations.get().is_some())
+            && self.same_definitions(next, &retained)
+        {
+            retained.extend(
+                papyrus
+                    .into_iter()
+                    .map(|(file, cache)| (file, Arc::clone(cache))),
+            );
+            (retained, Arc::clone(&self.cache.declarations))
+        } else {
+            (retained, Arc::default())
+        }
+    }
+
+    fn same_definitions(&self, next: &AnalysisView, shared_reed: &Occurrences) -> bool {
         self.analysis.file_ids().eq(next.file_ids())
             && next.file_ids().all(|file| {
                 // A module and a script can share their name and byte range,
@@ -120,13 +154,22 @@ impl IdeSnapshot {
                 if self.analysis.language(file) != next.language(file) {
                     return false;
                 }
-                if let Some(parse) = next.reed_parse(file) {
-                    // A module or an impl can change bindings without producing
-                    // a separate runtime script. Require the same physical parse.
-                    return self
-                        .analysis
-                        .reed_parse(file)
-                        .is_some_and(|old| Arc::ptr_eq(&old, &parse));
+                if matches!(next.language(file), Some(folio_hir::SourceLanguage::Reed)) {
+                    // The same syntax can inherit a different runtime symbol.
+                    // Compare resolved declarations unless all bindings matched.
+                    return shared_reed.contains_key(&file)
+                        || self
+                            .analysis
+                            .cached_reed_occurrences(file)
+                            .zip(next.cached_reed_occurrences(file))
+                            .is_some_and(|(before, after)| {
+                                let declared =
+                                    |item: &&folio_analysis::ReedOccurrence| item.declaration;
+                                before
+                                    .iter()
+                                    .filter(declared)
+                                    .eq(after.iter().filter(declared))
+                            });
                 }
                 self.analysis
                     .cached_hir(file)
@@ -194,17 +237,28 @@ impl IdeSnapshot {
         Some(cell.get_or_init(|| Arc::new(Outline::new(symbols))))
     }
 
-    pub(crate) fn api_document(&self, name: &str) -> Option<Arc<DeclarationDocument>> {
+    /// Render recovered API facts once per selected script and dialect. Project
+    /// provenance belongs to the client presentation and can change independently.
+    ///
+    /// # Panics
+    /// Panics if another thread panicked while accessing this snapshot's API cache.
+    pub fn declaration_document(
+        &self,
+        name: &str,
+        dialect: PapyrusDialect,
+    ) -> Option<Arc<DeclarationDocument>> {
         let script = self.analysis.external_script(name)?;
-        let api = &self.cache.api;
-        if let Some(document) = api.lock().expect("API cache lock").get(&script.name) {
-            return Some(Arc::clone(document));
-        }
-        let document = Arc::new(crate::presentation::render_document(script));
-        let mut documents = api.lock().expect("API cache lock");
-        Some(Arc::clone(
-            documents.entry(script.name.clone()).or_insert(document),
-        ))
+        let slot = Arc::clone(
+            self.cache
+                .api
+                .lock()
+                .expect("API cache lock")
+                .entry((script.name.clone(), dialect))
+                .or_default(),
+        );
+        Some(Arc::clone(slot.get_or_init(|| {
+            Arc::new(crate::presentation::render_document(script, dialect))
+        })))
     }
 
     /// Index each selected dependency lazily. Navigation needs the exact source
@@ -216,34 +270,24 @@ impl IdeSnapshot {
         &self,
         owner: &str,
         text: Arc<str>,
-        dialect: folio_papyrus::PapyrusDialect,
-    ) -> Arc<DeclarationDocument> {
-        self.psc_document_with(owner, text, dialect, |text| {
-            crate::external::psc_document(text, dialect)
-        })
-    }
-
-    /// A request that already parsed this text can build the same index from its tree.
-    pub(crate) fn psc_document_with(
-        &self,
-        owner: &str,
-        text: Arc<str>,
-        dialect: folio_papyrus::PapyrusDialect,
-        build: impl FnOnce(Arc<str>) -> DeclarationDocument,
+        dialect: PapyrusDialect,
     ) -> Arc<DeclarationDocument> {
         let key = (owner.to_ascii_lowercase(), dialect);
-        let cache = &self.cache.psc;
-        if let Some(document) = cache.lock().expect("PSC cache lock").get(&key)
-            && (Arc::ptr_eq(&document.text, &text) || document.text == text)
-        {
-            return Arc::clone(document);
-        }
-        let document = Arc::new(build(text));
-        cache
-            .lock()
-            .expect("PSC cache lock")
-            .insert(key, Arc::clone(&document));
-        document
+        // Replace the slot on edit. Concurrent readers of the same revision
+        // share its parse without holding the map lock during indexing.
+        let slot = {
+            let mut cache = self.cache.psc.lock().expect("PSC cache lock");
+            let entry = cache
+                .entry(key)
+                .or_insert_with(|| (Arc::clone(&text), DocumentSlot::default()));
+            if !Arc::ptr_eq(&entry.0, &text) && entry.0 != text {
+                *entry = (Arc::clone(&text), DocumentSlot::default());
+            }
+            Arc::clone(&entry.1)
+        };
+        Arc::clone(
+            slot.get_or_init(|| Arc::new(crate::external::psc_document(owner, text, dialect))),
+        )
     }
 
     fn declarations(&self) -> Option<&DeclarationIndex> {
@@ -309,44 +353,10 @@ impl IdeSnapshot {
 
     pub(crate) fn occurrences(&self, file: FileId) -> Option<&[SymbolOccurrence]> {
         let cell = self.cache.occurrences.get(&file)?;
-        cached(self, cell, || {
+        cached(self, &cell.items, || {
             crate::navigation::collect_occurrences(self, file)
         })
         .map(Vec::as_slice)
-    }
-
-    pub(crate) fn references(&self, symbol: &Symbol) -> Option<&[SymbolOccurrence]> {
-        let index = cached(self, &self.cache.references, || {
-            let mut index = HashMap::<SymbolKey, Vec<SymbolOccurrence>>::new();
-            for file in self.analysis.file_ids() {
-                if self.is_cancelled() {
-                    return None;
-                }
-                for occurrence in self.occurrences(file)? {
-                    index
-                        .entry(SymbolKey::new(&occurrence.symbol))
-                        .or_default()
-                        .push(occurrence.clone());
-                }
-            }
-            tracing::debug!(symbols = index.len(), "editor reference index ready");
-            Some(index)
-        })?;
-        Some(
-            index
-                .get(&SymbolKey::new(symbol))
-                .map_or(&[], Vec::as_slice),
-        )
-    }
-
-    /// File occurrences already contain each bound span once. Counts for
-    /// declarations can skip collecting and sorting location lists.
-    pub fn reference_count(&self, symbol: &Symbol) -> usize {
-        let definition = match symbol {
-            Symbol::Local { .. } | Symbol::Parameter { .. } => crate::definition_of(self, symbol),
-            _ => None,
-        };
-        crate::navigation::reference_locations(self, symbol, definition, false).count()
     }
 
     pub(crate) fn hierarchy(&self) -> Option<&HierarchyIndex> {

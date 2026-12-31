@@ -2,11 +2,11 @@
 use folio_papyrus::LocatedDeclaration;
 
 use super::{
-    AnalysisCancelled, AnalysisView, Arc, BTreeMap, Declaration, DeclarationFact, Diagnostic,
-    HirMemberKind, MemberFact, MemberInfo, NameRef, ParameterFact, RelatedLocation, Script,
-    ScriptInfo, Severity, SourceSpan, StateFact, Symbol, SyntaxKind, SyntaxNode, UnitAnalysis,
-    WorkingAnalysis, World, diagnostic, enclosing_name, key, member_from_source, name_token,
-    source_declaration_node, token_span,
+    AnalysisCancelled, AnalysisView, Arc, BTreeMap, Declaration, DeclarationFact, HirMemberKind,
+    MemberFact, MemberInfo, NameRef, ParameterFact, RelatedLocation, Script, ScriptInfo,
+    SourceSpan, StateFact, Symbol, SyntaxKind, SyntaxNode, UnitAnalysis, WorkingAnalysis, World,
+    diagnostic, enclosing_name, key, member_from_source, name_token, source_declaration_node,
+    token_span,
 };
 
 /// Collect source scripts before the next analysis phase.
@@ -78,7 +78,7 @@ pub(super) fn collect_source_scripts(
                         name,
                         parent.as_deref(),
                     );
-                    if let Some(previous) = world.scripts.get(&key(name)) {
+                    if let Some(previous) = world.scripts.sources.get(&key(name)) {
                         let mut error = diagnostic(
                             "semantic.duplicate-script",
                             format!("duplicate script {name}"),
@@ -93,7 +93,7 @@ pub(super) fn collect_source_scripts(
                         file_analysis.diagnostics.push(error);
                     } else {
                         roots.insert(owner, key(name));
-                        world.scripts.insert(
+                        world.scripts.sources.insert(
                             key(name),
                             Arc::new(ScriptInfo {
                                 dialect: file_analysis.script.dialect,
@@ -110,40 +110,6 @@ pub(super) fn collect_source_scripts(
             }
         }
         analysis.units.insert(owner, file_analysis);
-    }
-    Ok(())
-}
-
-/// Collect external scripts before the next analysis phase.
-pub(super) fn collect_external_scripts(
-    view: &AnalysisView,
-    cancelled: &dyn Fn() -> bool,
-    analysis: &mut WorkingAnalysis,
-    world: &mut World,
-) -> Result<(), AnalysisCancelled> {
-    analysis
-        .project_diagnostics
-        .extend(view.external_declarations.diagnostics.iter().cloned());
-    for external in &view.external_declarations.entries {
-        if cancelled() {
-            return Err(AnalysisCancelled);
-        }
-        let k = key(&external.info.name);
-        if world.scripts.contains_key(&k) {
-            analysis.project_diagnostics.push(Diagnostic::new(
-                "semantic.duplicate-script",
-                Severity::Error,
-                format!(
-                    "external script {} conflicts with selected source",
-                    external.info.name
-                ),
-            ));
-            continue;
-        }
-        analysis
-            .project_diagnostics
-            .extend(external.diagnostics.iter().cloned());
-        world.scripts.insert(k, Arc::clone(&external.info));
     }
     Ok(())
 }
@@ -191,6 +157,7 @@ pub(super) fn collect_source_members(
         };
         let info = world
             .scripts
+            .sources
             .get_mut(script_key)
             .expect("selected source has a signature");
         let script = Arc::make_mut(info);

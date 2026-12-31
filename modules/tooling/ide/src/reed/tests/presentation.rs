@@ -60,9 +60,11 @@ fn foreign_return_and_named_argument_are_available_at_the_call_site() {
         view.reference_count(param.symbol.as_ref().unwrap()),
         refs.len()
     );
-    let doc = crate::declaration_document(&view, "Api").unwrap();
+    let doc = view
+        .declaration_document("Api", folio_papyrus::PapyrusDialect::Skyrim)
+        .unwrap();
     let range = doc.span(param.symbol.as_ref().unwrap()).unwrap();
-    assert_eq!(&doc.text[range.start..range.end], "count");
+    assert_eq!(&doc.text()[range.start..range.end], "count");
 }
 
 #[test]

@@ -39,12 +39,15 @@ pub fn format_reed(source: &str) -> Result<String, FormatError> {
     if !writer.text.is_empty() {
         writer.text.push_str(writer.newline);
     }
-    let checked = parse(&writer.text);
-    if !checked.errors.is_empty() || !equivalent(&tokens, &checked.syntax()) {
-        tracing::warn!("Reed formatting changed syntax tokens");
-        return Err(FormatError::ChangedTokens);
+    let changed = writer.text != source;
+    if changed {
+        let checked = parse(&writer.text);
+        if !checked.errors.is_empty() || !equivalent(&tokens, &checked.syntax()) {
+            tracing::warn!("Reed formatting changed syntax tokens");
+            return Err(FormatError::ChangedTokens);
+        }
     }
-    tracing::debug!(changed = writer.text != source, "Reed source formatted");
+    tracing::debug!(changed, "Reed source formatted");
     Ok(writer.text)
 }
 

@@ -79,7 +79,11 @@ impl ResolvedProject {
                 InputSnapshot::File { path, .. } => path == manifest,
                 InputSnapshot::Resolution { path, .. } => path == &directory,
                 InputSnapshot::Directory { path, .. } => {
-                    paths.iter().any(|changed| changed.starts_with(path))
+                    // Path order groups all descendants immediately after their parent.
+                    paths
+                        .range::<PathBuf, _>(path..)
+                        .next()
+                        .is_some_and(|changed| changed.starts_with(path))
                 },
                 InputSnapshot::Probe { .. } => false,
             };
@@ -105,20 +109,19 @@ impl ResolvedProject {
     /// A Reed edit can add or remove primary declarations without changing the file list.
     fn with_source_bytes(
         &self,
-        mut replacements: BTreeMap<PathBuf, Arc<[u8]>>,
+        replacements: BTreeMap<PathBuf, Arc<[u8]>>,
         previous: Option<&Self>,
     ) -> Result<Option<Self>, LoadError> {
         let mut changed = Vec::new();
-        for (index, snapshot) in self.loaded().input_snapshots.iter().enumerate() {
-            if let InputSnapshot::File { path, bytes } = snapshot
-                && let Some(replacement) = replacements.remove(path)
-                && &replacement != bytes
-            {
+        for (path, replacement) in replacements {
+            let Some((index, InputSnapshot::File { bytes, .. })) =
+                self.editor.file(self.loaded(), &path)
+            else {
+                return Ok(None);
+            };
+            if &replacement != bytes {
                 changed.push((index, path, replacement));
             }
-        }
-        if !replacements.is_empty() {
-            return Ok(None);
         }
         if changed.is_empty() {
             return Ok(Some(self.clone()));
@@ -126,14 +129,10 @@ impl ResolvedProject {
         let mut loaded = self.loaded().clone();
         let mut syntax = self.syntax.edit(previous);
         for (index, path, bytes) in changed {
-            let Some((source_index, source)) = loaded
-                .source_inputs
-                .iter_mut()
-                .enumerate()
-                .find(|(_, source)| &source.canonical_path == path)
-            else {
+            let Some(&source_index) = self.disk.roots.get(&path) else {
                 return Ok(None);
             };
+            let source = &mut loaded.source_inputs[source_index];
             source.text = decode_source(&bytes, SourceEncoding::Utf8)
                 .map_err(|reason| LoadError::SourceDeclarations {
                     path: path.clone(),
@@ -149,17 +148,14 @@ impl ResolvedProject {
                 return Ok(None);
             };
             *entry = syntax.disk_file(source, loaded.root.manifest.compilation.dialect);
-            loaded.input_snapshots[index] = InputSnapshot::File {
-                path: path.clone(),
-                bytes,
-            };
+            loaded.input_snapshots[index] = InputSnapshot::File { path, bytes };
         }
         let disk = Arc::new(
             if loaded.root.source_files == self.disk.loaded.root.source_files {
                 Selection {
                     capture: None,
                     loaded,
-                    metadata: Arc::clone(&self.disk.metadata),
+                    providers: Arc::clone(&self.disk.providers),
                     roots: Arc::clone(&self.disk.roots),
                 }
             } else {

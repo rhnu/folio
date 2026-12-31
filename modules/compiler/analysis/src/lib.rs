@@ -194,7 +194,7 @@ impl AnalysisHost {
             bundles = bundles.len(),
             "replaced analysis external declarations"
         );
-        self.external_declarations = Arc::new(semantic::ExternalDeclarations::new(bundles));
+        self.external_declarations = Arc::new(self.external_declarations.updated(bundles));
         self.generation += 1;
         self.view.take();
         self.previous = None;
@@ -668,6 +668,14 @@ impl AnalysisView {
             .filter_map(|part| analysis.units.get(&part.owner))
             .map(|unit| Arc::clone(&unit.script))
             .collect()
+    }
+
+    /// Read completed physical bindings without starting analysis on the editor thread.
+    pub fn cached_reed_occurrences(&self, file: FileId) -> Option<&[ReedOccurrence]> {
+        if self.language(file)? != SourceLanguage::Reed {
+            return None;
+        }
+        Some(self.semantic.get()?.reed_occurrences(file))
     }
 
     /// Exact names, ordered by physical byte offset. Helpers copied for code generation

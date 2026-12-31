@@ -10,7 +10,7 @@ use super::{
         world::lineage,
     },
     AnalysisCancelled, AnalysisView, Entry, ExpressionFact, FileId, Import, MemberKind, Scope,
-    SourceSpan, Symbol, Type, World, ast, base, checkpoint, key, nullable,
+    Symbol, Type, World, ast, base, checkpoint, key, nullable,
 };
 use crate::CompletionCandidate;
 
@@ -29,26 +29,21 @@ pub(in super::super) fn completion_candidates(
     let Some(parse) = view.reed_parse(file) else {
         return Ok(Vec::new());
     };
-    let Some(fragment) = parse
-        .fragments
-        .iter()
-        .find(|f| f.range.start <= byte && byte < f.range.end)
-        .or_else(|| parse.fragments.iter().find(|f| f.range.end == byte))
+    let end = parse.fragments.partition_point(|f| f.range.start <= byte);
+    let Some(fragment) = parse.fragments[..end]
+        .last()
+        .filter(|f| byte <= f.range.end)
     else {
         return Ok(Vec::new());
     };
-    let Some(scope) = world
-        .reed
-        .scopes
-        .iter()
-        .find(|scope| scope.span.file == file && scope.span.range == fragment.range)
-    else {
+    let Some(scope) = world.reed.scopes.get(&super::span(file, fragment.range)) else {
         return Ok(Vec::new());
     };
+    let position = fragment.members.partition_point(|m| m.range.end < byte);
     let member = fragment
         .members
-        .iter()
-        .find(|m| m.range.start <= byte && byte <= m.range.end);
+        .get(position)
+        .filter(|m| m.range.start <= byte);
     let global = fragment.kind == ast::FragmentKind::Module
         || member.is_some_and(|m| m.modifiers.has("global"));
     let root = parse.syntax();
@@ -105,17 +100,23 @@ pub(in super::super) fn completion_candidates(
             collector.imports_and_owners()?;
         }
         // Locals take precedence even when an immutable binding hides a writable field.
-        collector.locals(text, file, byte)?;
+        collector.locals(text, byte)?;
     }
     checkpoint(cancelled)?;
     Ok(collector.names.into_values().flatten().collect())
 }
 
-fn contains(span: SourceSpan, file: FileId, byte: usize) -> bool {
-    span.file == file && span.range.start <= byte && byte <= span.range.end
-}
-
 fn ident_char(c: char) -> bool { c.is_ascii_alphanumeric() || c == '_' }
+
+impl Scope {
+    /// Select one body by its start before checking individual lexical extents.
+    fn locals_at(&self, byte: usize) -> &[super::ScopedLocal] {
+        self.locals
+            .range(..=byte)
+            .next_back()
+            .map_or(&[], |(_, bindings)| bindings.as_ref())
+    }
+}
 
 struct Collector<'a> {
     world: &'a World,
@@ -158,7 +159,8 @@ impl Collector<'_> {
         byte: usize,
         global: bool,
     ) -> Result<Option<(Type, ReceiverKind)>, AnalysisCancelled> {
-        let name = &source[source.trim_end_matches(ident_char).len()..];
+        let start = source.trim_end_matches(ident_char).len();
+        let name = &source[start..];
         if name.is_empty() || (global && matches!(name, "self" | "parent")) {
             return Ok(None);
         }
@@ -173,17 +175,13 @@ impl Collector<'_> {
                 .and_then(|s| s.parent.clone())
                 .map(|parent| (Type::Script(parent), ReceiverKind::Parent)));
         }
-        for fact in self
-            .world
-            .reed
-            .facts
-            .occurrences
-            .get(&file)
-            .into_iter()
-            .flatten()
-        {
-            self.cancel.check()?;
-            if fact.span.range.end == source.len() {
+        if let Some(facts) = self.world.reed.facts.occurrences.get(&file) {
+            let index = facts.partition_point(|fact| fact.span.range.start < start);
+            if let Some(fact) = facts[index..]
+                .iter()
+                .take_while(|fact| fact.span.range.start == start)
+                .find(|fact| fact.span.range.end == source.len())
+            {
                 let kind = match fact.symbol {
                     Symbol::Script(_) | Symbol::Enum { .. } => ReceiverKind::Script,
                     Symbol::SelfReceiver { .. } => ReceiverKind::SelfRef,
@@ -195,12 +193,11 @@ impl Collector<'_> {
         }
         // Recovery may drop the receiver itself. Consult only bindings that are
         // valid in this fragment, never the locals or imports of a sibling impl.
-        for binding in self.world.reed.facts.locals.iter().rev() {
+        for binding in self.scope.locals_at(byte).iter().rev() {
             self.cancel.check()?;
             let local = &binding.declaration;
             let range = local.span.range;
-            if contains(binding.scope, file, byte) && text.get(range.start..range.end) == Some(name)
-            {
+            if binding.visible_at(byte) && text.get(range.start..range.end) == Some(name) {
                 return Ok(Some((local.ty.clone(), ReceiverKind::Instance)));
             }
         }
@@ -266,10 +263,10 @@ impl Collector<'_> {
         }
     }
 
-    fn locals(&mut self, text: &str, file: FileId, byte: usize) -> Result<(), AnalysisCancelled> {
-        for binding in &self.world.reed.facts.locals {
+    fn locals(&mut self, text: &str, byte: usize) -> Result<(), AnalysisCancelled> {
+        for binding in self.scope.locals_at(byte) {
             self.cancel.check()?;
-            if !contains(binding.scope, file, byte) {
+            if !binding.visible_at(byte) {
                 continue;
             }
             let local = &binding.declaration;
@@ -416,7 +413,7 @@ impl Collector<'_> {
                 },
             }
         }
-        for (_, script) in prefix_entries(&self.world.scripts, &key(self.prefix)) {
+        for (_, script) in self.world.scripts.matching(&key(self.prefix)) {
             self.cancel.check()?;
             if script.name.starts_with(self.prefix) {
                 self.owner(&script.name, &script.name);

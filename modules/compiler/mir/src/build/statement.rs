@@ -8,7 +8,7 @@ use folio_source::SourceSpan;
 use super::{Builder, Effect, LoopTargets};
 use crate::{BlockId, Local, Op, Operand, Place, Rvalue, Storage, Terminator};
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
     pub(super) fn scope(&mut self, statements: &[StmtId], tail: Option<ExprId>) -> Option<Operand> {
         let depth = self.deferred.len();
         let mut detached = false;
@@ -60,7 +60,7 @@ impl Builder<'_> {
         // A cleanup has its own scope and cannot transfer into a surrounding loop.
         let active = std::mem::take(&mut self.deferred);
         let targets = self.loop_targets.take();
-        let first = self.locals.len();
+        let outer_bindings = self.cleanup_bindings.replace(Vec::new());
         for &body in active[depth..].iter().rev() {
             if self.expr(body).is_none() {
                 break;
@@ -68,9 +68,10 @@ impl Builder<'_> {
         }
         // A copied cleanup may declare locals. Each outgoing path gets its own
         // storage, while references to the enclosing frame stay bound.
-        if self.locals.len() != first {
-            self.slots
-                .retain(|_, slot| !matches!(slot, Storage::Local(id) if id.0 >= first));
+        let bindings = std::mem::replace(&mut self.cleanup_bindings, outer_bindings)
+            .expect("the current cleanup owns its bindings");
+        for symbol in bindings {
+            self.slots.remove(symbol);
         }
         self.loop_targets = targets;
         self.deferred = active;
@@ -111,7 +112,7 @@ impl Builder<'_> {
         }
     }
 
-    fn statement(&mut self, statement: &Statement) {
+    fn statement(&mut self, statement: &'a Statement) {
         match statement {
             Statement::Defer(body) => self.deferred.push(*body),
             Statement::Return { span, value } => {
@@ -159,6 +160,9 @@ impl Builder<'_> {
                         declaration.span,
                     );
                     return;
+                }
+                if let Some(bindings) = &mut self.cleanup_bindings {
+                    bindings.push(&declaration.symbol);
                 }
                 self.flow.emit(Op::Declare(slot), declaration.span);
                 if let Some(id) = value {
@@ -285,7 +289,8 @@ impl Builder<'_> {
         };
         if let BoundPlace::Element { array, index } = place {
             self.check_receiver(*array);
-            let array = self.operand(*array, later.max(self.effects(*index)).max(Effect::Call))?;
+            let effects = later.max(self.effects(*index)).max(Effect::Call);
+            let array = self.operand(*array, effects)?;
             let index = self.operand(*index, later)?;
             return Some(Place::Element { array, index });
         }

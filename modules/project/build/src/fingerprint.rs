@@ -87,24 +87,24 @@ pub(crate) fn input_key(project: &ResolvedProject, compiler_identity: &str) -> S
         .collect::<Vec<_>>();
     sources.sort_by(|left, right| left.0.cmp(right.0));
 
-    let selected = crate::selected_declaration_names(project);
     let declarations = loaded
         .dependencies
         .iter()
         .enumerate()
         .map(|(index, dependency)| {
-            let digest = selected.get(&index).map(|names| {
+            let count = project.dependency_script_count(index);
+            let digest = (count != 0).then(|| {
                 let bundle = loaded
                     .declaration_bundles
                     .get(&dependency.source_key)
                     .expect("selected declaration inputs were validated during projection");
-                if names.len() == bundle.scripts.len()
+                if count == bundle.scripts.len()
                     && let Some(digest) = project.captured_api_digest(index)
                 {
                     return digest.to_owned();
                 }
                 folio_format_declarations::selected_semantic_digest(bundle, |script| {
-                    names.contains(script.name.to_ascii_lowercase().as_str())
+                    crate::selected_declaration(project, index, &script.name).is_some()
                 })
             });
             (&dependency.name, dependency.kind, digest)

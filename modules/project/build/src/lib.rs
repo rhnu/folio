@@ -89,13 +89,16 @@ pub fn selected_inputs(project: &ResolvedProject) -> Result<SelectedInputs, Proj
     let sources = selected_root_sources(project)?;
     let loaded = project.loaded();
     let mut declarations = Vec::new();
-    for (index, names) in selected_declaration_names(project) {
-        let package = &loaded.dependencies[index];
+    for (index, package) in loaded.dependencies.iter().enumerate() {
+        let count = project.dependency_script_count(index);
+        if count == 0 {
+            continue;
+        }
         let bundle = loaded
             .declaration_bundles
             .get(&package.source_key)
             .ok_or_else(|| ProjectionError::MissingDeclaration(package.source_key.clone()))?;
-        declarations.push(selected_bundle(bundle, names)?);
+        declarations.push(selected_bundle(project, index, bundle, count)?);
     }
     Ok(SelectedInputs {
         sources,
@@ -106,30 +109,45 @@ pub fn selected_inputs(project: &ResolvedProject) -> Result<SelectedInputs, Proj
 /// A caller-built project can disagree with its provider table. Verify the
 /// selected identities even when the counts suggest that the whole API won.
 fn selected_bundle(
+    project: &ResolvedProject,
+    index: usize,
     bundle: &Arc<DeclarationBundle>,
-    mut names: BTreeSet<&str>,
+    count: usize,
 ) -> Result<Arc<DeclarationBundle>, ProjectionError> {
-    if bundle.scripts.len() == names.len() {
-        for script in &bundle.scripts {
-            if !names.remove(script.name.to_ascii_lowercase().as_str()) {
-                return Err(ProjectionError::MissingSelectedProvider);
-            }
+    let complete = bundle.scripts.len() == count;
+    let captured = project.captured_api_digest(index).is_some();
+    if complete {
+        let providers = &project.loaded().dependencies[index].scripts;
+        // Resolution already established unique names in this occurrence.
+        // Editor snapshots normally retain the declaration order as well.
+        if captured
+            || (providers.len() == count
+                && providers
+                    .iter()
+                    .zip(&bundle.scripts)
+                    .all(|(provider, script)| provider.name.eq_ignore_ascii_case(&script.name)))
+        {
+            return Ok(Arc::clone(bundle));
         }
-        return Ok(Arc::clone(bundle));
     }
 
-    let mut scripts = Vec::with_capacity(names.len());
+    let mut scripts = Vec::with_capacity(if complete { 0 } else { count });
     let mut seen = BTreeSet::new();
     for script in &bundle.scripts {
-        if let Some(&name) = names.get(script.name.to_ascii_lowercase().as_str()) {
-            if !seen.insert(name) {
+        if let Some(name) = selected_declaration(project, index, &script.name) {
+            if !captured && !seen.insert(name) {
                 return Err(ProjectionError::MissingSelectedProvider);
             }
-            scripts.push(script.clone());
+            if !complete {
+                scripts.push(script.clone());
+            }
         }
     }
-    if scripts.len() != names.len() {
+    if !captured && seen.len() != count {
         return Err(ProjectionError::MissingSelectedProvider);
+    }
+    if complete {
+        return Ok(Arc::clone(bundle));
     }
     Ok(Arc::new(DeclarationBundle {
         format: bundle.format.clone(),
@@ -149,13 +167,19 @@ fn selected_declarations(project: &ResolvedProject) -> impl Iterator<Item = (usi
     })
 }
 
-/// Analysis and artifact identity use exactly the same dependency script subsets.
-fn selected_declaration_names(project: &ResolvedProject) -> BTreeMap<usize, BTreeSet<&str>> {
-    let mut names = BTreeMap::<usize, BTreeSet<&str>>::new();
-    for (index, name) in selected_declarations(project) {
-        names.entry(index).or_default().insert(name);
+/// Share the resolver's canonical name and provider decision between projection and hashing.
+fn selected_declaration<'a>(
+    project: &'a ResolvedProject,
+    index: usize,
+    name: &str,
+) -> Option<&'a str> {
+    let selection = project.script_selection(name)?;
+    match selection.selected.package.source {
+        SourceId::Dependency {
+            index: provider, ..
+        } if provider == index => Some(&selection.script),
+        _ => None,
     }
-    names
 }
 
 /// Validate root membership even when the selected declaration projection was reused.

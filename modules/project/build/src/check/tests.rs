@@ -26,7 +26,7 @@ fn target_checks_reject_an_out_of_range_size_at_its_literal_even_with_an_invalid
     let snapshot = ProjectAnalysis::new()
         .sync_project(&loaded.resolve().unwrap())
         .unwrap();
-    let (_, diagnostics) = analyze(&snapshot, &|| false, |_, _, _| {
+    let (_, diagnostics) = analyze(&snapshot, None, &|| false, |_, _, _| {
         panic!("invalid sources cannot emit")
     })
     .unwrap();
@@ -91,7 +91,7 @@ fn reed_iteration_and_literal_inputs_run_once_in_written_order() {
     let project = crate::tests::with_reed_sources(&[("S", source)]);
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
     let mut calls = Vec::new();
-    let (_, issues) = analyze(&snapshot, &|| false, |_, _, script| {
+    let (_, issues) = analyze(&snapshot, None, &|| false, |_, _, script| {
         for function in script.functions.iter().filter(|f| f.name == "Run") {
             for block in &function.blocks {
                 for instruction in &block.instructions {
@@ -129,7 +129,7 @@ fn reed_patterns_evaluate_each_source_once_without_allocating_slices() {
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
     let mut calls = Vec::new();
     let mut reads = 0;
-    let (_, issues) = analyze(&snapshot, &|| false, |_, _, script| {
+    let (_, issues) = analyze(&snapshot, None, &|| false, |_, _, script| {
         for function in script.functions.iter().filter(|f| f.name == "Run") {
             for block in &function.blocks {
                 for instruction in &block.instructions {
@@ -185,7 +185,7 @@ fn one_primary_file_can_emit_two_independent_scripts_and_include_a_separate_impl
     ]);
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
     let mut emitted = Vec::new();
-    let (_, issues) = analyze(&snapshot, &|| false, |key, file, _| {
+    let (_, issues) = analyze(&snapshot, None, &|| false, |key, file, _| {
         emitted.push((
             key.to_owned(),
             snapshot.view().sources[&file].display_path.clone(),
@@ -216,7 +216,7 @@ fn error_in_impl_does_not_suppress_an_independent_owner_in_the_same_file() {
     ]);
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
     let mut emitted = Vec::new();
-    let (_, issues) = analyze(&snapshot, &|| false, |key, _, _| {
+    let (_, issues) = analyze(&snapshot, None, &|| false, |key, _, _| {
         emitted.push(key.to_owned());
     })
     .unwrap();
@@ -266,7 +266,7 @@ fn an_invalid_inline_body_blocks_only_scripts_using_its_module() {
     ]);
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
     let mut emitted = Vec::new();
-    let (_, issues) = analyze(&snapshot, &|| false, |key, _, _| {
+    let (_, issues) = analyze(&snapshot, None, &|| false, |key, _, _| {
         emitted.push(key.to_owned());
     })
     .unwrap();
@@ -285,7 +285,7 @@ fn depth_rejection_reaches_the_shared_check_without_publishing_truncated_ir() {
     );
     let project = support::fixture(&text, "Root").resolve().unwrap();
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
-    let (_, diagnostics) = analyze(&snapshot, &|| false, |_, _, _| {
+    let (_, diagnostics) = analyze(&snapshot, None, &|| false, |_, _, _| {
         panic!("truncated expression emitted")
     })
     .unwrap();
@@ -404,7 +404,7 @@ fn match_evaluates_the_subject_once_across_alternatives_and_early_exits() {
     let project = crate::tests::with_reed_sources(&[("S", source)]);
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
     let mut calls = 0;
-    let (_, issues) = analyze(&snapshot, &|| false, |_, _, script| {
+    let (_, issues) = analyze(&snapshot, None, &|| false, |_, _, script| {
         calls += script
             .functions
             .iter()
@@ -442,7 +442,7 @@ fn reed_named_values_keep_int_operands_and_resolve_forms_on_each_read() {
     let project = crate::tests::with_reed_sources(&[("Catalog", source)]);
     let snapshot = ProjectAnalysis::new().sync_project(&project).unwrap();
     let mut calls = Vec::new();
-    let (_, issues) = analyze(&snapshot, &|| false, |_, _, script| {
+    let (_, issues) = analyze(&snapshot, None, &|| false, |_, _, script| {
         for function in script.functions.iter().filter(|f| f.name == "Run") {
             for block in &function.blocks {
                 for instruction in &block.instructions {

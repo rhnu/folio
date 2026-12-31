@@ -32,6 +32,10 @@ impl Residency {
         }
     }
 
+    /// A missing manifest retires the project, but VS Code keeps the virtual
+    /// document open while it displays the unavailable declaration message.
+    pub fn has_declarations(&self, id: &str) -> bool { self.declarations.contains_key(id) }
+
     fn evictions<'a>(
         &mut self,
         projects: impl Iterator<Item = (&'a str, &'a OpenUris)>,
@@ -41,7 +45,7 @@ impl Residency {
         self.recheck = false;
         let idle = projects
             .filter(|(id, opened)| {
-                if opened.paths().next().is_some() || self.declarations.contains_key(*id) {
+                if opened.paths().next().is_some() || self.has_declarations(id) {
                     return false;
                 }
                 if reading(id) {

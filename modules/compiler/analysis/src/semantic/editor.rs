@@ -390,7 +390,7 @@ impl<'a> CandidateCollector<'a> {
         &mut self,
         imports: &[folio_papyrus::LocatedDeclaration],
     ) -> Result<(), AnalysisCancelled> {
-        for (script_key, script) in prefix_entries(&self.world.scripts, &self.indexed_prefix) {
+        for (script_key, script) in self.world.scripts.matching(&self.indexed_prefix) {
             self.cancellation.check()?;
             self.names.entry(script_key.clone()).or_insert_with(|| {
                 vec![crate::CompletionCandidate {

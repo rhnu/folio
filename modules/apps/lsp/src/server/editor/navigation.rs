@@ -1,7 +1,10 @@
 //! Rich hover, definition locations, and project-wide navigation.
 use folio_hir::SourceLanguage;
 
-use super::{QueryContext, QueryResult, Symbol, Value, json, presentation, range_json, requests};
+use super::{
+    ExternalDocument, QueryContext, QueryResult, Symbol, Value, json, presentation, range_json,
+    requests,
+};
 
 impl QueryContext {
     pub(super) fn navigation(&self, method: &str, params: &Value) -> QueryResult {
@@ -12,7 +15,7 @@ impl QueryContext {
             };
             return Ok(self.generated_source(&owner).map_or(
                 Value::Null,
-                |source| json!({"text":source.text(),"languageId":"papyrus"}),
+                |source| json!({"text":source.into_text(),"languageId":"papyrus"}),
             ));
         }
         if method == "textDocument/hover" {
@@ -61,15 +64,14 @@ impl QueryContext {
         )
     }
 
-    pub(super) fn generated_source(
-        &self,
-        owner: &str,
-    ) -> Option<folio_ide::ExternalSource<'static>> {
-        let document = folio_ide::declaration_document(&self.project.view, owner)?;
-        Some(folio_ide::ExternalSource::generated(
-            self.declaration_prefix(owner),
-            document,
-        ))
+    pub(super) fn generated_source(&self, owner: &str) -> Option<ExternalDocument> {
+        Some(ExternalDocument {
+            body: self
+                .project
+                .view
+                .declaration_document(owner, self.project.resolved.context().dialect)?,
+            header: self.declaration_prefix(owner),
+        })
     }
 
     pub(super) fn implementation_locations(&self, symbol: &Symbol) -> Vec<Value> {
@@ -85,23 +87,16 @@ impl QueryContext {
             return self.source_location(span);
         }
         let owner = folio_ide::symbol_script(symbol)?;
-        if let Some((path, text)) = self.project.declaration_source(owner)
-            && let Some(range) = view
-                .psc_document(owner, text, self.project.resolved.context().dialect)
-                .declaration_range(symbol, self.encoding)
+        if let Some((path, document)) = self.psc_source(owner)
+            && let Some(range) = document.declaration_range(symbol, self.encoding)
         {
             return Some(json!({"uri":self.opened.uri(&path)?,"range":range_json(range)}));
         }
         if !self.virtual_documents {
             return None;
         }
-        let document = folio_ide::declaration_document(view, owner)?;
-        let mut range = document.declaration_range(symbol, self.encoding)?;
-        // The project-specific provenance ends on a line boundary, so it only
-        // shifts line numbers in the shared API document.
-        let lines = u32::try_from(self.declaration_prefix(owner).lines().count()).ok()?;
-        range.start.line = range.start.line.checked_add(lines)?;
-        range.end.line = range.end.line.checked_add(lines)?;
+        let document = self.generated_source(owner)?;
+        let range = document.declaration_range(symbol, self.encoding)?;
         Some(
             json!({"uri":presentation::virtual_uri(&self.project_id,owner),"range":range_json(range)}),
         )
@@ -109,7 +104,6 @@ impl QueryContext {
 
     fn hover(&self, params: &Value) -> Option<Value> {
         let view = &self.project.view;
-        let dialect = self.project.resolved.context().dialect;
         let (item, range) = if let Some((file, byte)) = self.at(params) {
             let item = folio_ide::hover(view, file, byte)?;
             let range = view
@@ -118,8 +112,8 @@ impl QueryContext {
             (item, range)
         } else {
             let (source, byte) = self.external_at(params)?;
-            let (item, range) = source.hover(view, byte, dialect)?;
-            (item, folio_ide::range(source.text(), range, self.encoding)?)
+            let (item, range) = source.body.hover(view, byte)?;
+            (item, source.range(range, self.encoding)?)
         };
         let origin = if self.settings.hover.details {
             self.hover_origin(&item)
