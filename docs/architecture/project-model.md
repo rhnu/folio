@@ -82,7 +82,7 @@ The resolver compares changed primary names and source ranges with the current s
 
 ## Dependency inputs
 
-Each `[[dependencies]]` entry declares an independent API source, in manifest order.
+Each `[[dependencies]]` entry declares an independent input, in manifest order.
 
 | Kind | Path | Loading behavior |
 | --- | --- | --- |
@@ -90,8 +90,9 @@ Each `[[dependencies]]` entry declares an independent API source, in manifest or
 | `pex` | PEX directory | Experimentally recover API facts present in the binary |
 | `decl` | Declaration file | Detect JSON or binary `.fdecl` encoding from the contents |
 | `repo` | Logical repository path | Find a declaration file in the local repository, then use the same declaration decoder and analysis path |
+| `reed` | One `.reed` file or a module directory | Compile [shared module sources](../reed.md#sharing-module-sources) in the root project with `experimental.reed = true` |
 
-`name` is a unique source alias within the manifest. It need not match the declaration contents. Dependencies have no package version field, do not load another project's manifest, and do not resolve transitive dependencies. Paths for `psc`, `pex`, and `decl` must be relative to the manifest directory and may use `..` to reach sibling projects. For SDKs on another drive, [generate declarations](#generating-declarations) in the local repository and use a `repo` dependency. The `encoding` option applies only to `psc`.
+`name` is a unique source alias within the manifest. It need not match the declaration contents. Dependencies have no package version field, do not load another project's manifest, and do not resolve transitive dependencies. Paths for `psc`, `pex`, `decl` and `reed` must be relative to the manifest directory and may use `..` to reach sibling projects. For SDKs on another drive, [generate declarations](#generating-declarations) in the local repository and use a `repo` dependency. The `encoding` option applies only to `psc`.
 
 ```toml
 [[dependencies]]
@@ -115,7 +116,7 @@ kind = "decl"
 path = "../Declarations/shared-api.fdecl"
 ```
 
-All four inputs become the same declaration model before script selection and semantic analysis. Dependency function bodies are excluded from compilation, and dependencies produce no deployable code in the current build. Root project sources retain their bodies; `build` generates PEX only for root project scripts.
+The four API inputs above become the same declaration model before script selection and semantic analysis. The compiler excludes their function bodies. A `reed` dependency contributes ordinary module implementations instead. The [loader](../../modules/project/resolve/src/io/dependencies.rs) reads UTF-8 files and scans directories recursively for `.reed`. Only modules can be shared this way. They use the consumer's SDK declarations and SKSE setting. Module names remain case-sensitive, and duplicate module definitions conflict. The compiler can inline a helper or share a function within the consuming script. Only root scripts have their own PEX. A module dependency contributes no external runtime requirement.
 
 PSC and PEX directories must be nonempty. Invalid declarations and duplicate script names within one directory input, compared without case sensitivity, are errors. PSC dependencies and declaration generation share directory scanning, decoding, and API extraction. Files and subdirectories inside directory inputs must be ordinary filesystem entries; links and special entry types are rejected.
 
@@ -217,6 +218,25 @@ PSC extraction shares pure declaration validation with source analysis: malforme
 
 The current declaration model's `native` flag identifies an implementation supplied by the runtime. It does not encode whether a call is latent, synchronized with a game frame, or permitted in a particular runtime context. Names and the `native` flag alone cannot establish these properties. The [engine reference](../papyrus/runtime.md) records them separately; newer dialect constructs such as custom events, structs, access modifiers, and guards also require their own supported semantic representation before their declarations can be consumed as such.
 
+### Reference contracts for Reed
+
+A selected SDK can provide optional `nullability` on a top-level function or event member. For example, a global function with an `Actor` parameter named `actor` and an `Actor[]` result could carry the following field.
+
+```json
+{
+  "nullability": {
+    "source": "Vendor API reference, GetActors",
+    "version": "2.1",
+    "parameters": { "actor": { "nullable": false } },
+    "result": { "nullable": false, "element_nullable": false }
+  }
+}
+```
+
+Use these annotations only for a verified contract. Both `source` and `version` must identify the evidence. Parameter names use exact spelling. `nullable` describes an object or array reference. `element_nullable` describes object slots in an array and can be given independently. A parameter that defaults to `None` must allow it. The declaration reader checks shape and consistency. It cannot verify a vendor's promises.
+
+Reed checks arguments at calls to the selected member. A guaranteed result can be used directly on a global or `parent` call. Dynamic dispatch still allows an absent result. Inherited implementation parameters keep accepting absent references. Element guarantees appear in hover, while a read from a mutable object array still allows an empty slot. Unannotated references keep the conservative default. The annotations do not change Papyrus calls or add runtime checks.
+
 ## Declaration encoding
 
 JSON and binary `.fdecl` use the same model and validator. Decoding identifies the encoding by contents. [PSC generation](../../modules/tooling/declarations/src/lib.rs) reuses one declaration list for header checks and extraction. The complete bundle is checked after reopened state blocks have been merged. [ValidatedBundle](../../modules/formats/declarations/src/lib.rs) retains that result through encoding and cache writes. Decoded files, local cache payloads and editable models each require their own validation.
@@ -235,7 +255,7 @@ The decoder checks lengths, the digest, complete stream consumption, structure, 
 
 Array ordering and tag definitions belong to `modules/formats/declarations`. Rust memory layout is not the file protocol.
 
-Script, state and member arrays end with their documentation fields. The binary reader enforces the declared tuple shapes and validates the decoded model.
+Script and state arrays end with their documentation fields. A member has nine fields through documentation, followed by an optional reference contract. The tenth field is `[source, version, result_or_nil, [[parameter, reference], ...]]`. A reference stores `[nullable_or_nil, element_nullable_or_nil]`. The binary reader enforces the declared tuple shapes and validates the decoded model.
 
 ## Generating declarations
 

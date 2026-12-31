@@ -28,7 +28,7 @@ TextMate coloring is available immediately. The extension looks for the nearest 
 
 The first candidate starts one language server for the window. Folio analyzes `.psc` files in the project's source directory and includes `.reed` files when `experimental.reed` is enabled. Files outside all project sources and selected PSC dependencies keep syntax highlighting alone. Each project has separate diagnostics, progress, and symbol resolution. A missing SDK or invalid manifest is a project error. Other projects remain available.
 
-The [Reed language guide](https://github.com/RhNu/Folio/blob/main/docs/reed.md) describes the built-in modules. Reed includes `CK` by default. Set `skse = true` under `[languages.reed]` in an enabled project for `Menus`, `CameraStates`, runtime flags operations and typed ModEvent registrations. SDK declarations still come from project dependencies. Go to Definition opens built-in modules as read-only Reed sources.
+The [Reed language guide](https://github.com/RhNu/Folio/blob/main/docs/reed.md) describes the built-in modules. Reed includes `CK`, `ActorValues`, `CombatStates`, `SitStates` and `SleepStates` by default. Set `skse = true` under `[languages.reed]` for `Menus`, `CameraStates`, `Keys`, `ControlNames`, runtime flags operations and typed ModEvent subscriptions. SDK declarations still come from project dependencies. Go to Definition opens built-in modules as read-only Reed sources. A `kind = "reed"` dependency opens the actual shared file. You can edit it directly. Automated rename from one consumer cannot update other projects, so it excludes shared files.
 
 The server watches resolved manifests, source directories and dependencies, including external files, local repository entries and candidate paths that do not yet exist. It updates these watches when project inputs change. Opening another file in a loaded project reuses the session's semantic view when the inputs match.
 
@@ -65,6 +65,10 @@ The outline shows each `script`, `impl` and `module` in its own file. Use **Go t
 
 Enabled Reed files support diagnostics, declaration and language hover, references, signature help, semantic highlighting, parameter hints, CodeLens and verified rename. Renaming a member preserves its import aliases. To rename the member, start from its declaration or an unaliased use.
 
+Hover on a helper call for that script's expansion decision and external global call sites. Known waits describe their timers and possible access to shared fields or properties after resumption. A repeated form lookup shows the number of read sites in its body. These notes appear with hover details enabled.
+
+Type `event` in a state to complete an available event with its parameters. An empty implementation ends with `;`. In a typed `RegisterForModEvent` call, completion in `nameof` uses the event's payload. Put the cursor on a missing callback name and choose **Quick Fix** to create the exported event in the current script.
+
 Reed highlights loop headers, array patterns, interpolated expressions, `defer`, `nameof` and `stateof`. Hover over a keyword, annotation, built-in type, literal or operator for a Reed explanation and relevant examples. For example, hovering over `..` in a loop explains the range bounds. Inside an array pattern it explains how to skip slots. Hovering over a name in `nameof(OnStart)` or `stateof(Ready)` shows its declaration. Keyword completion also includes short explanations.
 
 The outline lists `enum` and `flags` types with their variants. Type the name followed by a dot to complete a variant. Hover over `|` in a `match` arm to see how alternatives work, or over the same operator in a mask expression to see how it combines bits. Hovering over a `form` reference shows the plugin filename, local FormID and nullable result type.
@@ -73,7 +77,7 @@ Use **Format Document** or enable **Editor: Format On Save** to format `.reed` f
 
 ## Editor information and navigation
 
-Hover starts with the owner and declaration. Documentation follows the signature, with provider information and navigation at the bottom. Inside a successful guard, a parameter declared as `Actor?` can be used as `Actor`. A call to a Papyrus API keeps its original declaration and shows the nullable result that Reed sees. These type notes stay visible when optional details are hidden. Papyrus `{ ... }` documentation is available from local sources, direct PSC dependencies, and newly generated declaration files. Existing PEX documentation strings are also preserved. Old declaration files remain readable; regenerate them to recover documentation from the original sources.
+Hover starts with the owner and declaration. Documentation follows the signature, with provider information and navigation at the bottom. Inside a successful guard, a parameter declared as `Actor?` can be used as `Actor`. A call to a Papyrus API keeps its original declaration and shows the result type that Reed sees. When the selected SDK supplies a nullability contract, hover includes its source and version. These type notes stay visible when optional details are hidden. Papyrus `{ ... }` documentation is available from local sources, direct PSC dependencies, and newly generated declaration files. Existing PEX documentation strings are also preserved. Old declaration files remain readable; regenerate them to recover documentation from the original sources.
 
 Language help works offline. Reed examples use Reed syntax and link to the language guide. Papyrus keywords, standard declaration flags, built-in types, literals and operators link to Creation Kit references. Papyrus help also works in selected PSC dependencies and read-only API documents.
 

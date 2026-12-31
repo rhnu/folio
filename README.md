@@ -20,7 +20,7 @@ folio verify
 
 `folio new` creates a manifest and a starter script under `Source/Scripts`. To initialize an existing directory, run `folio init --name MyMod` there. Project commands find the nearest `folio.toml` by searching upward from the current directory; use `--manifest-path <path>` to select one explicitly.
 
-By default, Folio reads `.psc` files from `Source/Scripts`, writes the root project's `.pex` files to `Scripts`, and keeps disposable caches and build records in `.folio`. Papyrus output filenames preserve the source spelling, so `MyQuest.psc` produces `MyQuest.pex`. Papyrus script lookup remains case-insensitive. Dependencies supply declarations for analysis. Folio does not deploy files to the game directory.
+By default, Folio reads `.psc` files from `Source/Scripts`, writes the root project's `.pex` files to `Scripts`, and keeps disposable caches and build records in `.folio`. Papyrus output filenames preserve the source spelling, so `MyQuest.psc` produces `MyQuest.pex`. Papyrus script lookup remains case-insensitive. Dependencies supply script declarations or local Reed modules. Folio does not deploy files to the game directory.
 
 ## Experimental Reed language
 
@@ -39,7 +39,7 @@ While Reed is experimental, releases may replace or remove syntax without keepin
 
 Reed supports [array literals and string interpolation](docs/reed.md#array-literals-and-interpolation). Use [`for` loops](docs/reed.md#iteration) to traverse arrays and integer ranges in either direction. Both `for` and `while` support `break` and `continue`.
 
-Use [`if let` and array patterns](docs/reed.md#conditional-bindings-and-array-patterns) to check a reference or bind selected slots. [`defer`](docs/reed.md#deferred-cleanup) runs cleanup on scope exit. [`nameof` and `stateof`](docs/reed.md#checked-runtime-names) check callback and state names at compile time.
+Use [array patterns](docs/reed.md#conditional-bindings-and-array-patterns) in `let … else`, `if let` and `match` to bind slots, skip them with `_` or test constants. [`defer`](docs/reed.md#deferred-cleanup) runs cleanup on scope exit. [`nameof` and `stateof`](docs/reed.md#checked-runtime-names) check callback and state names in Reed and selected Papyrus declarations. End an empty event or procedure with `;` to emit an empty implementation.
 
 Use [`match` and named enum values](docs/reed.md#match-and-enumerations) for menu choices and [`flags`](docs/reed.md#flags) for integer masks. A [typed `form` reference](docs/reed.md#typed-form-references) looks up a plugin record on each read and returns a nullable value.
 
@@ -104,7 +104,7 @@ version = "0.1.0"
 
 Use `[paths]` to change the source or output directory. The default `skyrim-se` target selects Skyrim Papyrus and generates PEX with debug information. The optional `[build]` table controls `target`, `debug-info` and `user-flags`. Papyrus call behavior is configured under `[languages.papyrus]`. See [manifest settings](docs/architecture/project-model.md#manifest) for examples.
 
-Dependencies can be PSC directories (`psc`), experimental PEX directories (`pex`), declaration files (`decl`), or entries in the user-level declaration repository (`repo`). All four supply API declarations. Later dependencies override earlier scripts as whole units; root project sources take precedence over every dependency. The project remains responsible for the required runtime implementations.
+API dependencies can be PSC directories (`psc`), experimental PEX directories (`pex`), declaration files (`decl`), or entries in the user-level declaration repository (`repo`). Later dependencies override earlier scripts as whole units. Root project sources take precedence over every dependency. The project remains responsible for the required runtime implementations. With Reed enabled, `kind = "reed"` loads a local file or directory of [shared modules](docs/reed.md#sharing-module-sources) for compilation into the consuming scripts.
 
 A mod's PSC directory can be used directly without adding a manifest to it:
 
@@ -123,7 +123,7 @@ path = "../OtherMod/Source/Scripts"
 
 The client requires VS Code 1.150.0 or later. It recognizes `.psc` and `.reed` files and provides file icons, syntax and semantic highlighting, declaration hover with documentation and source links, offline Skyrim language hover for keywords, built-in types, literals, and operators, completion, signature help, references, inheritance navigation, CodeLens, parameter hints, inferred Reed types, verified project renames, symbol search, and formatting. Papyrus language hover includes literal values, examples, and Creation Kit reference links in source and read-only API documents. Dependencies without PSC source open as read-only API declarations. It uses a configured Folio executable or directory, then searches `PATH`. To package the client, run `npm ci` and `npm run package` in `editors/vscode`. The VSIX does not include the Folio executable. See the [extension README](editors/vscode/README.md) for installation, settings, debugging, and publishing.
 
-Reed hover explains keywords, annotations, built-in types, literals and operators with examples and links to the language guide. The extension shows TextMate highlighting immediately. It starts one language server for the window when it finds a candidate `folio.toml`. You can open a parent folder containing multiple Mods. The nearest manifest's source directory and Reed switch determine which scripts belong to each project. Files outside project sources and selected PSC dependencies keep syntax coloring alone.
+Reed hover explains keywords, annotations, built-in types, literals and operators with examples and links to the language guide. [Call details](docs/reed.md#inspecting-a-call) show inline decisions, known waits and repeated form lookups. Event completion uses the selected contract and a quick fix can create a missing ModEvent handler. The extension shows TextMate highlighting immediately. It starts one language server for the window when it finds a candidate `folio.toml`. You can open a parent folder containing multiple Mods. The nearest manifest's source directory and Reed switch determine which scripts belong to each project. Selected PSC and shared Reed dependencies also receive project services.
 
 Document outlines can appear while the project loads. The first workspace symbol search discovers unopened projects and indexes their source declarations without loading their SDKs. The status bar follows the active file and distinguishes loading, background checks and problems. Project-wide diagnostics appear under `folio.toml`. Semantic highlighting, CodeLens and inlay hints refresh when the semantic view is ready. Projects share unchanged SDK declarations. The editor reuses disk-backed outlines and declarations across sessions under `FOLIO_HOME/cache/lsp` (default `~/.folio/cache/lsp`).
 

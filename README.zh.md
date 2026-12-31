@@ -20,7 +20,7 @@ folio verify
 
 `folio new` 创建清单和 `Source/Scripts` 下的起始脚本。要初始化已有目录，在该目录运行 `folio init --name MyMod`。项目命令从当前目录向上查找最近的 `folio.toml`；也可用 `--manifest-path <path>` 显式指定清单。
 
-默认情况下，Folio 从 `Source/Scripts` 读取 `.psc`，将根项目的 `.pex` 写入 `Scripts`，并在 `.folio` 中保存可丢弃的缓存与构建记录。Papyrus 输出文件名保留源文件名的大小写，例如 `MyQuest.psc` 生成 `MyQuest.pex`。Papyrus 查找脚本时仍忽略大小写。依赖为分析提供声明。Folio 不向游戏目录部署文件。
+默认情况下，Folio 从 `Source/Scripts` 读取 `.psc`，将根项目的 `.pex` 写入 `Scripts`，并在 `.folio` 中保存可丢弃的缓存与构建记录。Papyrus 输出文件名保留源文件名的大小写，例如 `MyQuest.psc` 生成 `MyQuest.pex`。Papyrus 查找脚本时仍忽略大小写。依赖可以提供脚本声明或本地 Reed 模块。Folio 不向游戏目录部署文件。
 
 ## 实验性语言 Reed
 
@@ -39,7 +39,7 @@ Reed 在实验期内不承诺源码兼容。新版本可以替换或删除语法
 
 Reed 支持[数组字面量和字符串插值](docs/reed.md#array-literals-and-interpolation)。用 [`for` 循环](docs/reed.md#iteration)可以正序或逆序遍历数组和整数范围。`for` 和 `while` 都支持 `break` 和 `continue`。
 
-用 [`if let` 和数组解构](docs/reed.md#conditional-bindings-and-array-patterns)检查可空引用或绑定指定位置的元素。[`defer`](docs/reed.md#deferred-cleanup) 在退出作用域时执行清理。[`nameof` 和 `stateof`](docs/reed.md#checked-runtime-names) 在编译时检查回调和状态名称。
+在 `let … else`、`if let` 和 `match` 中用[数组模式](docs/reed.md#conditional-bindings-and-array-patterns)绑定元素、用 `_` 忽略槽位或匹配常量。[`defer`](docs/reed.md#deferred-cleanup) 在退出作用域时执行清理。[`nameof` 和 `stateof`](docs/reed.md#checked-runtime-names) 可检查 Reed 与所选 Papyrus 声明中的回调和状态名称。空事件和无返回值函数以 `;` 结尾时会生成空实现。
 
 用 [`match` 和枚举](docs/reed.md#match-and-enumerations)处理菜单选项，用 [`flags`](docs/reed.md#flags)组合和检查整数掩码。[有类型的 `form` 引用](docs/reed.md#typed-form-references)在每次读取时查询插件记录，结果可以为 `none`。
 
@@ -104,7 +104,7 @@ version = "0.1.0"
 
 需要更改源码或输出目录时，使用 `[paths]`。默认目标 `skyrim-se` 使用 Skyrim Papyrus，生成带调试信息的 PEX。可选的 `[build]` 表支持 `target`、`debug-info` 和 `user-flags`。Papyrus 的调用行为在 `[languages.papyrus]` 中配置。示例见[清单设置](docs/architecture/project-model.md#manifest)。
 
-依赖支持 PSC 目录（`psc`）、实验性的 PEX 目录（`pex`）、声明文件（`decl`）和全局本地仓库条目（`repo`）。四种输入都提供 API 声明。后列依赖按整脚本覆盖前面的同名脚本；根项目源码优先于所有依赖。项目仍须自行提供所需的运行时实现。
+API 依赖支持 PSC 目录（`psc`）、实验性的 PEX 目录（`pex`）、声明文件（`decl`）和全局本地仓库条目（`repo`）。后列依赖按整脚本覆盖前面的同名脚本，根项目源码优先于所有依赖。项目仍须自行提供所需的运行时实现。启用 Reed 后还可以通过 `kind = "reed"` 加载本地文件或目录中的[共享模块](docs/reed.md#sharing-module-sources)，将用到的实现编译进调用脚本。
 
 模组的 PSC 目录可以直接使用，无需为其添加清单：
 
@@ -123,7 +123,7 @@ path = "../OtherMod/Source/Scripts"
 
 客户端需要 VS Code 1.150.0 或更高版本。它识别 `.psc` 和 `.reed` 文件，提供文件图标、语法与语义高亮、带文档和来源链接的声明 hover、针对关键字、内置类型、字面量和运算符的离线 Skyrim 语言 hover、补全、签名提示、引用查询、继承导航、CodeLens、参数提示、Reed 推断类型提示、经过验证的项目符号重命名、符号搜索和格式化。Papyrus 语言 hover 在源码和只读 API 文档中提供字面量值、示例与 Creation Kit 参考链接。没有 PSC 源码的依赖以只读 API 声明视图打开。它优先使用配置的 Folio 可执行文件或目录，然后搜索 `PATH`。在 `editors/vscode` 运行 `npm ci` 和 `npm run package` 可打包客户端。VSIX 不包含 Folio 可执行文件。安装、设置、调试和发布方式见[扩展 README](editors/vscode/README.md)。
 
-Reed 悬停文档解释关键字、注解、内置类型、字面量和运算符，并提供示例和语言指南链接。扩展打开文件时立即提供 TextMate 语法高亮。发现候选 `folio.toml` 后，当前窗口才会启动一个语言服务器。可以直接打开包含多个 Mod 的上级目录，扩展会根据最近清单的源码目录和 Reed 开关判断脚本归属。未归属项目且未被选为 PSC 依赖的文件只保留语法高亮。
+Reed 悬停文档解释关键字、注解、内置类型、字面量和运算符，并提供示例和语言指南链接。[调用详情](docs/reed.md#inspecting-a-call)展示内联决定、已知的等待行为和重复的 Form 查询。事件补全使用已选契约，快速修复可以生成缺失的 ModEvent 回调。扩展打开文件时立即提供 TextMate 语法高亮。发现候选 `folio.toml` 后，当前窗口才会启动一个语言服务器。可以直接打开包含多个 Mod 的上级目录，扩展会根据最近清单的源码目录和 Reed 开关判断脚本归属。所选 PSC 和共享 Reed 依赖也能使用项目语言服务。
 
 项目加载期间即可查询文档大纲。首次搜索工作区符号时，扩展会发现尚未打开的项目，只索引源码声明，无需加载这些项目的 SDK。状态栏跟随当前文件，区分加载、后台检查和项目问题。项目级诊断显示在 `folio.toml` 下。语义分析就绪后刷新语义高亮、CodeLens 和内联提示。不同项目可以共享未变化的 SDK 声明，编辑器还会从 `FOLIO_HOME/cache/lsp`（默认 `~/.folio/cache/lsp`）读取之前会话缓存的已保存文件大纲和依赖声明。
 

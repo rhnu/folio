@@ -123,6 +123,8 @@ Group several members from one owner with `import Debug.{Trace, Notification as 
 
 The table applies to functions with Reed bodies and to properties. Fields are private. Constants, enumerations and form references may be private or `pub`. Use `global fn` for a function that needs no script instance. A native declaration supplies an external entry point and ends with a semicolon. Both forms export their runtime name automatically. An explicit visibility modifier is an error.
 
+End an intentionally empty procedure or event with `;`. For example, `export event OnSignal(code: Int);` defines an empty handler in the default state. The handler remains callable and a state can replace it. A procedure such as `fn Ignore();` also has a real implementation. Only `native` delegates the implementation to an external binding. A function with a result must supply a value. Use a block for statements or a comment explaining the behavior.
+
 ```text
 script Device;
 
@@ -339,7 +341,9 @@ Each read calls the lookup and casts the result to the declared type when needed
 
 An `Actor[]` holds `Actor?` slots. Both `actors.Find(none)` and `actors.RFind(none)` can locate an empty slot. They also accept an `Actor` or `Actor?` as the search value. The start index is always an `Int`, and arrays of `Int`, `Float`, `Bool` or `String` require a non-null search value. If the array itself can be absent (`Actor[]?`), check it first or use `actors?.Find(none) ?? -1`.
 
-Use `Actor?` or `Actor[]?` when a reference can be absent. Uninitialized reference storage requires a nullable type. Papyrus callers can pass `None`, so script and array inputs to exported functions, events and writable properties must use `?`. Check the input before passing it to a Reed helper that requires a present value. A getter with a restricted setter can still return a non-null reference. A dynamically dispatched exported method can run a Papyrus override. Its reference result is nullable at the call site, as are reference results from native functions. Direct `parent` calls and global functions with Reed bodies preserve their declared result types. A cast that can fail produces a nullable reference.
+Use `Actor?` or `Actor[]?` when a reference can be absent. Uninitialized reference storage requires a nullable type. Papyrus callers can pass `None`, so script and array inputs to exported functions, events and writable properties must use `?`. Check the input before passing it to a Reed helper that requires a present value. A getter with a restricted setter can still return a non-null reference. A dynamically dispatched exported method can run a Papyrus override. Its reference result is nullable at the call site. A cast that can fail also produces a nullable reference.
+
+Direct `parent` calls and global functions with Reed bodies preserve their declared result types. Reference results from native and Papyrus APIs are nullable by default. A selected [SDK declaration](architecture/project-model.md#declaration-model) can guarantee a present result for a global or `parent` call, or require a present argument. Hover shows the source and version of the contract. Mutable object array slots remain nullable.
 
 A local checked against `none` can be used as present on the matching path. Reassignment invalidates this fact. Store a property read in a local to check and reuse the same value. Use `let player = CK.AsPlayer(caster) else return;` when a missing value only needs an early exit. A single `return` with or without a value, `continue` or `break` can follow `else` directly. Use a block for logging or other work before leaving. Every path through it must exit.
 
@@ -377,9 +381,28 @@ fn Changed(history: String[]?): Bool {
 }
 ```
 
-An array pattern accepts a present or nullable array. A missing array fails the match. Without `..`, the length must match exactly. A single `..` skips zero or more slots at the beginning, middle or end. For instance, `[first, .., last]` requires at least two slots. No slice is allocated. Reed checks the length before reading any slots and reads the selected values once in source order.
+Array patterns work in `let … else`, `if let` and `match`. A missing array fails an array pattern. Without `..`, the length must match exactly. A single `..` skips zero or more slots at the beginning, middle or end. For instance, `[first, .., last]` requires at least two slots. No slice is allocated. Reed checks the length before reading any slots. Each pattern reads the selected values once in source order.
 
-Bindings are immutable and must have distinct names. Object slots keep their nullable type even after a successful match. With `let [a, b] = input else return;`, a successful match makes the names available to the rest of the enclosing block.
+Inside the brackets, a bare identifier introduces an immutable binding. Names must be distinct. Object slots keep their nullable type. Use `_` to skip one slot without reading it. A literal, a qualified constant such as `Action.Open` or a parenthesized constant such as `(Ok)` tests its value. The parentheses distinguish a constant from a new binding.
+
+```text
+script MenuResult;
+
+enum Action: Int { Open = 1, Close = 2 }
+
+fn Opens(result: Int[]?): Bool {
+    let [Action.Open] = result else return false;
+    true
+}
+
+fn Selected(result: Int[]?): Int => match result {
+    [Action.Open, id] => id,
+    [Action.Close] | [0] => -1,
+    _ => -2,
+};
+```
+
+With `let [_, id] = input else return;`, a successful match makes `id` available to the rest of the enclosing block. In `if let` and `match`, new names are visible only in the successful branch. An arm that introduces names must have just one pattern. `[..]` matches every present array, so `none` and `[..]` together cover a nullable array.
 
 ### Deferred cleanup
 
@@ -407,7 +430,7 @@ The block uses names visible at registration and reads their values at exit. Ini
 ```text
 script Lifecycle : Quest {
     event OnInit() { GotoState(stateof(Ready)); }
-    export event Reload() {}
+    export event Reload();
 
     state Ready {
         event Reload() { GotoState(""); }
@@ -450,7 +473,9 @@ script Listener : Quest {
 }
 ```
 
-In a callable body, `nameof` resolves an exported instance function or event of the current script, including inherited entries. `stateof` resolves a named state declared in the script or an `impl`. Use `other.GotoState(stateof(Listener.Active))` when `other` is a `Listener` or a descendant. The same owner check applies to either side of `==` and `!=` with `GetState()`. Immutable local aliases retain this check. Dynamic strings are still allowed. Use `GotoState("")` for the unnamed state.
+In a callable body, `nameof` resolves an exported instance function or event. `stateof` resolves a declared state. Both accept a script name or imported script alias, including selected Papyrus scripts and declaration dependencies. Omit the qualifier for the current script. Lookup follows inheritance and uses the exact source or API spelling. For example, `nameof(Listener.OnSceneStart)` refers to the exported event above. A declared state with no methods is still a valid reference.
+
+Use `other.GotoState(stateof(Listener.Active))` when `other` is a `Listener` or a descendant. The same owner check applies to either side of `==` and `!=` with `GetState()`. Immutable local aliases retain this check. Dynamic strings are still allowed. Use `GotoState("")` for the unnamed state.
 
 Both expressions compile to the exact runtime `String`. They never invoke a callback or change the current state. Navigation and verified rename follow the references. Review external consumers and ordinary strings separately.
 
@@ -474,13 +499,28 @@ script SceneListener : Quest {
 }
 ```
 
-Folio checks the receiver, callback kind, parameter count and ordered types. Registration still passes two strings. No listener script or registration call is generated by the module itself. The sender defines the actual wire name and payload, so use its exact spelling and types. Ordinary string registrations remain available for dynamic names and carry no payload contract.
+Folio checks the receiver, callback kind, parameter count and ordered types. A qualified callback must also belong to the receiver or an ancestor. Registration still passes two strings. Use `UnregisterForModEvent(SceneEvents.Started)` to remove that subscription. The script controls when to register and unregister. The sender defines the actual wire name and payload, so use its exact spelling and types. Ordinary string registrations remain available for dynamic names and carry no payload contract.
+
+In VS Code, completion inside `nameof` uses the selected event contract. If the receiver needs a new handler, use the quick fix on the unresolved name to insert an `export event` with the ordered parameters and a semicolon. In a state, event completion inserts the implementation header using the existing contract.
 
 ## Modules and inline calls
 
 A module can contain constants, enumerations, form references, functions and optional [event contracts](#typed-modevent-registrations). Use `pub` to make them available outside that module. Its functions run in the consuming script. Small calls normally expand in place. A larger or recursive helper can remain as one generated global function shared within that script.
 
 Use `inline` to require expansion. Mandatory expansion must have a statically known target and fit the compiler budget. Recursive mandatory calls, dynamic dispatch and state replacements are errors. On a script, this feature is restricted to private functions with bodies. Arguments are evaluated once, and a return in an expanded function returns to its caller.
+
+### Sharing module sources
+
+Add a [Reed dependency](architecture/project-model.md#dependency-inputs) in each consuming project. The path can select one `.reed` file or a directory of modules.
+
+```toml
+[[dependencies]]
+name = "shared"
+kind = "reed"
+path = "../Shared/Rules.reed"
+```
+
+Use ordinary module names and `import` declarations in code. The dependency name identifies its source in the project. Only `module` declarations are allowed in the shared input. Each consumer supplies its own SDK and language settings. Changes to shared implementations participate in the build fingerprint. Shared sources produce no standalone PEX.
 
 ### Built-in modules
 
@@ -489,10 +529,23 @@ Folio ships [read-only Reed sources](../modules/compiler/analysis/src/library/) 
 | Availability | Member | Behavior |
 | --- | --- | --- |
 | Reed | `CK.AsPlayer(target: ObjectReference?): Actor?` | Returns `none` for a missing target. Otherwise calls `Game.GetPlayer()` once and returns the player on an identity match. Always expands inline. |
-| Reed with SKSE | `Menus.Dialogue`, `Menus.Crafting` | String constants for `UI.IsMenuOpen`. |
-| Reed with SKSE | `CameraStates.Dragon` | Skyrim SE camera state ID `12` for `Game.GetCameraState()`. |
+| Reed | [`ActorValues`](../modules/compiler/analysis/src/library/ActorValues.reed) | Actor value names such as `Health`, `Magicka` and `Stamina` for calls such as `actor.GetActorValue(ActorValues.Health)`. |
+| Reed | [`CombatStates`](../modules/compiler/analysis/src/library/CombatStates.reed) | `OutOfCombat`, `InCombat` and `Searching` for `Actor.GetCombatState`. |
+| Reed | [`SitStates`](../modules/compiler/analysis/src/library/SitStates.reed), [`SleepStates`](../modules/compiler/analysis/src/library/SleepStates.reed) | Sitting and sleeping states, including `Standing` and `Awake`. |
+| Reed with SKSE | [`Menus`](../modules/compiler/analysis/src/library/Menus.reed) | Menu names such as `Dialogue` and `Crafting` for `UI.IsMenuOpen`. |
+| Reed with SKSE | [`CameraStates`](../modules/compiler/analysis/src/library/CameraStates.reed) | Skyrim SE camera state IDs for `Game.GetCameraState()`, including `Dragon`. |
+| Reed with SKSE | [`Keys`](../modules/compiler/analysis/src/library/Keys.reed) | Physical keyboard, mouse and gamepad codes such as `Keys.E` and `Keys.GamepadA`. |
+| Reed with SKSE | [`ControlNames`](../modules/compiler/analysis/src/library/ControlNames.reed) | Logical controls such as `ControlNames.Activate` for `Input.GetMappedKey`. |
 
 Use the SDK names for direct calls. For example, write `UI.IsMenuOpen(Menus.Dialogue)`. The SKSE script name remains available to the project's own SDK declarations.
+
+### Inspecting a call
+
+Hover over the name at a call site to see how that script uses a helper. The editor reports required or automatic expansion, or why the compiler kept a shared helper. External global call counts refer to call sites in the expanded code. A branch can skip a site and a loop can execute it repeatedly.
+
+Hover also identifies known `Utility.Wait`, `Utility.WaitMenuMode` and `Utility.WaitGameTime` calls, including calls reached through Reed helpers. The first timer pauses in menu mode, the second keeps running, and the third counts game hours. Shared fields and properties can change while execution is suspended. A local preserves a captured value but cannot freeze a referenced object. Other calls can also permit reentry. See [Papyrus execution](papyrus/runtime.md#native-delayed-and-latent-behavior).
+
+When a body reads the same typed form at several sites, hover shows the number of sites. Store a result in a `let` only if all uses should observe the same lookup.
 
 ## Tools and artifacts
 
