@@ -2,7 +2,7 @@
   "name": "folio-vscode",
   "displayName": "Folio",
   "description": "Language support for Papyrus and the experimental Reed language",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "publisher": "folio-local",
   "private": true,
   "extensionKind": [
