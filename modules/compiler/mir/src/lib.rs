@@ -16,6 +16,19 @@ mod expand;
 #[derive(Debug)]
 pub struct Program {
     pub bodies: BTreeMap<MemberId, Body>,
+    /// Decisions for this consumer. A module may expand in one script and be
+    /// shared in another, even when both calls refer to the same declaration.
+    pub inlining: BTreeMap<MemberId, InlineDecision>,
+}
+
+/// The reason recorded by the expander, before unused helpers are removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineDecision {
+    Required,
+    Automatic,
+    AboveThreshold { cost: usize, limit: usize },
+    GrowthLimit,
+    RecursiveDependency,
 }
 
 #[derive(Debug)]
@@ -92,8 +105,8 @@ pub fn build(source: &Script, cancelled: &dyn Fn() -> bool) -> Result<Program, E
     if !errors.is_empty() {
         return Err(Error::Rejected(errors));
     }
-    expand::inline(source, &mut bodies, cancelled)?;
-    Ok(Program { bodies })
+    let inlining = expand::inline(source, &mut bodies, cancelled)?;
+    Ok(Program { bodies, inlining })
 }
 
 /// Compile one isolated body with the same expression and statement rules used

@@ -119,6 +119,8 @@ fn nested_expansion_tracks_the_entire_call_site_chain() {
     add_function(&mut script, 3, "Constant", None, Some(InlinePolicy::Always));
     let result = build(&script, &|| false).unwrap();
     assert_eq!(result.bodies.len(), 1);
+    assert_eq!(result.inlining[&MemberId(1)], InlineDecision::Automatic);
+    assert_eq!(result.inlining[&MemberId(2)], InlineDecision::Required);
     let main = &result.bodies[&MemberId(0)];
     let origin = main
         .blocks
@@ -144,6 +146,10 @@ fn recursion_retains_preferred_helpers_and_rejects_mandatory_cycles() {
     add_function(&mut script, 3, "B", Some("A"), Some(InlinePolicy::Prefer));
     let result = build(&script, &|| false).unwrap();
     assert_eq!(result.bodies.len(), 3);
+    assert_eq!(
+        result.inlining[&MemberId(1)],
+        InlineDecision::RecursiveDependency
+    );
     script
         .inline
         .values_mut()
@@ -246,6 +252,8 @@ fn shared_helpers_bound_transitive_expansion_even_when_each_body_is_small() {
     }
     let program = build(&script, &|| false).unwrap();
     assert_eq!(program.bodies.len(), 3);
+    assert!(matches!(program.inlining[&MemberId(1)],
+        InlineDecision::AboveThreshold { cost, limit } if cost > limit));
     for policy in script.inline.values_mut() {
         *policy = InlinePolicy::Always;
     }

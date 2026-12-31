@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use folio_hir::{InlinePolicy, MemberId, MemberKind, Script, Symbol};
 
-use crate::{Body, Dispatch, Error, Op, Operand, Rvalue, issue};
+use crate::{Body, Dispatch, Error, InlineDecision, Op, Operand, Rvalue, issue};
 
 mod splice;
 
@@ -99,15 +99,24 @@ pub(super) fn inline(
     source: &Script,
     bodies: &mut BTreeMap<MemberId, Body>,
     cancelled: &dyn Fn() -> bool,
-) -> Result<(), Error> {
+) -> Result<BTreeMap<MemberId, InlineDecision>, Error> {
+    let mut decisions = BTreeMap::new();
     if source.inline.is_empty() && source.module_helpers.is_empty() {
-        return Ok(());
+        return Ok(decisions);
     }
     let calls = Calls::new(source)?;
     let mut budget = MAX_GROWTH;
     for policy in [InlinePolicy::Always, InlinePolicy::Prefer] {
         if source.inline.values().any(|&p| p == policy) {
-            expand_policy(source, bodies, &calls, policy, &mut budget, cancelled)?;
+            expand_policy(
+                source,
+                bodies,
+                &calls,
+                policy,
+                &mut budget,
+                &mut decisions,
+                cancelled,
+            )?;
         }
     }
     // A residual helper can call another helper. Start at real script members
@@ -138,7 +147,7 @@ pub(super) fn inline(
         }
     }
     bodies.retain(|id, _| used.contains(id));
-    Ok(())
+    Ok(decisions)
 }
 
 fn weight(body: &Body, parameters: usize) -> usize {
@@ -166,6 +175,7 @@ fn expand_policy(
     calls: &Calls<'_>,
     policy: InlinePolicy,
     budget: &mut usize,
+    decisions: &mut BTreeMap<MemberId, InlineDecision>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), Error> {
     let mut users = BTreeMap::<MemberId, Vec<MemberId>>::new();
@@ -200,24 +210,28 @@ fn expand_policy(
         if let Some(callers) = users.get(&id) {
             let cost =
                 weight(&body, source.members[id.0].parameters.len()).saturating_mul(callers.len());
-            if policy == InlinePolicy::Always || cost <= SMALL_BODY {
-                let Some(next) = budget.checked_sub(cost) else {
-                    if policy == InlinePolicy::Always {
-                        return Err(Error::Rejected(vec![issue(
-                            "lowering.inline-limit",
-                            format!(
-                                "mandatory expansion exceeds {MAX_GROWTH} graph items in one script"
-                            ),
-                            source.members[id.0].span,
-                        )]));
-                    }
-                    bodies.insert(id, body);
-                    release(callers, &mut remaining, &mut ready);
-                    continue;
-                };
+            let decision = if policy == InlinePolicy::Prefer && cost > SMALL_BODY {
+                InlineDecision::AboveThreshold {
+                    cost,
+                    limit: SMALL_BODY,
+                }
+            } else if let Some(next) = budget.checked_sub(cost) {
                 *budget = next;
                 selected.insert(id);
-            }
+                match policy {
+                    InlinePolicy::Always => InlineDecision::Required,
+                    InlinePolicy::Prefer => InlineDecision::Automatic,
+                }
+            } else if policy == InlinePolicy::Always {
+                return Err(Error::Rejected(vec![issue(
+                    "lowering.inline-limit",
+                    format!("mandatory expansion exceeds {MAX_GROWTH} graph items in one script"),
+                    source.members[id.0].span,
+                )]));
+            } else {
+                InlineDecision::GrowthLimit
+            };
+            decisions.insert(id, decision);
             release(callers, &mut remaining, &mut ready);
         }
         bodies.insert(id, body);
@@ -243,6 +257,9 @@ fn expand_policy(
     }
     // Unresolved optional cycles may still use unrelated small leaves.
     for &id in remaining.keys() {
+        if users.contains_key(&id) {
+            decisions.insert(id, InlineDecision::RecursiveDependency);
+        }
         let mut body = bodies.remove(&id).expect("pending definition has a graph");
         splice::expand(&mut body, source, bodies, calls, &selected, cancelled)?;
         bodies.insert(id, body);
