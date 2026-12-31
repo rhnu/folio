@@ -37,6 +37,7 @@ struct QueryCache {
     declarations: Declarations,
     references: SingleFlight<ReferenceIndex>,
     hierarchy: SingleFlight<HierarchyIndex>,
+    execution: crate::reed::execution::Execution,
 }
 
 /// Shares lazy query indices across requests over precisely the same analysis inputs.
@@ -104,6 +105,7 @@ impl IdeSnapshot {
                 declarations,
                 references: SingleFlight::default(),
                 hierarchy: SingleFlight::default(),
+                execution: crate::reed::execution::Execution::default(),
             }),
             cancelled: Arc::new(|| false),
         }
@@ -362,6 +364,8 @@ impl IdeSnapshot {
     pub(crate) fn hierarchy(&self) -> Option<&HierarchyIndex> {
         cached(self, &self.cache.hierarchy, || HierarchyIndex::build(self))
     }
+
+    pub(crate) fn execution(&self) -> &crate::reed::execution::Execution { &self.cache.execution }
 }
 
 /// One builder per index. References depend on occurrences, which may consult

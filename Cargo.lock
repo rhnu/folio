@@ -480,6 +480,7 @@ dependencies = [
  "folio-diagnostics",
  "folio-format-declarations",
  "folio-hir",
+ "folio-mir",
  "folio-papyrus",
  "folio-profiles",
  "folio-reed",

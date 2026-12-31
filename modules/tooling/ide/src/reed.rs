@@ -9,6 +9,7 @@ use folio_source::{FileId, SourceSpan, TextRange};
 
 use crate::{Hover, IdeSnapshot, SemanticToken, SemanticTokenKind as Token, display_type};
 
+pub(crate) mod execution;
 pub(crate) mod help;
 
 mod outline;
@@ -347,6 +348,8 @@ pub(crate) fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hov
     if let Some(ty) = view.analysis.type_at(file, byte) {
         at_use(&mut result, &view.analysis, &ty);
     }
+    view.execution()
+        .describe(view, &item, &token, &mut result.details);
     result.span = Some(item.span);
     Some(result)
 }

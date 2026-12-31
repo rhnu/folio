@@ -9,6 +9,7 @@ folio-analysis = { path = "../../compiler/analysis" }
 folio-reed = { path = "../../languages/reed" }
 folio-format-declarations = { path = "../../formats/declarations" }
 folio-hir = { path = "../../compiler/hir" }
+folio-mir = { path = "../../compiler/mir" }
 folio-papyrus = { path = "../../languages/papyrus" }
 folio-source = { path = "../../foundation/source" }
 folio-profiles = { path = "../../foundation/profiles" }
