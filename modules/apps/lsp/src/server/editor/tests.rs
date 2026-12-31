@@ -14,9 +14,11 @@ use folio_project_resolve::{
 use super::*;
 use crate::{protocol::path_to_uri, server::documents::SessionDocuments};
 
+mod callbacks;
 mod formatting;
 mod language_hover;
 mod lenses;
+mod shared;
 
 #[test]
 fn reed_library_declarations_use_read_only_reed_documents() {
@@ -137,6 +139,16 @@ fn context_file(
     api: Option<DeclarationBundle>,
     psc: Option<&str>,
 ) -> QueryContext {
+    context_file_with_skse(filename, source, api, psc, false)
+}
+
+fn context_file_with_skse(
+    filename: &str,
+    source: &str,
+    api: Option<DeclarationBundle>,
+    psc: Option<&str>,
+    skse: bool,
+) -> QueryContext {
     let mut manifest = String::from("[package]\nname='demo'\nversion='0.1.0'\n");
     if api.is_some() {
         manifest.push_str("\n[[dependencies]]\nname='api'\n");
@@ -151,6 +163,9 @@ fn context_file(
         .is_some_and(|ext| ext.eq_ignore_ascii_case("reed"))
     {
         manifest.push_str("\n[experimental]\nreed=true\n");
+        if skse {
+            manifest.push_str("\n[languages.reed]\nskse=true\n");
+        }
     }
     let manifest = folio_project_resolve::manifest::parse("folio.toml", &manifest).unwrap();
     let input = LoadedSourceInput {

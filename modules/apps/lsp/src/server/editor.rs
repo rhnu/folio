@@ -112,7 +112,7 @@ impl EditorQuery {
                     &context.versions,
                 ) =>
             {
-                Err((-32801, "open buffers changed during rename".into()))
+                Err((-32801, "open buffers changed during workspace edit".into()))
             },
             Self::Formatting(query) if !query.document.current(live) => {
                 Err((-32801, "document changed during formatting".into()))
@@ -310,7 +310,7 @@ impl Server {
         let Some(mut context) = self.query_context() else {
             return self.reply(&id, &empty_answer(method));
         };
-        if method == "textDocument/rename"
+        if matches!(method, "textDocument/rename" | "textDocument/codeAction")
             && !context.capture_edit_inputs(&*self.workspace_documents.lock()?)
         {
             return self.error(&id, -32801, "open buffers differ from the project snapshot");
@@ -344,7 +344,10 @@ impl Server {
             context_started,
         } = timing;
         let (generation, edits) = match &query {
-            EditorQuery::Semantic(context) => (context.generation, method == "textDocument/rename"),
+            EditorQuery::Semantic(context) => (
+                context.generation,
+                matches!(method, "textDocument/rename" | "textDocument/codeAction"),
+            ),
             EditorQuery::Formatting(_) => (self.generation.load(Ordering::SeqCst), true),
         };
         let workspace = edits.then(|| self.workspace_documents.clone());
@@ -681,6 +684,7 @@ pub(super) fn empty_answer(method: &str) -> Value {
     match method {
         "textDocument/semanticTokens/full" => json!({"data":[]}),
         "textDocument/documentSymbol"
+        | "textDocument/codeAction"
         | "textDocument/codeLens"
         | "textDocument/inlayHint"
         | "textDocument/references"

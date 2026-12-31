@@ -138,6 +138,7 @@ pub(super) fn symbol_origin(metadata: &Metadata, script: &str) -> Option<String>
         SourceId::Project => "project",
         SourceId::Dependency { kind, .. } => match kind {
             DependencyKind::Psc => "PSC dependency",
+            DependencyKind::Reed => "Reed module dependency",
             DependencyKind::Decl => "declaration",
             DependencyKind::Repo => "repository declaration",
             DependencyKind::Pex => "PEX declaration",

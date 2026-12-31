@@ -22,6 +22,8 @@ pub(super) struct EditorProject {
 pub(super) struct DocumentIndex {
     pub paths: BTreeMap<PathBuf, FileId>,
     pub files: BTreeMap<FileId, PathBuf>,
+    /// Physical Reed dependencies can also have consumers outside this snapshot.
+    pub shared_modules: BTreeSet<FileId>,
     pub uris: BTreeMap<String, FileId>,
     pub external_paths: BTreeMap<PathBuf, String>,
     pub external_uris: BTreeMap<String, String>,
@@ -52,6 +54,9 @@ impl EditorProject {
         }
         let mut documents = DocumentIndex::default();
         for (&file, source) in &input.sources {
+            if source.package_key != resolved.loaded().root_key {
+                documents.shared_modules.insert(file);
+            }
             documents.paths.insert(source.canonical_path.clone(), file);
             documents.files.insert(file, source.canonical_path.clone());
             documents

@@ -34,6 +34,7 @@ impl QueryContext {
             return Ok(empty_answer(method));
         }
         let result = match method {
+            "textDocument/codeAction" => return self.callback_actions(params, file, &positions),
             "textDocument/completion" => return self.completion(params, file, &positions),
             "textDocument/signatureHelp" => {
                 let Some((_, byte)) = self.at(params) else {
@@ -84,6 +85,7 @@ impl QueryContext {
                 };
                 let target = folio_ide::prepare_rename(view, file, byte)
                     .map_err(|error| (-32602, error.to_string()))?;
+                self.check_rename_owner(target.definition.file)?;
                 json!({"range":range_json(positions.range(target.span.range,self.encoding).ok_or((-32602,"invalid rename range".into()))?),
                     "placeholder":target.placeholder})
             },
@@ -91,6 +93,59 @@ impl QueryContext {
             _ => Value::Null,
         };
         Ok(result)
+    }
+
+    fn callback_actions(
+        &self,
+        params: &Value,
+        file: FileId,
+        positions: &PositionIndex<'_>,
+    ) -> QueryResult {
+        if let Some(kinds) = params["context"]["only"].as_array()
+            && !kinds.iter().any(|kind| kind == "quickfix")
+        {
+            return Ok(json!([]));
+        }
+        let range = crate::protocol::parse_range(&params["range"])
+            .ok_or((-32602, "invalid code action range".into()))?;
+        let (Some(start), Some(end)) = (
+            positions.offset(range.start, self.encoding),
+            positions.offset(range.end, self.encoding),
+        ) else {
+            return Err((-32602, "invalid code action position".into()));
+        };
+        if start > end {
+            return Err((-32602, "reversed code action range".into()));
+        }
+        let Some(path) = self.project.documents.files.get(&file) else {
+            return Ok(json!([]));
+        };
+        let Some(uri) = self.opened.uri(path) else {
+            return Ok(json!([]));
+        };
+        let mut actions = Vec::new();
+        for action in
+            folio_ide::reed_callback_actions(&self.project.view, file, TextRange { start, end })
+        {
+            let offset = action.offset;
+            let Some(range) = positions.range(
+                TextRange {
+                    start: offset,
+                    end: offset,
+                },
+                self.encoding,
+            ) else {
+                continue;
+            };
+            actions.push(json!({
+                "title":action.title, "kind":"quickfix",
+                "edit":{"documentChanges":[{
+                    "textDocument":{"uri":uri,"version":self.versions.get(path)},
+                    "edits":[{"range":range_json(range),"newText":action.text}]
+                }]}
+            }));
+        }
+        Ok(Value::Array(actions))
     }
 
     /// Translate the completion query using the captured project view.
@@ -209,6 +264,17 @@ impl QueryContext {
         ))
     }
 
+    fn check_rename_owner(&self, file: FileId) -> Result<(), (i32, String)> {
+        if self.project.documents.shared_modules.contains(&file) {
+            return Err((
+                -32602,
+                "This project cannot verify a rename across all consumers of a shared Reed module"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Translate the rename query using the captured project view.
     fn rename(&self, params: &Value, file: FileId) -> QueryResult {
         let view = &self.project.view;
@@ -233,6 +299,7 @@ impl QueryContext {
         }
         let mut documents = Vec::with_capacity(grouped.len());
         for (file, edits) in grouped {
+            self.check_rename_owner(file)?;
             let path = &self.project.documents.files[&file];
             let uri = self.opened.uri(path).ok_or_else(|| {
                 (

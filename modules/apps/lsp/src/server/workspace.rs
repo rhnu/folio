@@ -289,6 +289,7 @@ impl Workspace {
             | "textDocument/references"
             | "textDocument/documentHighlight"
             | "textDocument/completion"
+            | "textDocument/codeAction"
             | "completionItem/resolve"
             | "textDocument/codeLens"
             | "codeLens/resolve"

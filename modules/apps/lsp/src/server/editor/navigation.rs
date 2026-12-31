@@ -157,6 +157,17 @@ impl QueryContext {
             }
             let origin = self.project.documents.files.get(&at.file).map(|path| {
                 let loaded = resolved.loaded();
+                if let Some(source) = resolved.disk_source(path)
+                    && let Some(dependency) = loaded
+                        .dependencies
+                        .iter()
+                        .find(|dep| dep.source_key == source.package_key)
+                {
+                    return format!(
+                        "{} (Reed module)  /  {}",
+                        dependency.name, source.display_path
+                    );
+                }
                 let manifest = &loaded.root.manifest;
                 let name = std::path::Path::new(&loaded.root_key)
                     .parent()
