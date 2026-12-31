@@ -52,6 +52,15 @@ struct Providers {
 
 impl Selection {
     fn new(loaded: LoadedProject) -> Result<Self, LoadError> {
+        let mut roots = BTreeMap::new();
+        for (index, input) in loaded.source_inputs.iter().enumerate() {
+            if roots.insert(input.canonical_path.clone(), index).is_some() {
+                return Err(LoadError::InvalidPath {
+                    path: input.canonical_path.clone(),
+                    reason: "the same source was included more than once by the project or its Reed dependencies",
+                });
+            }
+        }
         let metadata = graph::resolve(&loaded.root, &loaded.dependencies)
             .map_err(|cause| LoadError::Resolve(Box::new(cause)))?;
         let mut root_scripts = Vec::new();
@@ -62,12 +71,6 @@ impl Selection {
                 SourceId::Dependency { index, .. } => dependency_counts[index] += 1,
             }
         }
-        let roots = loaded
-            .source_inputs
-            .iter()
-            .enumerate()
-            .map(|(index, source)| (source.canonical_path.clone(), index))
-            .collect();
         Ok(Self {
             capture: None,
             roots: Arc::new(roots),
@@ -124,6 +127,7 @@ impl LoadedProject {
                     *entry = syntax.providers(input, text, dialect);
                 }
             }
+            update_module_digests(&mut self, &buffers);
         }
         self.select(buffers, None, syntax.finish())
     }
@@ -406,6 +410,13 @@ impl ResolvedProject {
                 &mut syntax,
             )?;
             apply_dependency_overlays(&mut loaded, &buffers, &self.editor)?;
+            if loaded.source_inputs.iter().any(|input| {
+                input.package_key != loaded.root_key
+                    && buffers.get(&input.canonical_path)
+                        != self.editor.initial.get(&input.canonical_path)
+            }) {
+                update_module_digests(loaded.to_mut(), &buffers);
+            }
         }
         let current = match loaded {
             Cow::Borrowed(_) => Arc::clone(&self.disk),
@@ -536,15 +547,31 @@ fn apply_root_overlays(
         let Some(text) = buffers.get(path) else {
             continue;
         };
-        if !path.starts_with(&directory) {
-            continue;
-        }
         let manifest = &loaded.root.manifest;
         if !manifest.includes_source(path) {
             continue;
         }
-        let relative = relative_portable(&directory, path)?;
-        let display = format!("{}/{relative}", manifest.source_path.value);
+        // A newly opened module may not exist on disk yet. Its owning
+        // dependency must still reject scripts and impl fragments.
+        let (package_key, display) = if SourceLanguage::for_path(path, dialect)
+            == SourceLanguage::Reed
+            && let Some(dep) = loaded.dependencies.iter().find(|dep| {
+                dep.kind == DependencyKind::Reed && path.starts_with(&dep.canonical_path)
+            }) {
+            let relative = relative_portable(&dep.canonical_path, path)?;
+            (
+                dep.source_key.clone(),
+                format!("{}/{relative}", dep.declared_path),
+            )
+        } else if path.starts_with(&directory) {
+            let relative = relative_portable(&directory, path)?;
+            (
+                loaded.root_key.clone(),
+                format!("{}/{relative}", manifest.source_path.value),
+            )
+        } else {
+            continue;
+        };
         let name = path
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -555,7 +582,7 @@ fn apply_root_overlays(
         tracing::debug!(path = %path.display(), "added unsaved project source");
         let loaded = loaded.to_mut();
         let input = LoadedSourceInput {
-            package_key: loaded.root_key.clone(),
+            package_key,
             canonical_path: path.clone(),
             display_path: display,
             script_candidate: name.to_owned(),
@@ -568,6 +595,31 @@ fn apply_root_overlays(
         loaded.source_inputs.push(input);
     }
     Ok(())
+}
+
+/// A module's identity follows live bodies as well as its declarations.
+fn update_module_digests(loaded: &mut LoadedProject, buffers: &BTreeMap<PathBuf, Arc<str>>) {
+    for dependency in &mut loaded.dependencies {
+        if dependency.kind != DependencyKind::Reed {
+            continue;
+        }
+        let files = loaded
+            .source_inputs
+            .iter()
+            .filter(|input| input.package_key == dependency.source_key)
+            .map(|input| {
+                (
+                    input.display_path.as_str(),
+                    buffers
+                        .get(&input.canonical_path)
+                        .unwrap_or(&input.text)
+                        .as_ref(),
+                )
+            });
+        if let SourceId::Dependency { digest, .. } = &mut dependency.source_id {
+            *digest = super::dependencies::module_digest(files);
+        }
+    }
 }
 
 /// Regenerate only changed PSC providers. A documentation-only edit still updates navigation.

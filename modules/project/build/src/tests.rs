@@ -1,5 +1,6 @@
 use super::*;
 
+mod reed_modules;
 #[path = "../tests/common/support.rs"]
 pub(super) mod support;
 

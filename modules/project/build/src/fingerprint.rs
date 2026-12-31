@@ -4,7 +4,7 @@ use folio_project_model::SourceId;
 use folio_project_resolve::ResolvedProject;
 
 /// Bump when key inputs or cache representation change.
-pub const CACHE_SCHEMA: u32 = 11;
+pub const CACHE_SCHEMA: u32 = 12;
 
 /// Use the final script, portable origin path and byte range. File IDs belong
 /// to a single analysis view, and ranges can coincide in separate impl files.

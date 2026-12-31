@@ -234,7 +234,7 @@ pub fn parse(source: &str, input: &str) -> Result<Manifest, ManifestError> {
         RawReed::default()
     };
     let compilation = compilation_settings(source, build, languages.papyrus.0, reed, &mut fields)?;
-    let dependencies = parse_dependencies(source, dependencies, &mut fields)?;
+    let dependencies = parse_dependencies(source, dependencies, experimental.reed, &mut fields)?;
     let lint_rules = parse_lint_rules(source, lint.rules, &mut fields)?;
     Ok(Manifest {
         source: source.to_owned(),
@@ -337,6 +337,7 @@ fn parse_user_flags(
 fn parse_dependencies(
     source: &str,
     values: Vec<Table<RawDependency>>,
+    reed: bool,
     fields: &mut BTreeMap<String, SourceSpan>,
 ) -> Result<Vec<DependencySpec>, ManifestError> {
     let mut dependency_names = std::collections::BTreeSet::new();
@@ -353,6 +354,14 @@ fn parse_dependencies(
                     &format!("{prefix}.name"),
                     "duplicate dependency alias",
                     Some(dep.name.span()),
+                ));
+            }
+            if *dep.kind.get_ref() == DependencyKind::Reed && !reed {
+                return Err(invalid(
+                    source,
+                    &format!("{prefix}.kind"),
+                    "Reed module dependencies require experimental.reed = true",
+                    Some(dep.kind.span()),
                 ));
             }
             if *dep.kind.get_ref() == DependencyKind::Repo {

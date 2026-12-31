@@ -80,12 +80,30 @@ fn editing_another_mod_keeps_document_queries_alive() {
 }
 
 #[test]
+fn reed_library_creations_invalidate_cold_catalogs_outside_the_project() {
+    let manifest = PathBuf::from("App/folio.toml");
+    let mut index = Index::default();
+    index.discover([manifest.clone()].into_iter());
+    let root = RootSources {
+        package_name: "sample".into(),
+        dialect: PapyrusDialect::Skyrim,
+        inputs: Vec::new(),
+        with_bom: BTreeSet::new(),
+        module_roots: vec!["Shared".into()],
+    };
+    *index.catalogs[&manifest].lock().unwrap() = Some(Arc::new(root));
+    index.invalidate_catalogs(Path::new("Shared/Nested/New.reed"));
+    assert!(index.catalogs[&manifest].lock().unwrap().is_none());
+}
+
+#[test]
 fn cold_search_includes_unsaved_roots_without_treating_them_as_disk_inputs() {
     let root = RootSources {
         package_name: "sample".into(),
         dialect: PapyrusDialect::Skyrim,
         inputs: Vec::new(),
         with_bom: std::collections::BTreeSet::new(),
+        module_roots: Vec::new(),
     };
     let mut project = ProjectSources {
         fallback: Some(Arc::new(Mutex::new(Some(Arc::new(root))))),
@@ -128,6 +146,7 @@ fn a_retired_outer_root_uses_shared_live_text_and_skips_unrelated_buffers() {
             text: "ScriptName User\nFunction Old() Native".into(),
         }],
         with_bom: BTreeSet::new(),
+        module_roots: Vec::new(),
     };
     let mut project = ProjectSources {
         fallback: Some(Arc::new(Mutex::new(Some(Arc::new(root))))),

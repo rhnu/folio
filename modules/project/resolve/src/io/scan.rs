@@ -316,6 +316,16 @@ pub(super) fn collect_sources(
     let canonical_path = canonical_file(&declared)?;
     snapshots.resolution(declared, &canonical_path);
     let files = collect_files(&canonical_path, filter, snapshots)?;
+    read_sources(files, root, package_key, encoding, snapshots)
+}
+
+pub(super) fn read_sources(
+    files: Vec<(String, PathBuf)>,
+    root: &str,
+    package_key: &str,
+    encoding: SourceEncoding,
+    snapshots: &mut Snapshots,
+) -> Result<Vec<LoadedSourceInput>, LoadError> {
     let mut inputs = Vec::with_capacity(files.len());
     for (relative, path) in files {
         let display_path = if root.is_empty() {

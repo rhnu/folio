@@ -40,10 +40,12 @@ pub(super) fn for_manifest(
     add_directory(&source_root, &mut directories);
     for dependency in &manifest.dependencies {
         match dependency.kind {
-            DependencyKind::Psc | DependencyKind::Pex => {
+            DependencyKind::Psc | DependencyKind::Pex | DependencyKind::Reed => {
                 let path = base.join(&dependency.path.value);
                 add_file(&path, &mut files, &mut directories);
-                add_directory(&path, &mut directories);
+                if !path.is_file() {
+                    add_directory(&path, &mut directories);
+                }
             },
             DependencyKind::Decl => add_file(
                 &base.join(&dependency.path.value),

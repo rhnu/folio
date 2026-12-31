@@ -61,6 +61,7 @@ impl<'a> PscBuffers<'a> {
 pub(super) struct LoadedDependencies {
     pub dependencies: Vec<LoadedDependency>,
     pub bundles: BTreeMap<String, Arc<DeclarationBundle>>,
+    pub modules: Vec<LoadedSourceInput>,
 }
 
 /// Resolve dependency paths and reuse only physically verified cached projections.
@@ -75,6 +76,7 @@ pub(super) fn load_dependencies(
 ) -> Result<LoadedDependencies, LoadError> {
     let mut dependencies = Vec::new();
     let mut bundles = BTreeMap::new();
+    let mut modules = Vec::new();
     cache
         .dependencies
         .retain(|index, _| *index < manifest.dependencies.len());
@@ -102,57 +104,47 @@ pub(super) fn load_dependencies(
         };
         let source_key = format!("dependency:{index}");
         let dialect = manifest.compilation.dialect();
-        let source_label = format!("dependency/{index}");
-        let inputs = Inputs::read(specification, &canonical_path, snapshots)?;
-        let selected = psc.select(&canonical_path, &inputs);
-        let projection = if selected.is_empty() {
-            cache.project(
-                index,
-                home,
-                &inputs,
-                dialect,
-                &canonical_path,
-                &source_label,
-            )?
-        } else {
-            // A mixed projection must never enter the persistent or cross-project cache.
+        let (digest, profile, scripts) = if specification.kind == DependencyKind::Reed {
             cache.dependencies.remove(&index);
-            Arc::new(inputs.project(
-                &canonical_path,
-                GenerationOptions {
-                    source: &source_label,
-                    dialect,
-                },
-                &selected,
-            )?)
-        };
-        let bundle = &projection.bundle;
-        let carrier = if specification.kind == DependencyKind::Repo {
-            format!("repo:{declared}")
+            let files = read_modules(declared, &canonical_path, &source_key, snapshots)?;
+            let digest = module_digest(
+                files
+                    .iter()
+                    .map(|file| (file.display_path.as_str(), file.text.as_ref())),
+            );
+            debug!(name = %specification.name.value, sources = files.len(), "loaded Reed module dependency");
+            modules.extend(files);
+            (digest, dialect.declaration_profile().into(), Arc::from([]))
         } else {
-            declared.clone()
+            let inputs = Inputs::read(specification, &canonical_path, snapshots)?;
+            let projection = inputs.selected(index, home, cache, psc, dialect, &canonical_path)?;
+            let bundle = &projection.bundle;
+            let carrier = if specification.kind == DependencyKind::Repo {
+                format!("repo:{declared}")
+            } else {
+                declared.clone()
+            };
+            let scripts = declared_scripts(bundle, &carrier, projection.pex_paths.as_deref());
+            debug!(name = %specification.name.value, kind = ?specification.kind, script_count = bundle.scripts.len(), "normalized dependency declarations");
+            bundles.insert(source_key.clone(), bundle.shared());
+            (projection.digest.clone(), bundle.profile.clone(), scripts)
         };
-        let scripts = declared_scripts(bundle, &carrier, projection.pex_paths.as_deref());
-        let source_id = SourceId::Dependency {
-            index,
-            kind: specification.kind,
-            path: declared.clone(),
-            digest: projection.digest.clone(),
-        };
-        debug!(name = %specification.name.value, kind = ?specification.kind, script_count = bundle.scripts.len(), "normalized dependency declarations");
-        let dependency = LoadedDependency {
-            source_key: source_key.clone(),
-            source_id,
+        dependencies.push(LoadedDependency {
+            source_key,
+            source_id: SourceId::Dependency {
+                index,
+                kind: specification.kind,
+                path: declared.clone(),
+                digest,
+            },
             kind: specification.kind,
             name: specification.name.value.clone(),
             declared_path: declared.clone(),
             canonical_path,
             declaration: specification.path.span.clone(),
-            profile: bundle.profile.clone(),
+            profile,
             scripts,
-        };
-        dependencies.push(dependency);
-        bundles.insert(source_key, bundle.shared());
+        });
     }
     if !progress(LoadProgress::Dependency {
         completed: manifest.dependencies.len(),
@@ -164,7 +156,56 @@ pub(super) fn load_dependencies(
     Ok(LoadedDependencies {
         dependencies,
         bundles,
+        modules,
     })
+}
+
+/// A Reed dependency is a file or source directory, never a nested manifest.
+/// Source order and text are verified in the same snapshot as the SDKs.
+pub(super) fn read_modules(
+    declared: &str,
+    path: &Path,
+    package: &str,
+    snapshots: &mut Snapshots,
+) -> Result<Vec<LoadedSourceInput>, LoadError> {
+    let (root, files) = if path.is_file() {
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("reed"))
+        {
+            return Err(LoadError::InvalidPath {
+                path: path.to_owned(),
+                reason: "expected a .reed module file",
+            });
+        }
+        ("", vec![(declared.to_owned(), path.to_owned())])
+    } else {
+        (
+            declared,
+            scan::collect_files(path, scan::FileFilter::Extensions(&["reed"]), snapshots)?,
+        )
+    };
+    if files.is_empty() {
+        return Err(LoadError::InvalidPath {
+            path: path.to_owned(),
+            reason: "Reed dependency contains no .reed sources",
+        });
+    }
+    scan::read_sources(files, root, package, SourceEncoding::Utf8, snapshots)
+}
+
+/// Length-prefixed portable names and UTF-8 contents in source scan order.
+pub(super) fn module_digest<'a>(files: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    let mut files = files.collect::<Vec<_>>();
+    files.sort_unstable_by_key(|&(path, _)| path);
+    let mut bytes = blake3::Hasher::new();
+    for (path, text) in files {
+        for data in [path, text] {
+            bytes.update(&(data.len() as u64).to_le_bytes());
+            bytes.update(data.as_bytes());
+        }
+    }
+    bytes.finalize().to_hex().to_string()
 }
 
 /// Keep carrier provenance separate from navigable root source locations.
@@ -204,12 +245,42 @@ enum Inputs {
 }
 
 impl Inputs {
+    /// Only disk projections may enter the shared declaration cache.
+    fn selected(
+        &self,
+        index: usize,
+        home: &FolioHome,
+        cache: &mut LoadCache,
+        psc: &mut PscBuffers<'_>,
+        dialect: PapyrusDialect,
+        path: &Path,
+    ) -> Result<Arc<Projection>, LoadError> {
+        let source = format!("dependency/{index}");
+        let selected = psc.select(path, self);
+        if selected.is_empty() {
+            return cache.project(index, home, self, dialect, path, &source);
+        }
+        cache.dependencies.remove(&index);
+        self.project(
+            path,
+            GenerationOptions {
+                source: &source,
+                dialect,
+            },
+            &selected,
+        )
+        .map(Arc::new)
+    }
+
     fn read(
         specification: &DependencySpec,
         path: &Path,
         snapshots: &mut Snapshots,
     ) -> Result<Self, LoadError> {
         match specification.kind {
+            DependencyKind::Reed => {
+                unreachable!("source modules do not supply declaration bundles")
+            },
             DependencyKind::Psc | DependencyKind::Pex => {
                 let psc = specification.kind == DependencyKind::Psc;
                 let extension = if psc { "psc" } else { "pex" };

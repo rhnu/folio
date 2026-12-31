@@ -37,7 +37,7 @@ pub use watch::WatchPlan;
 
 pub const MANIFEST_FILE: &str = "folio.toml";
 
-/// Every dependency occurrence owns a declaration projection; root sources are separate.
+/// Declaration carriers are separate from source files, including local module inputs.
 #[derive(Clone)]
 pub struct LoadedProject {
     pub root_key: String,
@@ -92,6 +92,14 @@ impl LoadedSourceInput {
         SourceFile {
             path: self.display_path.clone(),
             scripts,
+            reed: Some(folio_project_model::ReedSource {
+                package_key: self.package_key.clone(),
+                runtime_fragment: tree
+                    .fragments
+                    .iter()
+                    .find(|f| f.kind != folio_reed::FragmentKind::Module)
+                    .map(|f| f.name.range.start..f.name.range.end),
+            }),
         }
     }
 }
@@ -102,6 +110,8 @@ pub struct RootSources {
     pub inputs: Vec<LoadedSourceInput>,
     /// Canonical paths whose decoded text excludes an initial UTF-8 BOM.
     pub with_bom: BTreeSet<PathBuf>,
+    /// Additional locations indexed by workspace search, never by project formatting.
+    pub module_roots: Vec<PathBuf>,
 }
 
 /// The syntax tools and compiler share one manifest reader, including BOM handling.
@@ -150,12 +160,31 @@ pub fn load_manifest(
 /// Panics if a canonical manifest path has no parent directory.
 #[instrument(name = "project.load_root_sources", skip_all, fields(phase = "load"))]
 pub fn load_root_sources(start: &Path, explicit: Option<&Path>) -> Result<RootSources, LoadError> {
+    syntax_sources(start, explicit, false)
+}
+
+/// Index local Reed modules alongside project files, without opening any SDK carriers.
+///
+/// # Errors
+/// Reports invalid manifests, paths and unreadable source inputs.
+pub fn load_symbol_sources(
+    start: &Path,
+    explicit: Option<&Path>,
+) -> Result<RootSources, LoadError> {
+    syntax_sources(start, explicit, true)
+}
+
+fn syntax_sources(
+    start: &Path,
+    explicit: Option<&Path>,
+    include_modules: bool,
+) -> Result<RootSources, LoadError> {
     let (path, manifest) = load_manifest(start, explicit)?;
     let base = path.parent().expect("canonical manifest has parent");
     let key = path_key(&path)?;
     validate_workspace_directory(base, &manifest.source_path.value, true)?;
     let mut snapshots = Snapshots::default();
-    let inputs = collect_sources(
+    let mut inputs = collect_sources(
         base,
         &manifest.source_path.value,
         scan::FileFilter::Project(&manifest),
@@ -163,6 +192,23 @@ pub fn load_root_sources(start: &Path, explicit: Option<&Path>) -> Result<RootSo
         SourceEncoding::Utf8,
         &mut snapshots,
     )?;
+    let mut module_roots = Vec::new();
+    if include_modules {
+        for (index, dependency) in manifest.dependencies.iter().enumerate() {
+            if dependency.kind != DependencyKind::Reed {
+                continue;
+            }
+            let declared = &dependency.path.value;
+            let root = canonical_file(&base.join(declared))?;
+            inputs.extend(dependencies::read_modules(
+                declared,
+                &root,
+                &format!("dependency:{index}"),
+                &mut snapshots,
+            )?);
+            module_roots.push(root);
+        }
+    }
     let with_bom = snapshots
         .into_records()
         .into_iter()
@@ -182,6 +228,7 @@ pub fn load_root_sources(start: &Path, explicit: Option<&Path>) -> Result<RootSo
         dialect: manifest.compilation.dialect(),
         inputs,
         with_bom,
+        module_roots,
     })
 }
 
@@ -488,7 +535,7 @@ fn load_inputs(
     }
     validate_workspace_directory(base, &manifest.source_path.value, true)?;
     validate_workspace_directory(base, &manifest.output_path.value, false)?;
-    let source_inputs = collect_sources(
+    let mut source_inputs = collect_sources(
         base,
         &manifest.source_path.value,
         scan::FileFilter::Project(&manifest),
@@ -500,7 +547,9 @@ fn load_inputs(
     let LoadedDependencies {
         dependencies,
         bundles,
+        modules,
     } = load_dependencies(&manifest, base, home, cache, psc, &mut snapshots, progress)?;
+    source_inputs.extend(modules);
     let source_files = source_inputs
         .iter()
         .map(|input| syntax.disk_file(input, manifest.compilation.dialect()))

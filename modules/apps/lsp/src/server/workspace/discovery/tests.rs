@@ -14,7 +14,36 @@ fn layout(source: &str) -> Layout {
         manifest,
         source: PathBuf::from(source),
         dependencies: vec![],
+        modules: vec![],
     }
+}
+
+#[test]
+fn reed_library_files_follow_the_selecting_project_even_outside_its_root() {
+    let manifest = Path::new("A/folio.toml");
+    let mut discovery = Discovery::default();
+    let mut config = layout("A/src");
+    config.modules.push("lib".into());
+    discovery.manifests.insert(manifest.into(), Some(config));
+    let path = Path::new("lib/Shared.reed");
+    assert_eq!(
+        discovery.input(manifest, path, None),
+        Some(Input::Dependency)
+    );
+    assert_eq!(
+        discovery.input(manifest, Path::new("lib/Demo.psc"), None),
+        None
+    );
+    let mut index = DocumentIndex::default();
+    assert_eq!(
+        discovery.input(manifest, path, Some(&index)),
+        Some(Input::Dependency)
+    );
+    index.paths.insert(path.into(), folio_source::FileId(4));
+    assert_eq!(
+        discovery.input(manifest, path, Some(&index)),
+        Some(Input::Dependency)
+    );
 }
 
 #[test]

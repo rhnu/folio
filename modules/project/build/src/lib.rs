@@ -182,7 +182,7 @@ fn selected_declaration<'a>(
     }
 }
 
-/// Validate root membership even when the selected declaration projection was reused.
+/// Validate root and module membership even when the selected SDK projection was reused.
 fn selected_root_sources(project: &ResolvedProject) -> Result<Vec<ProjectSource>, ProjectionError> {
     let loaded = project.loaded();
     // Selection is by script, projection is by file. A module-only or impl-only
@@ -191,17 +191,30 @@ fn selected_root_sources(project: &ResolvedProject) -> Result<Vec<ProjectSource>
         .root
         .source_files
         .iter()
-        .map(|source| source.path.as_str())
+        .map(|source| {
+            (
+                source
+                    .reed
+                    .as_ref()
+                    .map_or(loaded.root_key.as_str(), |reed| reed.package_key.as_str()),
+                source.path.as_str(),
+            )
+        })
         .collect();
     if paths.len() != loaded.root.source_files.len() {
         return Err(ProjectionError::MissingSelectedProvider);
     }
     let mut sources = Vec::with_capacity(paths.len());
     for input in &loaded.source_inputs {
-        if input.package_key != loaded.root_key {
+        if input.package_key != loaded.root_key
+            && !loaded.dependencies.iter().any(|dep| {
+                dep.kind == folio_project_model::DependencyKind::Reed
+                    && dep.source_key == input.package_key
+            })
+        {
             return Err(ProjectionError::MissingPackage(input.package_key.clone()));
         }
-        if !paths.remove(input.display_path.as_str()) {
+        if !paths.remove(&(input.package_key.as_str(), input.display_path.as_str())) {
             return Err(ProjectionError::MissingSelectedProvider);
         }
         sources.push(ProjectSource {
@@ -432,6 +445,10 @@ fn same_declarations(previous: &ResolvedProject, current: &ResolvedProject) -> b
             .iter()
             .zip(&new.dependencies)
             .all(|(left, right)| {
+                if left.kind == folio_project_model::DependencyKind::Reed && right.kind == left.kind
+                {
+                    return true;
+                }
                 left.source_key == right.source_key
                     && left.source_id == right.source_id
                     && old

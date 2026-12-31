@@ -36,6 +36,7 @@ struct Layout {
     manifest: Manifest,
     source: PathBuf,
     dependencies: Vec<PathBuf>,
+    modules: Vec<PathBuf>,
 }
 
 impl Layout {
@@ -50,16 +51,21 @@ impl Layout {
         let source = canonical_or_parent(&source)
             .filter(|actual| actual.starts_with(base))
             .unwrap_or(source);
-        let dependencies = manifest
-            .dependencies
-            .iter()
-            .filter(|d| d.kind == DependencyKind::Psc)
-            .filter_map(|d| canonical_or_parent(&base.join(&d.path.value)))
-            .collect();
+        let paths = |kind| {
+            manifest
+                .dependencies
+                .iter()
+                .filter(|d| d.kind == kind)
+                .filter_map(|d| canonical_or_parent(&base.join(&d.path.value)))
+                .collect()
+        };
+        let dependencies = paths(DependencyKind::Psc);
+        let modules = paths(DependencyKind::Reed);
         Some(Self {
             manifest,
             source,
             dependencies,
+            modules,
         })
     }
 
@@ -239,6 +245,17 @@ impl Discovery {
         path: &Path,
         index: Option<&DocumentIndex>,
     ) -> Option<Input> {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("reed"))
+            && self
+                .manifests
+                .get(manifest)
+                .and_then(Option::as_ref)
+                .is_some_and(|layout| layout.modules.iter().any(|root| path.starts_with(root)))
+        {
+            return Some(Input::Dependency);
+        }
         if self.source(manifest, path).is_some()
             || index.is_some_and(|i| i.paths.contains_key(path))
         {

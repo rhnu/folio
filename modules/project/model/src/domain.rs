@@ -45,6 +45,8 @@ pub enum DependencyKind {
     Pex,
     Decl,
     Repo,
+    /// Local UTF-8 Reed module sources compiled into their callers.
+    Reed,
 }
 
 /// Decoding applies equally to direct PSC dependencies and declaration generation.
@@ -114,7 +116,7 @@ pub struct LocatedString {
     pub span: SourceSpan,
 }
 
-/// Each dependency supplies leaf declarations; only PSC inputs have a text encoding.
+/// Dependencies supply declarations or local Reed modules. Only PSC accepts an encoding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DependencySpec {
     pub name: LocatedString,
@@ -130,6 +132,15 @@ pub struct SourceFile {
     /// Portable path retaining the spelling used in diagnostics and artifacts.
     pub path: String,
     pub scripts: Vec<SourceScript>,
+    pub reed: Option<ReedSource>,
+}
+
+/// Module dependencies may supply neither primary scripts nor implementations.
+/// Retain the first offending span even when there is no primary script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReedSource {
+    pub package_key: String,
+    pub runtime_fragment: Option<std::ops::Range<usize>>,
 }
 
 /// A provider identified by its primary declaration or by the PSC filename.
@@ -144,6 +155,7 @@ impl SourceFile {
     pub fn papyrus(path: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             path: path.into(),
+            reed: None,
             scripts: vec![SourceScript {
                 name: name.into(),
                 name_range: None,

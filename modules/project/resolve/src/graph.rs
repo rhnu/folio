@@ -7,12 +7,13 @@ use std::{
 
 use folio_profiles::SourceLanguage;
 use folio_project_model::{
-    DependencyEdge, ExternalRequirement, LoadedDependency, LoadedRoot, Metadata, PackageId,
-    ResolvedPackage, ScriptProvider, ScriptSelection, SelectionReason, SourceId, SourceSpan,
+    DependencyEdge, DependencyKind, ExternalRequirement, LoadedDependency, LoadedRoot, Metadata,
+    PackageId, ResolvedPackage, ScriptProvider, ScriptSelection, SelectionReason, SourceId,
+    SourceSpan,
 };
 use tracing::{debug, info, instrument};
 
-pub const METADATA_SCHEMA: u32 = 8;
+pub const METADATA_SCHEMA: u32 = 9;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolveError {
@@ -27,6 +28,7 @@ pub enum ResolveErrorKind {
     DuplicateSource(String),
     InvalidRoot,
     InvalidDependency(String),
+    ModuleSourceRequired(String),
     DuplicateDependencyAlias(String),
     MissingDependency(String),
     ProfileMismatch {
@@ -39,7 +41,11 @@ pub enum ResolveErrorKind {
 
 impl std::fmt::Display for ResolveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?}", self.kind)?;
+        if let ResolveErrorKind::ModuleSourceRequired(name) = &self.kind {
+            write!(f, "Reed dependency {name} accepts module declarations only")?;
+        } else {
+            write!(f, "{:?}", self.kind)?;
+        }
         if let Some(location) = &self.location {
             write!(
                 f,
@@ -97,55 +103,9 @@ pub fn resolve(
         version: Some(manifest.version.clone()),
         source: SourceId::Project,
     };
-    let DependencyResolution {
-        mut providers,
-        mut packages,
-        edges,
-        requirements,
-    } = resolve_dependencies(root, dependencies, &root_id)?;
-    for source in &root.source_files {
-        for script in &source.scripts {
-            let definition = script.name_range.as_ref().map(|range| SourceSpan {
-                source: source.path.clone(),
-                start: range.start,
-                end: range.end,
-            });
-            providers
-                .entry(script.name.to_ascii_lowercase())
-                .or_default()
-                .push(ScriptProvider {
-                    script: script.name.clone(),
-                    package: root_id.clone(),
-                    definition,
-                    declaration: None,
-                    source_path: Some(source.path.clone()),
-                });
-        }
-    }
-    let selections = select_providers(providers)?;
-    let mut source_files = root
-        .source_files
-        .iter()
-        .map(|source| source.path.clone())
-        .collect::<Vec<_>>();
-    source_files.sort();
-    let mut languages = source_files.iter().map(|path| {
-        match SourceLanguage::for_path(Path::new(path), manifest.compilation.dialect()) {
-            SourceLanguage::Papyrus(_) => "papyrus",
-            SourceLanguage::Reed => "reed",
-        }
-    });
-    let first = languages.next().unwrap_or("papyrus");
-    let language = languages
-        .all(|language| language == first)
-        .then(|| first.to_owned());
-    packages.push(ResolvedPackage {
-        id: root_id.clone(),
-        source_root: Some(manifest.source_path.value.clone()),
-        source_files,
-        language,
-        dialect: Some(manifest.compilation.dialect().as_str().into()),
-    });
+    let mut resolved = resolve_dependencies(root, dependencies, &root_id)?;
+    resolved.assign_sources(root, dependencies, &root_id)?;
+    let selections = select_providers(resolved.providers)?;
     let metadata = Metadata {
         schema: METADATA_SCHEMA,
         root: root_id,
@@ -156,10 +116,10 @@ pub fn resolve(
         source: manifest.source_path.value.clone(),
         output: manifest.output_path.value.clone(),
         user_flags: manifest.compilation.user_flags.clone(),
-        packages,
-        dependencies: edges,
+        packages: resolved.packages,
+        dependencies: resolved.edges,
         scripts: selections,
-        external_requirements: requirements,
+        external_requirements: resolved.requirements,
     };
     info!(
         script_count = metadata.scripts.len(),
@@ -174,6 +134,83 @@ struct DependencyResolution {
     packages: Vec<ResolvedPackage>,
     edges: Vec<DependencyEdge>,
     requirements: Vec<ExternalRequirement>,
+}
+
+impl DependencyResolution {
+    /// Local modules keep their package identity. Only root scripts contribute providers.
+    fn assign_sources(
+        &mut self,
+        root: &LoadedRoot,
+        dependencies: &[LoadedDependency],
+        root_id: &PackageId,
+    ) -> Result<(), ResolveError> {
+        let manifest = &root.manifest;
+        let mut source_files = Vec::new();
+        let modules: BTreeMap<_, _> = dependencies
+            .iter()
+            .enumerate()
+            .filter(|(_, dep)| dep.kind == DependencyKind::Reed)
+            .map(|(index, dep)| (dep.source_key.as_str(), index))
+            .collect();
+        for source in &root.source_files {
+            if let Some(reed) = &source.reed
+                && let Some(&index) = modules.get(reed.package_key.as_str())
+            {
+                if let Some(span) = &reed.runtime_fragment {
+                    return Err(error(
+                        ResolveErrorKind::ModuleSourceRequired(dependencies[index].name.clone()),
+                        Some(SourceSpan {
+                            source: source.path.clone(),
+                            start: span.start,
+                            end: span.end,
+                        }),
+                    ));
+                }
+                self.packages[index].source_files.push(source.path.clone());
+                continue;
+            }
+            source_files.push(source.path.clone());
+            for script in &source.scripts {
+                let definition = script.name_range.as_ref().map(|range| SourceSpan {
+                    source: source.path.clone(),
+                    start: range.start,
+                    end: range.end,
+                });
+                self.providers
+                    .entry(script.name.to_ascii_lowercase())
+                    .or_default()
+                    .push(ScriptProvider {
+                        script: script.name.clone(),
+                        package: root_id.clone(),
+                        definition,
+                        declaration: None,
+                        source_path: Some(source.path.clone()),
+                    });
+            }
+        }
+        for index in modules.into_values() {
+            self.packages[index].source_files.sort();
+        }
+        source_files.sort();
+        let mut languages = source_files.iter().map(|path| {
+            match SourceLanguage::for_path(Path::new(path), manifest.compilation.dialect()) {
+                SourceLanguage::Papyrus(_) => "papyrus",
+                SourceLanguage::Reed => "reed",
+            }
+        });
+        let first = languages.next().unwrap_or("papyrus");
+        let language = languages
+            .all(|language| language == first)
+            .then(|| first.to_owned());
+        self.packages.push(ResolvedPackage {
+            id: root_id.clone(),
+            source_root: Some(manifest.source_path.value.clone()),
+            source_files,
+            language,
+            dialect: Some(manifest.compilation.dialect().as_str().into()),
+        });
+        Ok(())
+    }
 }
 
 /// Validate ordered dependency occurrences and gather their API providers.
@@ -211,6 +248,8 @@ fn resolve_dependencies(
         }
         if dependency.name != specification.name.value
             || dependency.kind != specification.kind
+            || (dependency.kind == DependencyKind::Reed
+                && (!manifest.experimental.reed || !dependency.scripts.is_empty()))
             || dependency.declared_path != specification.path.value
             || !matches!(&dependency.source_id, SourceId::Dependency { index: occurrence, kind, path, .. }
                 if *occurrence == index && *kind == dependency.kind && path == &dependency.declared_path)
@@ -242,13 +281,17 @@ fn resolve_dependencies(
             declared_path: dependency.declared_path.clone(),
             declaration: dependency.declaration.clone(),
         });
+        let reed = dependency.kind == DependencyKind::Reed;
         resolved_packages.push(ResolvedPackage {
             id: id.clone(),
-            source_root: None,
+            source_root: reed.then(|| dependency.declared_path.clone()),
             source_files: Vec::new(),
-            language: Some("papyrus".into()),
+            language: Some(if reed { "reed" } else { "papyrus" }.into()),
             dialect: Some(manifest.compilation.dialect().as_str().into()),
         });
+        if reed {
+            continue;
+        }
         requirements.push(ExternalRequirement {
             package: id.clone(),
             target: manifest.compilation.target.id().into(),

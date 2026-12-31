@@ -6,6 +6,22 @@ version = "0.1.0"
 "#;
 
 #[test]
+fn reed_library_dependencies_are_opt_in_utf8_source_inputs() {
+    let entry = "[[dependencies]]\nname = 'Shared'\nkind = 'reed'\npath = '../Shared/Rules.reed'\n";
+    let disabled = format!("{MINIMAL}{entry}");
+    let Err(error) = parse("folio.toml", &disabled) else {
+        panic!("missing opt-in")
+    };
+    assert!(
+        matches!(error.kind, ManifestErrorKind::InvalidValue { field, .. } if field == "dependencies[0].kind")
+    );
+    let enabled = format!("{MINIMAL}[experimental]\nreed = true\n{entry}");
+    let manifest = parse("folio.toml", &enabled).unwrap();
+    assert_eq!(manifest.dependencies[0].kind, DependencyKind::Reed);
+    assert!(parse("folio.toml", &format!("{enabled}encoding = 'windows1252'")).is_err());
+}
+
+#[test]
 fn parses_minimal_and_preserves_field_offsets() {
     let manifest = parse("folio.toml", MINIMAL).unwrap();
     assert_eq!(manifest.name, "mod-a");

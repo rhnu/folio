@@ -3,7 +3,7 @@ use std::sync::{OnceLock, atomic::AtomicBool};
 
 use folio_ide::{DocumentSymbol, IdeSnapshot, Outline, PositionIndex, Range};
 use folio_profiles::SourceLanguage;
-use folio_project_resolve::io::{RootSources, load_root_sources};
+use folio_project_resolve::io::{RootSources, load_symbol_sources};
 
 use super::{
     Arc, BTreeMap, BTreeSet, FileId, FolioHome, Mutex, Ordering, Output, Path, PathBuf,
@@ -184,7 +184,7 @@ impl Source {
 
 fn key(text: &str, language: SourceLanguage) -> String {
     let mut hash = blake3::Hasher::new();
-    hash.update(b"folio-outline-v1");
+    hash.update(b"folio-outline-v2");
     hash.update(env!("CARGO_PKG_VERSION").as_bytes());
     hash.update(match language {
         SourceLanguage::Papyrus(dialect) => dialect.as_str().as_bytes(),
@@ -243,12 +243,24 @@ impl Index {
         }
     }
 
-    pub fn invalidate(&mut self, path: &Path) {
+    fn invalidate_catalogs(&mut self, path: &Path) {
         for (manifest, slot) in &mut self.catalogs {
-            if manifest.parent().is_some_and(|base| path.starts_with(base)) {
+            // A shared module can live outside every workspace folder. Retire
+            // an in-flight scan as well, without blocking the event loop.
+            let affected = manifest.parent().is_some_and(|base| path.starts_with(base))
+                || slot.try_lock().map_or(true, |catalog| {
+                    catalog.as_ref().is_some_and(|root| {
+                        root.module_roots.iter().any(|dir| path.starts_with(dir))
+                    })
+                });
+            if affected {
                 *slot = Catalog::default();
             }
         }
+    }
+
+    pub fn invalidate(&mut self, path: &Path) {
+        self.invalidate_catalogs(path);
         self.edit(path);
         if !path.exists() {
             self.cache.0.lock().expect("symbol slots").remove(path);
@@ -574,7 +586,7 @@ impl ProjectSources {
         if let Some(root) = slot.as_ref() {
             return Some(Arc::clone(root));
         }
-        let root = load_root_sources(Path::new("."), Some(&self.manifest))
+        let root = load_symbol_sources(Path::new("."), Some(&self.manifest))
             .map_err(|error| tracing::warn!(?error,manifest=%self.manifest.display(),"could not index project sources"))
             .ok()?;
         Some(Arc::clone(slot.insert(Arc::new(root))))
