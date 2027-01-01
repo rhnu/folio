@@ -31,7 +31,7 @@ folio verify
 reed = true
 ```
 
-Folio 始终识别 `.psc` 文件。开启 Reed 后还会读取 `.reed` 文件，默认提供 [Creation Kit 内建模块](docs/reed.md#built-in-modules)。使用可选的 SKSE 模块、动态掩码运算或带类型检查的 ModEvent 注册时，在 `[languages.reed]` 下设置 `skse = true`。项目仍需单独提供所用的 SDK 声明。Reed 配置项在后续版本中可能发生不兼容的变化。
+Folio 始终识别 `.psc` 文件。开启 Reed 后还会读取 `.reed` 文件，默认提供[数值、数组和角色工具](docs/reed.md#built-in-modules)。使用 `Forms`、`Strings` 等 SKSE 模块、动态掩码运算或带类型检查的 ModEvent 注册时，在 `[languages.reed]` 下设置 `skse = true`。项目仍需单独提供所用的 SDK 声明。Reed 配置项在后续版本中可能发生不兼容的变化。
 
 一个 `.reed` 文件可以声明多个脚本。每个 `script` 对应一份 PEX，并声明该脚本的实例存储。`impl` 可以从其他文件补充方法，`module` 为调用方提供工具函数。Reed 使用大括号，名称区分大小写，支持块表达式和可空引用。Papyrus 只能访问显式导出的接口。迁移 Papyrus 实例字段时，可以用 [`@unmangled`](docs/reed.md#preserving-field-names) 保留它在 PEX 中的存储名。
 

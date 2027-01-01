@@ -79,11 +79,6 @@ pub(super) fn operator(kind: K, parent: K) -> Option<Entry> {
             "Forms a closed Int range for iteration or membership. Includes both bounds.",
             "if level in 1..=10 { Reward(); }",
         ),
-        K::Dot => entry(
-            ".",
-            "Selects a member from a receiver or an imported name from a module or script.",
-            "let size = items.Length;",
-        ),
         K::LBracket | K::RBracket => match parent {
             K::ArrayPattern => pattern(),
             K::ArrayExpr => entry(
@@ -242,6 +237,16 @@ fn arithmetic(kind: K, parent: K) -> Option<Entry> {
 
 fn punctuation(kind: K, parent: K) -> Option<Entry> {
     Some(match kind {
+        K::Dot if parent == K::Argument => entry(
+            ".name",
+            "Passes a value to the parameter of the same name. Equivalent to name = name.",
+            "Send(.count);",
+        ),
+        K::Dot => entry(
+            ".",
+            "Selects a member from a receiver or an imported name from a module or script.",
+            "let size = items.Length;",
+        ),
         K::Colon if parent == K::ScriptDecl => entry(
             ":",
             "Introduces the parent script.",

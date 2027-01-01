@@ -1,0 +1,27 @@
+// Skyrim SE load-order queries. Runtime-created forms have no owning plugin.
+module Forms;
+
+pub fn GetLocalFormID(item: Form): Int {
+    let id = item.GetFormID();
+    match Math.RightShift(id, 24) {
+        0xFF => 0,
+        0xFE => Math.LogicalAnd(id, 0xFFF),
+        _ => Math.LogicalAnd(id, 0xFFFFFF),
+    }
+}
+
+pub fn GetPluginName(item: Form): String {
+    let id = item.GetFormID();
+    let index = Math.RightShift(id, 24);
+    if index == 0xFF || id == 0 { return ""; }
+    if index == 0xFE {
+        let light = Math.LogicalAnd(Math.RightShift(id, 12), 0xFFF);
+        guard light < Game.GetLightModCount() else return "";
+        return Game.GetLightModName(light);
+    }
+    guard index < Game.GetModCount() else return "";
+    Game.GetModName(index)
+}
+
+// Requires powerofthree's Papyrus Extender in addition to SKSE.
+pub fn GetEditorID(item: Form): String => PO3_SKSEFunctions.GetFormEditorID(item);

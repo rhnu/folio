@@ -150,6 +150,13 @@ impl Parse {
             .find(|token| token.kind() == K::Ident && token.text() != "import")
     }
 
+    /// A leading argument dot has no receiver, including at an unfinished name.
+    pub fn shorthand_dot(&self, start: usize) -> Option<SyntaxToken> {
+        let dot = self.previous_significant(start)?;
+        (dot.kind() == SyntaxKind::Dot && dot.parent()?.kind() == SyntaxKind::Argument)
+            .then_some(dot)
+    }
+
     /// Identify the argument being completed even when the name is still empty.
     pub fn name_argument(&self, start: usize) -> Option<(NameOperator, Option<SyntaxToken>)> {
         let open = self.previous_significant(start)?;

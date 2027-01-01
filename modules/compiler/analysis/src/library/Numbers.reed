@@ -1,0 +1,15 @@
+// Number follows the first argument, either Int or Float.
+module Numbers;
+
+pub fn Min(value: Number, other: Number): Number =>
+    if value < other { value } else { other };
+
+pub fn Max(value: Number, other: Number): Number =>
+    if value > other { value } else { other };
+
+// Supply an ordered interval. The lower bound is tested first.
+pub fn Clamp(value: Number, minimum: Number, maximum: Number): Number {
+    if value < minimum { return minimum; }
+    if value > maximum { return maximum; }
+    value
+}

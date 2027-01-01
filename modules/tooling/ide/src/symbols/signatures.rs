@@ -177,15 +177,23 @@ pub fn signature_help(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<S
     let (member, arguments) = MemberIndex::new(&script).call(&view.analysis, body, call)?;
     let index = site.argument + usize::from(super::extension_call(body, call));
     let active_parameter = active_parameter(index, arguments, member.parameters.len());
+    let specialized = target
+        .parameters
+        .first()
+        .filter(|_| language == SourceLanguage::Reed)
+        .and_then(|first| {
+            crate::reed::calls::specialized_signature(view.analysis(), member.span, first)
+        });
     let mut hover = if let Symbol::Intrinsic { name } = &member.symbol {
         presentation::intrinsic_in(name, intrinsic_receiver(body, &target.dispatch), language)
     } else {
         crate::hover_symbol(view, &member.symbol)
     };
     if language == SourceLanguage::Reed
+        && specialized.is_none()
         && let Some(item) = &mut hover
     {
-        crate::reed::at_use(item, view.analysis(), &call.ty);
+        crate::reed::at_use(item, view.analysis(), &call.ty, None);
     }
     let documentation = hover.as_ref().and_then(|hover| {
         let mut parts = hover.documentation.iter().cloned().collect::<Vec<_>>();
@@ -200,7 +208,8 @@ pub fn signature_help(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<S
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     });
     let type_info = hover.as_mut().and_then(|h| h.type_info.take());
-    let (label, parameters) = crate::reed::event_signature(view.analysis(), &member)
+    let (label, parameters) = specialized
+        .or_else(|| crate::reed::event_signature(view.analysis(), &member))
         .unwrap_or_else(|| {
             (
                 hover.map_or_else(|| signature(&member), |hover| hover.declaration),

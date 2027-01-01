@@ -4,6 +4,7 @@ use folio_source::{FileId, Revision};
 
 use crate::{AnalysisHost, AnalysisView, InputEdit, SourceContent, SourceLanguage};
 
+mod arguments;
 mod defer;
 mod events;
 mod exports;

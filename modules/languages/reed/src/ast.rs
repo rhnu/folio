@@ -215,9 +215,26 @@ pub struct ForBinding {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Argument {
+    /// In `.name` the label and the value share the same identifier.
     pub label: Option<Name>,
     pub value: Expr,
     pub range: TextRange,
+}
+
+impl Argument {
+    /// The dot selects the parameter, leaving the identifier for the value.
+    pub fn label_site(&self) -> Option<(&str, TextRange)> {
+        let label = self.label.as_ref()?;
+        let range = if label.range == self.value.range {
+            TextRange {
+                start: self.range.start,
+                end: self.range.start + 1,
+            }
+        } else {
+            label.range
+        };
+        Some((&label.text, range))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

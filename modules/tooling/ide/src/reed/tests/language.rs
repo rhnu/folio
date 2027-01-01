@@ -26,53 +26,6 @@ fn import_group_completion_and_rename_follow_each_member_independently() {
 }
 
 #[test]
-fn extension_uses_keep_aliases_and_map_arguments_after_the_receiver() {
-    let api =
-        "module Tools; pub fn Read(who: Client, key: Int): Int => key; pub fn Zero(): Int => 0;";
-    let source = "script Client; import extension Tools.{Read as Read};
-        fn Get(c: Client): Int => c.Read(1) + Tools.Read(c, 2);";
-    let file = FileId(1);
-    let view = sources(&[api, source]);
-    let at = source.find("Read(1)").unwrap();
-    let options = completion(
-        view.analysis(),
-        file,
-        source.find("Read as").unwrap(),
-        &|| false,
-    )
-    .unwrap();
-    assert_eq!(
-        options.iter().map(|o| &o.label).collect::<Vec<_>>(),
-        ["Read"]
-    );
-    let options = completion(view.analysis(), file, at + 2, &|| false).unwrap();
-    let read = options.iter().find(|item| item.label == "Read").unwrap();
-    assert!(read.detail.contains("Tools.Read"));
-    let item = hover(&view, file, at).unwrap();
-    assert_eq!(item.owner_script.as_deref(), Some("Tools"));
-    assert!(item.details.iter().any(|line| line.contains("Tools")));
-    let help = super::signature_help(&view, file, source.find('1').unwrap()).unwrap();
-    assert_eq!(help.parameters[help.active_parameter], "key: Int");
-    let hints = crate::parameter_hints(
-        view.analysis(),
-        file,
-        folio_source::TextRange {
-            start: 0,
-            end: source.len(),
-        },
-    );
-    assert!(
-        !hints
-            .iter()
-            .any(|h| h.byte == source.find("c.Read").unwrap())
-    );
-    assert!(hints.iter().any(|h| h.byte == source.find('1').unwrap()));
-    let edits = super::rename(&view, file, source.find("Read as").unwrap(), "Lookup").unwrap();
-    assert_eq!(edits.len(), 3);
-    assert_eq!(edits[2].span.range.start, source.rfind("Read").unwrap());
-}
-
-#[test]
 fn hover_explains_extension_imports_and_nullable_updates() {
     let source = "script S; import extension M.F; var item: S?;
        fn Use(n: Int) { item ??= self; if n !in 0..=3 { self.F(); } }";

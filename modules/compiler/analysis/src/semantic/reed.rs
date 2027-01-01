@@ -32,6 +32,7 @@ mod lookup;
 mod modules;
 mod named;
 mod signatures;
+mod specialize;
 mod types;
 pub(super) use modules::attach_modules;
 use types::{assignable, base, check_type, display};
@@ -266,6 +267,7 @@ impl Unit {
 #[derive(Default)]
 pub(super) struct Catalog {
     pub(super) skse: bool,
+    templates: HashMap<SourceSpan, specialize::Family>,
     units: BTreeMap<String, Unit>,
     scopes: HashMap<SourceSpan, Scope>,
     bodies: HashMap<SourceSpan, incremental::CachedBody>,
@@ -295,6 +297,7 @@ impl ScopedLocal {
 
 #[derive(Default, Clone)]
 struct Facts {
+    instances: BTreeMap<String, specialize::Instance>,
     labels: Vec<Label>,
     registrations: Vec<Registration>,
     occurrences: BTreeMap<FileId, Vec<ReedOccurrence>>,
@@ -374,6 +377,7 @@ impl Facts {
     }
 
     fn merge(&mut self, other: Self) {
+        self.instances.extend(other.instances);
         for (file, items) in other.occurrences {
             self.occurrences.entry(file).or_default().extend(items);
         }
@@ -462,6 +466,7 @@ struct Job<'a> {
 #[derive(Default)]
 pub(super) struct Program<'a> {
     parts: Vec<Part<'a>>,
+    templates: HashMap<SourceSpan, Job<'a>>,
     jobs: Vec<Job<'a>>,
 }
 

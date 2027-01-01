@@ -162,12 +162,14 @@ impl Binder<'_> {
             return id;
         }
         let here = self.at(name.range);
-        let Some(target) = self.callable(receiver, name) else {
+        let Some(mut target) = self.callable(receiver, name) else {
             for arg in args {
                 self.expr(&arg.value);
             }
             return self.missing(at);
         };
+        let mut seen = vec![false; target.parameters.len()];
+        let arguments = self.arguments(&mut target, args, &mut seen);
         let user_name = reference(self.file, name);
         let binding = Binding {
             name: user_name.clone(),
@@ -202,8 +204,6 @@ impl Binder<'_> {
             callee_kind,
             Some(binding),
         );
-        let mut seen = vec![false; target.parameters.len()];
-        let arguments = self.arguments(&target, args, &mut seen);
         if target.accepts_mod_event {
             self.check_mod_event(receiver, &arguments);
         }
@@ -251,17 +251,59 @@ impl Binder<'_> {
         )
     }
 
+    fn specialize_call(
+        &mut self,
+        target: &mut Callable,
+        arguments: &[Argument],
+        family: super::super::specialize::Family,
+    ) {
+        let Some(first) = arguments.iter().find(|arg| arg.parameter == Some(0)) else {
+            target.result = Type::Error;
+            return;
+        };
+        let ty = self.ty(first.value);
+        let Some((parameter, result)) = family.signature(&ty, &target.result) else {
+            if !matches!(ty, Type::Error | Type::Never) {
+                self.facts.error(
+                    self.nodes[first.value].span,
+                    "reed.type-mismatch",
+                    format!("expected {}, found {}", family.expected(), display(&ty)),
+                );
+            }
+            target.result = Type::Error;
+            return;
+        };
+        let instance = super::super::specialize::Instance {
+            definition: target.definition.expect("embedded function"),
+            parameter,
+            result,
+        };
+        target.name = instance.runtime(&target.name);
+        target.result = instance.result.clone();
+        for (_, ty, _) in &mut target.parameters {
+            ty.clone_from(&instance.parameter);
+        }
+        for arg in arguments.iter().filter(|arg| arg.parameter.is_some()) {
+            self.coerce(arg.value, &instance.parameter);
+        }
+        self.facts.instances.insert(target.name.clone(), instance);
+    }
+
     fn arguments(
         &mut self,
-        target: &Callable,
+        target: &mut Callable,
         args: &[ast::Argument],
         seen: &mut [bool],
     ) -> Vec<Argument> {
+        // A named call may supply the type-selecting parameter last.
+        let family = self.world.template(target.definition);
         let mut named = false;
         let offset = usize::from(target.extension_receiver.is_some());
         let mut arguments = Vec::with_capacity(args.len() + offset);
         if let Some(value) = target.extension_receiver {
-            self.coerce(value, &target.parameters[0].1);
+            if family.is_none() {
+                self.coerce(value, &target.parameters[0].1);
+            }
             seen[0] = true;
             arguments.push(Argument {
                 value,
@@ -272,7 +314,11 @@ impl Binder<'_> {
         for (index, arg) in args.iter().enumerate() {
             let ordinal = index + offset;
             let location = self.at(arg.range);
-            let parameter = if let Some(label) = &arg.label {
+            let label = arg.label_site().map(|(text, range)| super::NameRef {
+                text: text.to_owned(),
+                span: self.at(range),
+            });
+            let parameter = if let Some(label) = &label {
                 named = true;
                 let slot = target
                     .parameters
@@ -280,7 +326,7 @@ impl Binder<'_> {
                     .position(|(n, ..)| n == &label.text);
                 if slot.is_none() {
                     self.facts.error(
-                        self.at(label.range),
+                        label.span,
                         "reed.unknown-argument",
                         format!("no parameter named {}", label.text),
                     );
@@ -302,7 +348,9 @@ impl Binder<'_> {
                     None
                 }
             };
-            let expected = parameter.map(|index| &target.parameters[index].1);
+            let expected = parameter
+                .filter(|_| family.is_none())
+                .map(|index| &target.parameters[index].1);
             let value = if target.accepts_mod_event
                 && parameter == Some(0)
                 && matches!(
@@ -322,31 +370,40 @@ impl Binder<'_> {
                         format!("{parameter_name} is supplied twice"),
                     );
                 }
-                if let Some(label) = &arg.label {
-                    if let Some(function) = target.definition {
-                        self.facts.labels.push(super::super::Label {
-                            span: self.at(label.range),
-                            function,
-                            index,
-                        });
-                    } else {
-                        let symbol = Symbol::Parameter {
-                            owner: Box::new(target.symbol.clone()),
-                            name: parameter_name.clone(),
-                        };
-                        self.facts
-                            .record(self.at(label.range), symbol, ty.clone(), None, false);
-                    }
+                if let Some(label) = &label {
+                    self.record_label(target, index, label.span);
                 }
-                self.coerce(value, ty);
+                if family.is_none() {
+                    self.coerce(value, ty);
+                }
             }
             arguments.push(Argument {
                 value,
-                label: arg.label.as_ref().map(|label| reference(self.file, label)),
+                label,
                 parameter,
             });
         }
+        if let Some(family) = family {
+            self.specialize_call(target, &arguments, family);
+        }
         arguments
+    }
+
+    fn record_label(&mut self, target: &Callable, index: usize, span: SourceSpan) {
+        if let Some(function) = target.definition {
+            self.facts.labels.push(super::super::Label {
+                span,
+                function,
+                index,
+            });
+        } else {
+            let (name, ty, _) = &target.parameters[index];
+            let symbol = Symbol::Parameter {
+                owner: Box::new(target.symbol.clone()),
+                name: name.clone(),
+            };
+            self.facts.record(span, symbol, ty.clone(), None, false);
+        }
     }
 
     fn callable(&mut self, receiver: Option<ExprId>, name: &ast::Name) -> Option<Callable> {

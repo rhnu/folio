@@ -296,6 +296,9 @@ fn space(left: &SyntaxToken, right: &SyntaxToken) -> bool {
     if b == K::DotDot && parent(right) == Some(K::ArrayPattern) {
         return a != K::LBracket;
     }
+    if b == K::Dot && parent(right) == Some(K::Argument) {
+        return a != K::LParen;
+    }
     if matches!(
         a,
         K::InterpolationStart | K::StringChunk | K::InterpolationClose | K::DotDot | K::DotDotEq

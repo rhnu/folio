@@ -425,6 +425,11 @@ impl<'a> Collector<'a, '_> {
     }
 
     fn ty(&mut self, node: &ast::TypeRef) -> Type {
+        if self.part.embedded
+            && let Some(ty) = super::specialize::placeholder(self.part.name(), node)
+        {
+            return ty;
+        }
         check_type(
             self.world,
             self.part.scope(self.world),

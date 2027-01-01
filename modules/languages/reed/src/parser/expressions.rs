@@ -125,19 +125,28 @@ impl Parser<'_> {
         while self.current().is_some() && !self.at(K::RParen) {
             let start = self.start();
             self.begin(K::Argument);
-            let named = self.at(K::Ident)
-                && self
-                    .significant()
-                    .nth(1)
-                    .is_some_and(|token| token.kind == K::Equals);
-            let label = if named {
-                let label = self.name("expected argument label");
-                self.expect(K::Equals, "expected '=' after argument label");
-                Some(label)
+            let (label, value) = if self.eat(K::Dot) {
+                self.begin(K::NameExpr);
+                let name = self.name("expected a name after '.' in an argument");
+                self.finish();
+                let value = Expr {
+                    range: name.range,
+                    kind: ExprKind::Name(name.clone()),
+                };
+                (Some(name), value)
             } else {
-                None
+                let named = self.at(K::Ident)
+                    && self
+                        .significant()
+                        .nth(1)
+                        .is_some_and(|token| token.kind == K::Equals);
+                let label = named.then(|| {
+                    let label = self.name("expected argument label");
+                    self.expect(K::Equals, "expected '=' after argument label");
+                    label
+                });
+                (label, self.expression(remaining))
             };
-            let value = self.expression(remaining);
             self.finish();
             arguments.push(Argument {
                 label,

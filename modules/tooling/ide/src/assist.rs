@@ -8,6 +8,9 @@ use folio_source::{FileId, TextRange};
 
 use crate::{navigation::name, symbols};
 
+mod reed;
+mod shorthand;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompletionItem {
     pub label: String,
@@ -24,6 +27,7 @@ pub struct CompletionItem {
 pub struct CompletionTarget {
     pub symbol: Symbol,
     definition: Option<folio_source::SourceSpan>,
+    extension: bool,
     language: SourceLanguage,
     ty: Type,
     receiver: Option<Type>,
@@ -38,7 +42,15 @@ pub fn completion_hover(view: &crate::IdeSnapshot, item: &CompletionItem) -> Opt
     }
     let mut result = crate::presentation::hover_at_definition(view, symbol, target.definition)?;
     if target.language == SourceLanguage::Reed {
-        crate::reed::at_use(&mut result, view.analysis(), &target.ty);
+        crate::reed::at_use(
+            &mut result,
+            view.analysis(),
+            &target.ty,
+            target.receiver.as_ref(),
+        );
+        if target.extension {
+            crate::reed::calls::describe_extension(view, &mut result);
+        }
     }
     Some(result)
 }
@@ -60,7 +72,7 @@ pub fn completion(
         return Ok(Vec::new());
     }
     if let Some(parse) = view.reed_parse(file) {
-        return reed_completion(view, file, byte, text, &parse, cancelled);
+        return reed::completion(view, file, byte, text, &parse, cancelled);
     }
     let Some(parse) = view.parse(file) else {
         return Ok(Vec::new());
@@ -137,248 +149,6 @@ pub fn completion(
         "completion candidates collected"
     );
     Ok(result)
-}
-
-/// Keep completion active inside interpolation expressions but not their surrounding text.
-fn reed_code_offset(parse: &folio_reed::Parse, byte: usize) -> Option<rowan::TextSize> {
-    use folio_reed::SyntaxKind as K;
-    let offset = byte.try_into().ok()?;
-    if let Some(token) = parse.syntax().token_at_offset(offset).right_biased()
-        && matches!(
-            token.kind(),
-            K::String
-                | K::StringChunk
-                | K::InterpolationEnd
-                | K::UnclosedString
-                | K::Comment
-                | K::UnclosedComment
-        )
-    {
-        return None;
-    }
-    Some(offset)
-}
-
-/// Use the checker's lexical scopes, including imports local to this particular impl.
-fn reed_completion(
-    view: &AnalysisView,
-    file: FileId,
-    byte: usize,
-    text: &str,
-    parse: &folio_reed::Parse,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<CompletionItem>, folio_analysis::AnalysisCancelled> {
-    let Some(offset) = reed_code_offset(parse, byte) else {
-        return Ok(Vec::new());
-    };
-    view.try_warm_semantics(cancelled)?;
-    let replacement = identifier_range(text, byte);
-    let prefix = &text[replacement.start..byte];
-    let mut cancellation = Cancellation::new(cancelled);
-    if let Some(items) =
-        crate::events::state_completion(view, file, parse, replacement, prefix, cancelled)?
-    {
-        return Ok(items);
-    }
-    let before = text[..replacement.start].trim_end();
-    let receiver_end = before
-        .strip_suffix("?.")
-        .or_else(|| before.strip_suffix('.').filter(|s| !s.ends_with('.')))
-        .map(|source| source.trim_end().len());
-    if reed_annotation(parse, before) {
-        let mut items = Vec::new();
-        add_reed_words(
-            &mut items,
-            ["conditional", "editor", "hidden", "unmangled"],
-            "Reed annotation",
-            prefix,
-            replacement,
-        );
-        return Ok(items);
-    }
-    let script = view.script_at(file, byte);
-    let receiver = receiver_end.and_then(|end| {
-        script
-            .as_ref()?
-            .expressions()
-            .filter(|(_, fact)| fact.span.file == file && fact.span.range.end == end)
-            .min_by_key(|(_, fact)| fact.span.range.start)
-            .map(|(_, fact)| fact)
-    });
-    let mut candidates = view.completion_candidates(file, byte, receiver, prefix, cancelled)?;
-    refine_bound_candidate(view, file, replacement, &mut candidates);
-    // Completion sees the source before `?.`, while the call binds to the guarded value.
-    let receiver = receiver.map(|fact| match &fact.ty {
-        Type::Nullable(ty) => ty.as_ref(),
-        ty => ty,
-    });
-    let mut result = present_candidates(
-        candidates,
-        SourceLanguage::Reed,
-        receiver.map(|ty| (ty, SourceLanguage::Reed)),
-        replacement,
-        &mut cancellation,
-    )?;
-    if receiver_end.is_none()
-        && let Some(pattern) = parse.array_pattern_at(byte)
-    {
-        let words = crate::reed::help::array_slots(&pattern, &mut result, replacement);
-        add_reed_words(
-            &mut result,
-            words.iter().copied(),
-            "Array pattern",
-            prefix,
-            replacement,
-        );
-    } else if receiver_end.is_some()
-        && "Reversed".starts_with(prefix)
-        && let Ok(end) = before.len().try_into()
-        && let Some(dot) = parse.syntax().token_at_offset(end).left_biased()
-        && can_reverse(&dot, receiver)
-    {
-        result.push(CompletionItem {
-            label: "Reversed".into(),
-            detail: "Iterate in reverse order".into(),
-            insert_text: if text[replacement.end..].trim_start().starts_with('(') {
-                "Reversed"
-            } else {
-                "Reversed()"
-            }
-            .into(),
-            kind: 2,
-            replacement,
-            target: None,
-            documentation: crate::reed::help::completion("Reversed"),
-        });
-    } else if receiver_end.is_none()
-        && parse.name_argument(replacement.start).is_none()
-        && parse.import_owner(replacement.start).is_none()
-    {
-        reed_words(
-            &mut result,
-            parse,
-            offset,
-            prefix,
-            replacement,
-            view.reed_skse(),
-        );
-    }
-    result.sort_by(|a, b| a.label.cmp(&b.label));
-    checkpoint(cancelled)?;
-    Ok(result)
-}
-
-/// Exclude the @ that precedes a form ID.
-fn reed_annotation(parse: &folio_reed::Parse, before: &str) -> bool {
-    before.ends_with('@')
-        && u32::try_from(before.len())
-            .ok()
-            .and_then(|at| parse.syntax().token_at_offset(at.into()).left_biased())
-            .and_then(|token| token.parent())
-            .is_some_and(|p| p.kind() == folio_reed::SyntaxKind::Annotation)
-}
-
-/// Narrow only the binding that occupies this edit. Other candidates may
-/// have the same spelling in a different namespace.
-fn refine_bound_candidate(
-    view: &AnalysisView,
-    file: FileId,
-    replacement: TextRange,
-    candidates: &mut [folio_analysis::CompletionCandidate],
-) {
-    if replacement.start < replacement.end
-        && let Some(occurrence) = view.reed_occurrences(file).iter().find(|item| {
-            item.span.range == replacement && !item.declaration && item.ty != Type::Error
-        })
-        && let Some(candidate) = candidates
-            .iter_mut()
-            .find(|c| c.symbol == occurrence.symbol && c.definition == occurrence.definition)
-    {
-        candidate.ty = occurrence.ty.clone();
-    }
-}
-
-fn reed_words(
-    result: &mut Vec<CompletionItem>,
-    parse: &folio_reed::Parse,
-    offset: rowan::TextSize,
-    prefix: &str,
-    replacement: TextRange,
-    skse: bool,
-) {
-    use folio_reed::SyntaxKind as K;
-    let root = parse.syntax();
-    let at = root.token_at_offset(offset);
-    let parent = at
-        .clone()
-        .right_biased()
-        .or_else(|| at.left_biased())
-        .and_then(|t| t.parent());
-    if parent
-        .as_ref()
-        .is_some_and(|node| matches!(node.kind(), K::PropertyDecl | K::Accessor))
-    {
-        add_reed_words(result, ["get", "set"], "Reed accessor", prefix, replacement);
-    }
-    let module = parent.is_some_and(|node| node.ancestors().any(|n| n.kind() == K::ModuleDecl));
-    let words = crate::reed::help::keywords(&root, replacement, module, skse);
-    let start = result.len();
-    add_reed_words(result, words, "Reed keyword", prefix, replacement);
-    if module
-        && let Some(event) = result[start..]
-            .iter_mut()
-            .find(|item| item.label == "event")
-    {
-        event.documentation = Some(crate::reed::help::event_contract().into());
-    }
-    add_reed_words(
-        result,
-        ["Bool", "Float", "Int", "String"],
-        "Reed type",
-        prefix,
-        replacement,
-    );
-}
-
-fn add_reed_words(
-    items: &mut Vec<CompletionItem>,
-    words: impl IntoIterator<Item = &'static str>,
-    kind: &str,
-    prefix: &str,
-    replacement: TextRange,
-) {
-    for word in words {
-        if word.starts_with(prefix) && !items.iter().any(|item| item.label == word) {
-            items.push(CompletionItem {
-                label: word.into(),
-                detail: kind.into(),
-                insert_text: word.into(),
-                kind: 14,
-                replacement,
-                target: None,
-                documentation: crate::reed::help::completion(word),
-            });
-        }
-    }
-}
-
-/// A reverse traversal belongs to the loop source. Other array expressions
-/// and receivers inside the loop body have only the ordinary intrinsics.
-fn can_reverse(dot: &folio_reed::SyntaxToken, receiver: Option<&Type>) -> bool {
-    use folio_reed::SyntaxKind as K;
-    let Some(access) = dot.parent().filter(|_| dot.kind() == K::Dot) else {
-        return false;
-    };
-    if !crate::reed::loop_source(&access) {
-        return false;
-    }
-    matches!(receiver, Some(Type::Array(_)))
-        || access.first_child().is_some_and(|node| {
-            node.kind() == K::ParenExpr
-                && node
-                    .first_child()
-                    .is_some_and(|inner| inner.kind() == K::RangeExpr)
-        })
 }
 
 /// Replace the whole ASCII identifier around a valid UTF-8 cursor position.
@@ -470,13 +240,16 @@ fn present_candidates(
                 detail,
                 documentation: None,
                 target: Some(CompletionTarget {
-                    receiver: if matches!(candidate.symbol, Symbol::Intrinsic { .. }) {
+                    receiver: if candidate.extension.is_some()
+                        || matches!(candidate.symbol, Symbol::Intrinsic { .. })
+                    {
                         receiver.map(|(ty, _)| ty.clone())
                     } else {
                         None
                     },
                     symbol: candidate.symbol,
                     definition: candidate.definition,
+                    extension: candidate.extension.is_some(),
                     language,
                     ty: candidate.ty,
                 }),

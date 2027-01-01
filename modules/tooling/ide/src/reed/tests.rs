@@ -8,8 +8,10 @@ use crate::{
     rename, semantic_tokens, signature_help, syntax_outline,
 };
 
+mod arguments;
 mod bindings;
 mod execution;
+mod extensions;
 mod incremental;
 mod language;
 mod outline;

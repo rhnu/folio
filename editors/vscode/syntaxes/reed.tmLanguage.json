@@ -239,6 +239,13 @@
     },
     "references": {
       "patterns": [
+        {
+          "match": "(?:^|(?<=[(,]))\\s*(\\.)([A-Za-z_][A-Za-z_0-9]*)(?=\\s*[,)]|\\s*$)",
+          "captures": {
+            "1": { "name": "punctuation.separator.argument.reed" },
+            "2": { "name": "variable.other.readwrite.reed" }
+          }
+        },
         { "name": "entity.name.function.reed", "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*\\()" },
         { "name": "variable.other.property.reed", "match": "(?<!\\.\\.)(?<=\\.)[A-Za-z_][A-Za-z_0-9]*\\b" },
         { "name": "constant.numeric.reed", "match": "\\b(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\\.[0-9]+)?)\\b" }

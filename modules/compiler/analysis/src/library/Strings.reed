@@ -1,0 +1,46 @@
+// StringUtil searches ignore case and use byte offsets.
+module Strings;
+
+pub fn Contains(text: String, part: String): Bool =>
+    part == "" || StringUtil.Find(text, part) >= 0;
+
+pub fn StartsWith(text: String, prefix: String): Bool =>
+    prefix == "" || StringUtil.Find(text, prefix) == 0;
+
+pub fn EndsWith(text: String, suffix: String): Bool {
+    if suffix == "" { return true; }
+    let start = StringUtil.GetLength(text) - StringUtil.GetLength(suffix);
+    start >= 0 && StringUtil.Find(text, suffix, start) == start
+}
+
+fn IsSpace(text: String, index: Int): Bool {
+    let code = StringUtil.AsOrd(StringUtil.GetNthChar(text, index));
+    code == 32 || code in 9..=13
+}
+
+pub fn Trim(text: String): String {
+    var start = 0;
+    var end = StringUtil.GetLength(text);
+    while start < end && IsSpace(text, start) { start += 1; }
+    if start == end { return ""; }
+    while IsSpace(text, end - 1) { end -= 1; }
+    StringUtil.Substring(text, start, end - start)
+}
+
+// Fold ASCII letters and copy other byte sequences intact. The VM can reuse
+// an existing spelling of a string when interning the result.
+pub fn ToLower(text: String): String {
+    let length = StringUtil.GetLength(text);
+    var result = "";
+    var start = 0;
+    for i in 0..length {
+        let code = StringUtil.AsOrd(StringUtil.GetNthChar(text, i));
+        if code !in 65..=90 { continue; }
+        if start < i { result += StringUtil.Substring(text, start, i - start); }
+        result += StringUtil.AsChar(code + 32);
+        start = i + 1;
+    }
+    if start == 0 { return text; }
+    if start < length { result += StringUtil.Substring(text, start); }
+    result
+}

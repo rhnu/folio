@@ -1,0 +1,24 @@
+// Element accepts any array. ObjectElement preserves the exact script type.
+module Arrays;
+
+pub fn IsEmpty(items: Element[]?): Bool => (items?.Length ?? 0) == 0;
+
+pub fn ContainsNone(items: ObjectElement[]?): Bool {
+    let slots = items else return false;
+    none in slots
+}
+
+// Inspect the actual endpoints, including empty slots.
+pub fn FirstOrNone(items: ObjectElement[]?): ObjectElement? => items?[0];
+
+pub fn LastOrNone(items: ObjectElement[]?): ObjectElement? {
+    let slots = items else return none;
+    slots?[slots.Length - 1]
+}
+
+pub fn CountPresent(items: ObjectElement[]?): Int {
+    let slots = items else return 0;
+    var count = 0;
+    for let item in slots { count += 1; }
+    count
+}

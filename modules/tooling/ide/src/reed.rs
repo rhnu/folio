@@ -9,6 +9,7 @@ use folio_source::{FileId, SourceSpan, TextRange};
 
 use crate::{Hover, IdeSnapshot, SemanticToken, SemanticTokenKind as Token, display_type};
 
+pub(crate) mod calls;
 pub(crate) mod execution;
 pub(crate) mod help;
 
@@ -19,6 +20,13 @@ pub(crate) fn spelling(view: &AnalysisView, span: SourceSpan) -> Option<&str> {
     view.text(span.file)?.get(span.range.start..span.range.end)
 }
 
+fn fragment_at(parse: &Parse, at: SourceSpan) -> Option<&folio_reed::Fragment> {
+    parse
+        .fragments
+        .iter()
+        .find(|f| f.range.start <= at.range.start && at.range.end <= f.range.end)
+}
+
 /// A named import can deliberately pin the original spelling (`A.F as F`).
 /// Preserve aliases at their uses, including receiver calls. A qualified
 /// static call still follows a rename of the underlying declaration.
@@ -26,11 +34,7 @@ pub(crate) fn import_alias(view: &IdeSnapshot, at: SourceSpan, definition: Sourc
     let Some(parse) = view.analysis.reed_parse(at.file) else {
         return false;
     };
-    let Some(fragment) = parse
-        .fragments
-        .iter()
-        .find(|f| f.range.start <= at.range.start && at.range.end <= f.range.end)
-    else {
+    let Some(fragment) = fragment_at(&parse, at) else {
         return false;
     };
     let Some(name) = spelling(&view.analysis, at) else {
@@ -51,22 +55,12 @@ pub(crate) fn import_alias(view: &IdeSnapshot, at: SourceSpan, definition: Sourc
         alias.text == name
             && (alias.range == at.range
                 || (if import.extension {
-                    parent == Some(K::MemberExpr) && extension_at(view.analysis(), at)
+                    parent == Some(K::MemberExpr)
+                        && calls::bound(view.analysis(), at).is_some_and(|call| call.extension)
                 } else {
                     matches!(parent, Some(K::NameExpr | K::TypeRef))
                 }) && view.analysis().definition(at.file, alias.range.start) == Some(definition))
     })
-}
-
-fn extension_at(view: &AnalysisView, at: SourceSpan) -> bool {
-    view.script_at(at.file, at.range.start)
-        .is_some_and(|script| {
-            script.expressions().any(|(body, expr)| {
-                matches!(expr.kind, ExpressionKind::Call { callee, .. }
-                if body[callee].binding.as_ref().is_some_and(|b| b.name.span == at))
-                    && crate::symbols::extension_call(body, expr)
-            })
-        })
 }
 
 /// Extract a declaration without rewriting source identifiers into backend names.
@@ -297,11 +291,7 @@ pub(crate) fn source_hover(
     } else {
         header(&node, source)?
     };
-    let owner_script = parse
-        .fragments
-        .iter()
-        .find(|f| f.range.start <= at.range.start && at.range.end <= f.range.end)
-        .map(|f| f.name.text.clone());
+    let owner_script = fragment_at(parse, at).map(|f| f.name.text.clone());
     let mut type_info = None;
     if let Some(fact) = definition
         && !matches!(fact.ty, Type::Error | Type::Void | Type::None)
@@ -336,13 +326,19 @@ pub(crate) fn source_hover(
 
 /// Keep the source contract intact when the compiler narrows a binding or
 /// treats a foreign reference as nullable at this call site.
-pub(crate) fn at_use(item: &mut Hover, view: &AnalysisView, ty: &Type) {
+pub(crate) fn at_use(item: &mut Hover, view: &AnalysisView, ty: &Type, first: Option<&Type>) {
     if matches!(ty, Type::Void | Type::Error | Type::None)
         || matches!(
             item.symbol,
             Some(Symbol::Intrinsic { .. } | Symbol::Enum { .. } | Symbol::Script(_))
         )
     {
+        return;
+    }
+    if let (Some(at), Some(first)) = (item.span, first)
+        && let Some((signature, _)) = calls::specialized_signature(view, at, first)
+    {
+        item.declaration = signature;
         return;
     }
     let differs = match item.source {
@@ -363,7 +359,11 @@ pub(crate) fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hov
         return None;
     }
     let token = root.token_at_offset(byte.try_into().ok()?).right_biased()?;
-    if token.kind() != K::Ident {
+    let shorthand = token.kind() == K::Dot
+        && token
+            .parent()
+            .is_some_and(|node| node.kind() == K::Argument);
+    if token.kind() != K::Ident && !shorthand {
         return help::at(&token, file);
     }
     let Some(item) = crate::symbol_at(view, file, byte) else {
@@ -387,18 +387,38 @@ pub(crate) fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hov
     } else {
         crate::presentation::hover_at_definition(view, &item.symbol, item.definition)?
     };
-    if let Some(ty) = view.analysis.type_at(file, byte) {
-        at_use(&mut result, &view.analysis, &ty);
+    if shorthand {
+        result
+            .details
+            .push("Named argument. The identifier after the dot supplies the value.".into());
     }
-    if token
-        .parent()
-        .is_some_and(|node| node.kind() == K::MemberExpr)
-        && let Some(owner) = &result.owner_script
-        && extension_at(view.analysis(), item.span)
+    let call = match &item.symbol {
+        Symbol::Member {
+            namespace: MemberNamespace::Callable,
+            ..
+        } => calls::bound(view.analysis(), item.span),
+        _ => None,
+    };
+    if let Some(ty) = view.analysis.type_at(file, byte) {
+        at_use(
+            &mut result,
+            &view.analysis,
+            &ty,
+            call.as_ref().map(|call| &call.first),
+        );
+    }
+    if let Some(access) = token.parent().filter(|node| node.kind() == K::MemberExpr)
+        && call.is_some_and(|call| call.extension)
     {
-        result.details.push(format!(
-            "Extension from {owner}. The receiver supplies the first argument."
-        ));
+        calls::describe_extension(view, &mut result);
+        if access
+            .children_with_tokens()
+            .any(|part| part.kind() == K::SafeDot)
+        {
+            result
+                .details
+                .push("A none receiver skips argument evaluation and the call.".into());
+        }
     }
     view.execution()
         .describe(view, &item, &token, &mut result.details);
@@ -512,7 +532,7 @@ fn classify(
     (kind, false)
 }
 
-fn token_range(token: &folio_reed::SyntaxToken) -> TextRange {
+pub(crate) fn token_range(token: &folio_reed::SyntaxToken) -> TextRange {
     let range = token.text_range();
     TextRange {
         start: usize::from(range.start()),

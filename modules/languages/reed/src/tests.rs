@@ -38,6 +38,39 @@ fn tokens_keep_utf8_comments_escapes_and_operator_boundaries() {
 }
 
 #[test]
+fn shorthand_arguments_accept_only_a_name_in_a_call() {
+    let parsed = checked("script S; fn F() => Send(1, .count, extra = 5);");
+    let MemberKind::Function(function) = &parsed.fragments[0].members[0].kind else {
+        panic!()
+    };
+    let Body::Expr(expr) = &function.body else {
+        panic!()
+    };
+    let ExprKind::Call { arguments, .. } = &expr.kind else {
+        panic!()
+    };
+    let ExprKind::Name(value) = &arguments[1].value.kind else {
+        panic!()
+    };
+    assert_eq!(value.text, "count");
+    assert_eq!(arguments[1].label.as_ref(), Some(value));
+    for expr in [
+        "Send(.)",
+        "Send(.count.x)",
+        "Send(.count + 1)",
+        "Send(.return)",
+        ".count",
+    ] {
+        assert!(
+            !parse(&format!("script S; fn F() => {expr};"))
+                .errors
+                .is_empty(),
+            "{expr}"
+        );
+    }
+}
+
+#[test]
 fn direct_guard_exits_share_the_declaration_terminator() {
     let parsed = checked(
         r#"script S; fn Read() {

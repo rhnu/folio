@@ -3,7 +3,7 @@ use super::{
     sources,
 };
 
-fn details(view: &IdeSnapshot, client: &str, needle: &str) -> String {
+pub(super) fn details(view: &IdeSnapshot, client: &str, needle: &str) -> String {
     assert!(
         !view.analysis.has_errors(),
         "{:?}",
@@ -108,8 +108,10 @@ fn a_script_function_named_wait_is_not_an_engine_clock() {
 #[test]
 fn a_selected_native_wait_survives_nested_expansion_and_a_loop_back_edge() {
     let client = "script Panel {
+        import extension Utility.Wait as Sleep;
         var busy: Bool;
         fn Run() { while busy { Steps.Pause(); } }
+        fn Rest(seconds: Float) { seconds.Sleep(); }
     }
     module Steps {
         pub inline fn Pause() { Delay(); }
@@ -131,6 +133,11 @@ fn a_selected_native_wait_survives_nested_expansion_and_a_loop_back_edge() {
     }])
     .unwrap();
     let view = IdeSnapshot::new(host.view(), false);
+    let extension = details(&view, client, "Sleep()");
+    assert!(
+        extension.contains("Papyrus global Utility.Wait") && extension.contains("suspend"),
+        "{extension}"
+    );
     let call = details(&view, client, "Pause()");
     for expected in ["Utility.Wait × 1", "outside menu mode", "instance fields"] {
         assert!(call.contains(expected), "{call}");
@@ -147,6 +154,7 @@ fn a_selected_native_wait_survives_nested_expansion_and_a_loop_back_edge() {
     let changed = IdeSnapshot::with_previous(host.view(), false, Some(&view));
     let call = details(&changed, client, "Pause()");
     assert!(call.contains("Utility.Wait × 1"), "{call}");
+    assert!(!details(&changed, client, "Sleep()").contains("suspend"));
     assert!(
         !call.contains("suspend") && !call.contains("instance fields"),
         "{call}"

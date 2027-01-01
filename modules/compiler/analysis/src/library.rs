@@ -54,8 +54,11 @@ macro_rules! module {
     };
 }
 
-static MODULES: [ReedModule; 9] = [
+static MODULES: [ReedModule; 14] = [
     module!("CK", skse = false),
+    module!("Numbers", skse = false),
+    module!("Arrays", skse = false),
+    module!("Actors", skse = false),
     module!("ActorValues", skse = false),
     module!("CombatStates", skse = false),
     module!("SitStates", skse = false),
@@ -64,6 +67,8 @@ static MODULES: [ReedModule; 9] = [
     module!("CameraStates", skse = true),
     module!("Keys", skse = true),
     module!("ControlNames", skse = true),
+    module!("Forms", skse = true),
+    module!("Strings", skse = true),
 ];
 
 /// The build fingerprint includes the exact texts available to this project.

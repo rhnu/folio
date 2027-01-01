@@ -16,6 +16,25 @@ use crate::CompletionCandidate;
 
 mod events;
 
+impl AnalysisView {
+    /// Project a library declaration onto the checked first argument or a
+    /// completion receiver, retaining the physical parameter names and spans.
+    pub fn reed_specialized_member(
+        &self,
+        at: folio_source::SourceSpan,
+        first: &Type,
+    ) -> Option<folio_hir::MemberFact> {
+        let family = self.semantic().world.template(Some(at))?;
+        let mut member = self.member(self.definition_id(at)?)?.clone();
+        let (parameter, result) = family.signature(first, &member.ty)?;
+        member.ty = result;
+        for param in &mut member.parameters {
+            param.ty.clone_from(&parameter);
+        }
+        Some(member)
+    }
+}
+
 pub(in super::super) fn completion_candidates(
     view: &AnalysisView,
     file: FileId,
@@ -72,7 +91,8 @@ pub(in super::super) fn completion_candidates(
     let before = source.trim_end();
     let qualifier = before
         .strip_suffix("?.")
-        .or_else(|| before.strip_suffix('.').filter(|s| !s.ends_with('.')));
+        .or_else(|| before.strip_suffix('.').filter(|s| !s.ends_with('.')))
+        .filter(|_| parse.shorthand_dot(source.len()).is_none());
     if let Some(owner) = parse.import_owner(source.len()) {
         // Import paths select the declared owner, even when an instance field
         // or a local alias shadows its name in ordinary expressions.
@@ -263,23 +283,35 @@ impl Collector<'_> {
         }
         if !matches!(kind, ReceiverKind::Script | ReceiverKind::Parent) {
             self.intrinsics(ty);
-            if self.usage == Usage::Read && !self.array_pattern {
-                for (alias, _) in prefix_entries(&self.scope.imports.extensions, self.prefix) {
-                    self.cancel.check()?;
-                    if self.names.contains_key(alias) {
-                        continue;
-                    }
-                    let mut matching = self.world.extensions(self.scope, alias, ty);
-                    if let Some(entry) = matching.next()
-                        && matching.next().is_none()
-                    {
-                        let mut candidate = self.candidate(alias, &entry, None);
-                        candidate.extension =
-                            Some(format!("{}.{}", entry.owner(), entry.info.name));
-                        self.names.insert(alias.into(), vec![candidate]);
-                    }
-                }
+            self.extensions(ty)?;
+        }
+        Ok(())
+    }
+
+    fn extensions(&mut self, ty: &Type) -> Result<(), AnalysisCancelled> {
+        if self.usage != Usage::Read || self.array_pattern || matches!(ty, Type::None | Type::Error)
+        {
+            return Ok(());
+        }
+        for (alias, _) in prefix_entries(&self.scope.imports.extensions, self.prefix) {
+            self.cancel.check()?;
+            let mut matching = self.world.extensions(self.scope, alias, ty);
+            let Some(entry) = matching.next() else {
+                continue;
+            };
+            // A property can coexist with a callable extension. Even an
+            // inaccessible instance method claims the call first.
+            if matching.next().is_some()
+                || matches!(ty, Type::Script(owner) if self.world.entry(owner, alias, true)
+                    .is_some_and(|member| member.callable() && !member.info.global))
+                || crate::intrinsic_signature(alias, Some((ty, crate::SourceLanguage::Reed)))
+                    .is_some_and(|sig| sig.callable && sig.name == *alias)
+            {
+                continue;
             }
+            let mut candidate = self.candidate(alias, &entry, None);
+            candidate.extension = Some(format!("{}.{}", entry.owner(), entry.info.name));
+            self.names.entry(alias.into()).or_default().push(candidate);
         }
         Ok(())
     }

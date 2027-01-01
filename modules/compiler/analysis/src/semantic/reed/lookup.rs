@@ -25,6 +25,7 @@ impl World {
             .into_iter()
             .flatten()
             .filter_map(|(owner, member)| self.entry(owner, member, true))
+            .filter_map(|entry| self.for_receiver(entry, receiver))
             .filter(|entry| {
                 entry.visible(&scope.owner)
                     && entry

@@ -193,7 +193,8 @@ Use `let` for a binding that cannot be reassigned, `var` for a mutable binding a
 
 - Local bindings and private constants can infer their type. Parameters, fields, properties and public constants require an explicit type, except for parameters supplied by a known [event contract](#events-inheritance-and-states).
 - Use `: Type` after the parameter list for a value result. Only a private `=>` function can infer a value result. Annotate recursive functions when inference cannot determine a type. Omit the result type for a procedure.
-- Ordinary conditions require `Bool`. An [`if let`](#conditional-bindings-and-array-patterns) condition tests a binding instead. The two continuing arms of a value-producing `if` must have a common type. A `return` inside an expression exits the function. Use named arguments such as `Allowed(available = Remaining, amount = 1)`. Arguments run in written order.
+- Ordinary conditions require `Bool`. An [`if let`](#conditional-bindings-and-array-patterns) condition tests a binding instead. The two continuing arms of a value-producing `if` must have a common type. A `return` inside an expression exits the function.
+- In a call, put positional arguments before named arguments. `Allowed(available = Remaining, .amount)` means `Allowed(available = Remaining, amount = amount)`. The name after `.` must be a readable value in scope and match a parameter exactly. Use `amount = next + 1` for a longer expression. Arguments run once in written order.
 - Use `Int`, `Float`, `Bool`, `String`, script names and one-dimensional arrays such as `Int[]`. Allocate with `new Int[8]`. Skyrim's array length and storage limits still apply. Object array slots may contain `none`.
 
 ### Array literals and interpolation
@@ -602,6 +603,8 @@ The receiver runs once before the written arguments. Those arguments keep their 
 
 Instance methods and built-in operations take precedence. Reed selects an extension by the imported name and an assignable first parameter. If more than one matches, give them distinct aliases. The remaining arguments do not select between candidates.
 
+Completion after `.` or `?.` lists applicable imports under their local names. Go to Definition follows an alias to the original function. Signature help accounts for the implicit first argument. For a shorthand argument, jump from the dot to the parameter or from the name to the value. Renaming one of them expands the argument when their spellings diverge.
+
 ### Sharing module sources
 
 Add a [Reed dependency](architecture/project-model.md#dependency-inputs) in each consuming project. The path can select one `.reed` file or a directory of modules.
@@ -622,6 +625,9 @@ Folio ships [read-only Reed sources](../modules/compiler/analysis/src/library/) 
 | Availability | Member | Behavior |
 | --- | --- | --- |
 | Reed | `CK.AsPlayer(target: ObjectReference?): Actor?` | Returns `none` for a missing target. Otherwise calls `Game.GetPlayer()` once and returns the player on an identity match. Always expands inline. |
+| Reed | [`Numbers`](../modules/compiler/analysis/src/library/Numbers.reed) | `Min`, `Max` and inclusive `Clamp` use the first parameter’s `Int` or `Float` type. Pass the lower bound first, with `minimum <= maximum`. |
+| Reed | [`Arrays`](../modules/compiler/analysis/src/library/Arrays.reed) | `IsEmpty` accepts any typed array. `ContainsNone`, `FirstOrNone`, `LastOrNone` and `CountPresent` operate on object arrays. |
+| Reed | [`Actors`](../modules/compiler/analysis/src/library/Actors.reed) | `IsAlive` checks `!IsDead()`. `IsPlayer` compares identity. `IsHumanoid` checks the race for `ActorTypeNPC`. `IsStanding` and `IsAwake` check the sit and sleep states. `IsAvailable` requires loaded 3D and a living, enabled actor. |
 | Reed | [`ActorValues`](../modules/compiler/analysis/src/library/ActorValues.reed) | Actor value names such as `Health`, `Magicka` and `Stamina` for calls such as `actor.GetActorValue(ActorValues.Health)`. |
 | Reed | [`CombatStates`](../modules/compiler/analysis/src/library/CombatStates.reed) | `OutOfCombat`, `InCombat` and `Searching` for `Actor.GetCombatState`. |
 | Reed | [`SitStates`](../modules/compiler/analysis/src/library/SitStates.reed), [`SleepStates`](../modules/compiler/analysis/src/library/SleepStates.reed) | Sitting and sleeping states, including `Standing` and `Awake`. |
@@ -629,12 +635,28 @@ Folio ships [read-only Reed sources](../modules/compiler/analysis/src/library/) 
 | Reed with SKSE | [`CameraStates`](../modules/compiler/analysis/src/library/CameraStates.reed) | Skyrim SE camera state IDs for `Game.GetCameraState()`, including `Dragon`. |
 | Reed with SKSE | [`Keys`](../modules/compiler/analysis/src/library/Keys.reed) | Physical keyboard, mouse and gamepad codes such as `Keys.E` and `Keys.GamepadA`. |
 | Reed with SKSE | [`ControlNames`](../modules/compiler/analysis/src/library/ControlNames.reed) | Logical controls such as `ControlNames.Activate` for `Input.GetMappedKey`. |
+| Reed with SKSE | [`Forms`](../modules/compiler/analysis/src/library/Forms.reed) | `GetLocalFormID` and `GetPluginName` distinguish regular and light plugins. Runtime-created forms return `0` and `""`. `GetEditorID` also requires the `PO3_SKSEFunctions.GetFormEditorID` declaration and powerofthree’s Papyrus Extender at runtime. |
+| Reed with SKSE | [`Strings`](../modules/compiler/analysis/src/library/Strings.reed) | `Contains`, `StartsWith` and `EndsWith` use case-insensitive `StringUtil.Find` and accept an empty pattern. `Trim` strips ASCII spaces and codes 9–13. `ToLower` attempts ASCII lowercase. |
+
+```text
+import extension Numbers.{Min, Max, Clamp};
+import extension Arrays.FirstOrNone;
+
+fn Limit(requested: Int, available: Int): Int => requested.Min(available);
+fn Level(actor: Actor): Int => actor.GetLevel().Max(1);
+fn Weight(value: Float): Float => value.Clamp(0.0, 1.0);
+fn Leader(actors: Actor[]): Actor? => actors.FirstOrNone();
+```
+
+The built-in signatures use `Number`, `Element` and `ObjectElement` to describe related types. Only these library functions select a concrete signature from the first parameter. Named arguments can supply it last. Object array endpoints preserve the element type. They return `none` for an empty slot without scanning ahead. Pass a typed nullable array to the static calls to handle a missing array. It counts as empty with zero present elements, no missing slots and no endpoints.
+
+[SKSE string operations](https://github.com/ianpatt/skse64/blob/master/skse64/PapyrusStringUtil.cpp) use byte offsets. Papyrus can reuse the spelling of an existing string when interning it, so `ToLower` cannot guarantee display casing. Use the search helpers directly for case-insensitive matching. [SKSE math](https://github.com/ianpatt/skse64/blob/master/skse64/PapyrusMath.cpp) supplies the unsigned shifts for form IDs. [Game](https://github.com/ianpatt/skse64/blob/master/skse64/PapyrusGame.cpp) supplies plugin names by index.
 
 Use the SDK names for direct calls. For example, write `UI.IsMenuOpen(Menus.Dialogue)`. The SKSE script name remains available to the project's own SDK declarations.
 
 ### Inspecting a call
 
-Hover over the name at a call site to see how that script uses a helper. The editor reports required or automatic expansion, or why the compiler kept a shared helper. External global call counts refer to call sites in the expanded code. A branch can skip a site and a loop can execute it repeatedly.
+Hover over the name at a call site to see how that script uses a helper. The editor reports required or automatic expansion, or why the compiler kept a shared helper. External global call counts cover reachable sites after expansion at this call or in one copy of the shared body. Nested shared functions have their own counts. A branch can skip a site and a loop can execute it repeatedly.
 
 Hover also identifies known `Utility.Wait`, `Utility.WaitMenuMode` and `Utility.WaitGameTime` calls, including calls reached through Reed helpers. The first timer pauses in menu mode, the second keeps running, and the third counts game hours. Shared fields and properties can change while execution is suspended. A local preserves a captured value but cannot freeze a referenced object. Other calls can also permit reentry. See [Papyrus execution](papyrus/runtime.md#native-delayed-and-latent-behavior).
 

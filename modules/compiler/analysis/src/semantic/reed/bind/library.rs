@@ -3,9 +3,48 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::{
-    AnalysisCancelled, AnalysisView, Facts, Program, Reuse, SourceSpan, WorkingAnalysis, World,
-    ast, attach_body, check_body, checkpoint,
+    super::{MemberId, specialize::Family},
+    AnalysisCancelled, AnalysisView, Facts, Job, Program, Reuse, SourceSpan, Symbol,
+    WorkingAnalysis, World, ast, attach_body, check_body, checkpoint,
 };
+
+/// Only instantiate requested signatures, including requests replayed from
+/// cached bodies. The virtual source keeps a single declaration per helper.
+pub(super) fn bind_instances(
+    templates: &HashMap<SourceSpan, Job<'_>>,
+    view: &AnalysisView,
+    analysis: &mut WorkingAnalysis,
+    world: &World,
+    facts: &mut Facts,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), AnalysisCancelled> {
+    for (name, instance) in std::mem::take(&mut facts.instances) {
+        checkpoint(cancelled)?;
+        let mut job = templates[&instance.definition];
+        let script = &mut analysis
+            .units
+            .get_mut(&job.part.owner)
+            .expect("registered module")
+            .script;
+        let mut member = script.members[job.id.0].clone();
+        let policy = script.inline[&job.id];
+        let Symbol::Member { name: runtime, .. } = &mut member.symbol else {
+            unreachable!()
+        };
+        *runtime = name;
+        member.ty = instance.result;
+        for parameter in &mut member.parameters {
+            parameter.ty.clone_from(&instance.parameter);
+        }
+        job.id = MemberId(script.members.len());
+        let checked = check_body(view, world, &member, job, cancelled)?;
+        facts.diagnostics.extend(checked.facts.diagnostics);
+        script.inline.insert(job.id, policy);
+        script.members_mut().push(member);
+        script.bodies.push(checked.body);
+    }
+    Ok(())
+}
 
 impl Program<'_> {
     pub(in super::super) fn bind_library(
@@ -17,8 +56,8 @@ impl Program<'_> {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), AnalysisCancelled> {
         let helpers = Self {
-            parts: Vec::new(),
             jobs: self.jobs.extract_if(.., |job| job.part.embedded).collect(),
+            ..Self::default()
         };
         if helpers.jobs.iter().any(|job| job.infer) {
             let mut reuse = Reuse::new(view, analysis, world, cancelled)?;
@@ -32,6 +71,13 @@ impl Program<'_> {
                 .expect("registered module")
                 .script;
             let member = &script.members[job.id.0];
+            if let Some(first) = member.parameters.first()
+                && let Some(family) = Family::embedded(job.part.name(), &first.ty)
+            {
+                world.reed.templates.insert(member.span, family);
+                self.templates.insert(member.span, job);
+                continue;
+            }
             let checked = check_body(view, world, member, job, cancelled)?;
             attach_body(job, script, world, facts, &checked);
         }

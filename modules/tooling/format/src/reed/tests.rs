@@ -20,6 +20,15 @@ fn groups_fragments_and_preserves_single_expression_members() {
 }
 
 #[test]
+fn shorthand_arguments_stay_attached_to_their_dots() {
+    let text = formatted("script S;fn Read()=>Api . Run( . scene, .stage ,extra=value . field);");
+    assert!(
+        text.contains("Api.Run(.scene, .stage, extra = value.field)"),
+        "{text}"
+    );
+}
+
+#[test]
 fn grouped_imports_keep_single_line_lists_and_indent_multiline_members_once() {
     let text = formatted(
         "impl S { import Tools . {Read,Write as Send, };import More.{ A,\nB as Next, // note\nC, };fn Update(); }",

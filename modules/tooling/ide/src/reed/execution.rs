@@ -6,7 +6,7 @@ use std::{
 };
 
 use folio_analysis::{AnalysisCancelled, SingleFlight};
-use folio_hir::{ExpressionKind, MemberNamespace, Script, Symbol};
+use folio_hir::{ExpressionKind, MemberId, MemberNamespace, Script, Symbol};
 use folio_mir::{Dispatch, InlineDecision, Op, Rvalue};
 use folio_reed::{SyntaxKind as K, SyntaxToken};
 use folio_source::SourceSpan;
@@ -85,7 +85,7 @@ impl Execution {
             return;
         };
         if let Some(notes) = report.calls.get(&item.span) {
-            notes.describe(details);
+            notes.describe(report, details);
         }
     }
 }
@@ -130,17 +130,20 @@ fn form_reads(
 #[derive(Default)]
 struct Report {
     calls: HashMap<SourceSpan, Notes>,
+    // A retained helper has the same reachable sites for all of its callers.
+    helpers: HashMap<MemberId, BTreeMap<String, usize>>,
 }
 
 #[derive(Default)]
 struct Notes {
     decision: Option<InlineDecision>,
+    helper: Option<MemberId>,
     globals: BTreeMap<String, usize>,
     shared: Shared,
 }
 
 impl Notes {
-    fn describe(&self, details: &mut Vec<String>) {
+    fn describe(&self, report: &Report, details: &mut Vec<String>) {
         if let Some(decision) = self.decision {
             details.push(match decision {
                 InlineDecision::Required => "Expanded at this call site as required by the inline declaration.".into(),
@@ -152,16 +155,27 @@ impl Notes {
                 InlineDecision::RecursiveDependency => "Shared helper in this script because the call graph includes recursion.".into(),
             });
         }
-        if !self.globals.is_empty() {
-            let sites = self
-                .globals
+        let (body, globals) = match self.helper {
+            Some(id) => ("shared helper", report.helpers.get(&id)),
+            None => ("expansion", Some(&self.globals)),
+        };
+        if let Some(globals) = globals.filter(|calls| !calls.is_empty()) {
+            let sites = globals
                 .iter()
                 .map(|(name, count)| format!("{name} × {count}"))
                 .collect::<Vec<_>>()
                 .join(", ");
             details.push(format!(
-                "The expansion includes {sites}. Actual calls depend on control flow."
+                "The {body} includes {sites}. Actual calls depend on control flow."
             ));
+            if globals
+                .get("Game.GetFormFromFile")
+                .is_some_and(|count| *count > 1)
+            {
+                details.push(
+                    "Reed emits separate Game.GetFormFromFile calls for these lookups.".into(),
+                );
+            }
         }
         if let Some(note) = self.shared.describe() {
             details.push(note);
@@ -180,6 +194,7 @@ impl Report {
             Err(folio_mir::Error::Cancelled) => return Err(AnalysisCancelled),
             Err(folio_mir::Error::Rejected(_)) => return Ok(Self::default()),
         };
+        let mut report = Self::default();
         let mut calls = HashMap::<SourceSpan, Notes>::new();
         let helpers = script
             .module_helpers
@@ -188,7 +203,7 @@ impl Report {
                 let Symbol::Member { name, .. } = &script.members[id.0].symbol else {
                     return None;
                 };
-                Some((name.as_str(), *program.inlining.get(id)?))
+                Some((name.as_str(), (*id, *program.inlining.get(id)?)))
             })
             .collect::<HashMap<_, _>>();
         for (&member, body) in &program.bodies {
@@ -202,6 +217,7 @@ impl Report {
                 roots.push(expansion.parent.map_or(index, |parent| roots[parent.0]));
             }
             let mut globals = vec![BTreeMap::new(); body.expansions.len()];
+            let helper = script.module_helpers.contains(&member);
             let has_wait = waits.sites.contains_key(&script.members[member.0].span);
             let tails = has_wait
                 .then(|| flow::suffixes(body, cancelled))
@@ -231,11 +247,19 @@ impl Report {
                                 .as_ref()
                                 .is_some_and(|owner| target == &owner.text)
                             {
-                                if let Some(&decision) = helpers.get(name.as_str()) {
-                                    calls.entry(step.source).or_default().decision = Some(decision);
+                                if let Some(&(id, decision)) = helpers.get(name.as_str()) {
+                                    let notes = calls.entry(step.source).or_default();
+                                    notes.decision = Some(decision);
+                                    notes.helper = Some(id);
                                 }
-                            } else if let Some(i) = root {
-                                *globals[i].entry(format!("{target}.{name}")).or_default() += 1;
+                            } else {
+                                if helper {
+                                    let sites = report.helpers.entry(member).or_default();
+                                    *sites.entry(format!("{target}.{name}")).or_default() += 1;
+                                }
+                                if let Some(i) = root {
+                                    *globals[i].entry(format!("{target}.{name}")).or_default() += 1;
+                                }
                             }
                         }
                     }
@@ -254,7 +278,6 @@ impl Report {
         }
         // Call spans include arguments. Only the bound callee token should
         // display these notes, never another use of its name or an import.
-        let mut report = Self::default();
         for (body, expr) in script.expressions() {
             if let ExpressionKind::Call { callee, .. } = expr.kind
                 && let Some(binding) = &body[callee].binding

@@ -167,7 +167,7 @@ pub(crate) fn occurrences(view: &IdeSnapshot, file: FileId) -> &[SymbolOccurrenc
 }
 
 pub fn symbol_at(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<SymbolOccurrence> {
-    // Occurrences cover identifier tokens, never their enclosing expression.
+    // Occurrences cover individual tokens, including the parameter dot in Reed's `.name`.
     // Equal spans keep the declaration-first ordering of collect_occurrences.
     let items = occurrences(view, file);
     let index = items.partition_point(|item| item.span.range.end <= byte);

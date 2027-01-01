@@ -109,6 +109,14 @@ impl Program<'_> {
             attach_body(job, script, world, &mut facts, &checked);
         }
         reuse.finish(world);
+        library::bind_instances(
+            &self.templates,
+            view,
+            analysis,
+            world,
+            &mut facts,
+            cancelled,
+        )?;
         for issue in facts.diagnostics.drain(..) {
             if let Some(at) = issue.primary {
                 analysis.diagnostics.entry(at.file).or_default().push(issue);

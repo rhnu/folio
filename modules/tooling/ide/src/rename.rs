@@ -1,8 +1,8 @@
 //! Project rename is accepted only after rechecking the complete edited semantic input.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use folio_hir::{MemberKind, MemberNamespace, SourceLanguage, Symbol};
-use folio_source::{FileId, SourceSpan};
+use folio_source::{FileId, SourceSpan, TextRange};
 
 use crate::{
     IdeSnapshot,
@@ -226,7 +226,7 @@ pub fn rename(
     if spans.is_empty() {
         return Err(RenameError::UnverifiableEdit);
     }
-    let (edited, offsets) = edited_project(view, &spans, new_name)?;
+    let (edited, offsets, edits) = edited_project(view, &spans, new_name)?;
     // Source names with distinct case can map to distinct runtime identities.
     // Read the new identity from the declaration after binding the edited inputs.
     let mapped = offsets.span(target.definition);
@@ -274,14 +274,8 @@ pub fn rename(
         }
     }
     verify_bindings(view, &edited, &target, runtime_name, &offsets)?;
-    tracing::info!(edits=spans.len(),symbol=?target.symbol,"verified project rename");
-    Ok(spans
-        .into_iter()
-        .map(|span| RenameEdit {
-            span,
-            replacement: new_name.into(),
-        })
-        .collect())
+    tracing::info!(edits=edits.len(),symbol=?target.symbol,"verified project rename");
+    Ok(edits)
 }
 
 /// Replacement identifiers cannot add or remove occurrences. Compare both
@@ -351,13 +345,19 @@ fn verify_bindings(
 #[derive(Default)]
 struct OffsetMap {
     ends: BTreeMap<FileId, Vec<(usize, usize)>>,
+    // In `.x` the dot end and identifier start coincide. After expansion
+    // `label = value` has two distinct boundaries at that position.
+    expanded: HashMap<SourceSpan, TextRange>,
 }
 
 impl OffsetMap {
     fn span(&self, span: SourceSpan) -> SourceSpan {
+        if let Some(&range) = self.expanded.get(&span) {
+            return SourceSpan { range, ..span };
+        }
         SourceSpan {
             file: span.file,
-            range: folio_source::TextRange {
+            range: TextRange {
                 start: self.map(span.file, span.range.start),
                 end: self.map(span.file, span.range.end),
             },
@@ -376,15 +376,80 @@ impl OffsetMap {
     }
 }
 
+/// Both occurrences are present in the project even though the identifier is written once.
+fn shorthand(parse: &folio_reed::Parse, span: SourceSpan) -> Option<(SourceSpan, SourceSpan)> {
+    let dot = parse
+        .shorthand_dot(span.range.start)
+        .or_else(|| parse.shorthand_dot(span.range.end))?;
+    let name = dot.parent()?.last_token()?;
+    let at = |token| SourceSpan {
+        file: span.file,
+        range: crate::reed::token_range(token),
+    };
+    Some((at(&dot), at(&name)))
+}
+
+fn expand_argument(
+    text: &str,
+    dot: SourceSpan,
+    name: SourceSpan,
+    change_label: bool,
+    new_name: &str,
+    output_start: usize,
+    offsets: &mut OffsetMap,
+) -> RenameEdit {
+    let old_name = &text[name.range.start..name.range.end];
+    if old_name == new_name {
+        return RenameEdit {
+            span: name,
+            replacement: new_name.to_owned(),
+        };
+    }
+    let (label, value) = if change_label {
+        (new_name, old_name)
+    } else {
+        (old_name, new_name)
+    };
+    let trivia = &text[dot.range.end..name.range.start];
+    let gap = if trivia.is_empty() { " " } else { trivia };
+    let replacement = format!("{label} ={gap}{value}");
+    let end = output_start + replacement.len();
+    offsets.expanded.insert(
+        dot,
+        TextRange {
+            start: output_start,
+            end: output_start + label.len(),
+        },
+    );
+    offsets.expanded.insert(
+        name,
+        TextRange {
+            start: end - value.len(),
+            end,
+        },
+    );
+    RenameEdit {
+        span: SourceSpan {
+            file: dot.file,
+            range: TextRange {
+                start: dot.range.start,
+                end: name.range.end,
+            },
+        },
+        replacement,
+    }
+}
+
 /// References arrive sorted and deduplicated by file and range. Copy untouched
 /// text once and record cumulative positions while applying the replacements.
 fn edited_project(
     view: &IdeSnapshot,
     spans: &[SourceSpan],
     new_name: &str,
-) -> Result<(IdeSnapshot, OffsetMap), RenameError> {
+) -> Result<(IdeSnapshot, OffsetMap, Vec<RenameEdit>), RenameError> {
     let mut offsets = OffsetMap::default();
     let mut replacements = BTreeMap::new();
+    let mut edits = Vec::with_capacity(spans.len());
     for group in spans.chunk_by(|a, b| a.file == b.file) {
         if view.is_cancelled() {
             return Err(RenameError::UnverifiableEdit);
@@ -397,14 +462,43 @@ fn edited_project(
         let mut output = String::with_capacity(text.len());
         let mut ends = Vec::with_capacity(group.len());
         let mut last = 0;
-        for span in group {
+        let parse = view.analysis.reed_parse(file);
+        let mut sites = group.iter().copied().peekable();
+        while let Some(span) = sites.next() {
+            let mut edit = RenameEdit {
+                span,
+                replacement: new_name.into(),
+            };
+            if let Some((dot, name)) = parse.as_ref().and_then(|parse| shorthand(parse, span)) {
+                if span == dot && sites.peek() == Some(&name) {
+                    // Recursion can pass a parameter to itself. Keep its shorthand.
+                    sites.next();
+                    edit.span = name;
+                } else {
+                    let start = dot
+                        .range
+                        .start
+                        .checked_sub(last)
+                        .ok_or(RenameError::UnverifiableEdit)?;
+                    edit = expand_argument(
+                        text,
+                        dot,
+                        name,
+                        span == dot,
+                        new_name,
+                        output.len() + start,
+                        &mut offsets,
+                    );
+                }
+            }
             output.push_str(
-                text.get(last..span.range.start)
+                text.get(last..edit.span.range.start)
                     .ok_or(RenameError::UnverifiableEdit)?,
             );
-            output.push_str(new_name);
-            last = span.range.end;
+            output.push_str(&edit.replacement);
+            last = edit.span.range.end;
             ends.push((last, output.len()));
+            edits.push(edit);
         }
         output.push_str(text.get(last..).ok_or(RenameError::UnverifiableEdit)?);
         offsets.ends.insert(file, ends);
@@ -416,7 +510,7 @@ fn edited_project(
     if edited.analysis.has_errors() {
         return Err(RenameError::Collision);
     }
-    Ok((edited, offsets))
+    Ok((edited, offsets, edits))
 }
 
 /// A callable and a property with the same spelling can both be visible.

@@ -1,0 +1,17 @@
+// Creation Kit queries on a present Actor.
+module Actors;
+
+pub fn IsAlive(actor: Actor): Bool => !actor.IsDead();
+
+pub fn IsPlayer(actor: Actor): Bool => actor == Game.GetPlayer();
+
+// Test the race's ActorTypeNPC keyword. A missing race skips the lookup.
+pub fn IsHumanoid(actor: Actor): Bool =>
+    actor.GetRace()?.HasKeyword(Game.GetFormFromFile(0x13794, "Skyrim.esm") as Keyword) ?? false;
+
+pub fn IsAvailable(actor: Actor): Bool =>
+    actor.Is3DLoaded() && !actor.IsDisabled() && !actor.IsDead();
+
+pub fn IsStanding(actor: Actor): Bool => actor.GetSitState() == SitStates.Standing;
+
+pub fn IsAwake(actor: Actor): Bool => actor.GetSleepState() == SleepStates.Awake;
