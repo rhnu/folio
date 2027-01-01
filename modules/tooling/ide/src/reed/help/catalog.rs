@@ -1,5 +1,4 @@
 //! Source-language explanations and examples shared by hover and completion.
-use folio_reed::SyntaxKind as K;
 
 pub(super) struct Entry {
     pub title: &'static str,
@@ -7,7 +6,11 @@ pub(super) struct Entry {
     pub example: &'static str,
 }
 
-fn entry(title: &'static str, description: &'static str, example: &'static str) -> Entry {
+pub(super) fn entry(
+    title: &'static str,
+    description: &'static str,
+    example: &'static str,
+) -> Entry {
     Entry {
         title,
         description,
@@ -170,19 +173,20 @@ fn control(text: &str) -> Option<Entry> {
             "Checks a Bool or matches an if let binding. A value-producing if needs compatible branch results.",
             "let cost = if active { 2 } else { 1 };",
         ),
+        "guard" => guard(),
         "match" => entry(
             "match",
-            "Evaluates the subject once and runs the first matching arm. Array patterns can test constants and bind slots inside that arm. A final _ covers remaining values.",
+            "Evaluates the subject once and runs the first arm whose pattern and optional guard succeed. A final _ covers remaining values.",
             "let cost = match actions {\n    [TargetAction.Lethal] => 10,\n    [first, .., last] => Score(first, last),\n    _ => 0,\n};",
         ),
         "_" => entry(
             "_",
-            "Matches every remaining value. Use it alone in the last arm.",
+            "Matches every remaining value. An unguarded _ ends the match.",
             "match choice { start => Start(), _ => return, }",
         ),
         "else" => entry(
             "else",
-            "Handles a failed condition or pattern. After let, use return, break, continue or a block that exits on every path.",
+            "Handles a failed condition or pattern. After let or guard, use return, break, continue or a block that exits on every path.",
             "let [choice] = ReadMenu() else return false;",
         ),
         "while" => entry(
@@ -192,8 +196,8 @@ fn control(text: &str) -> Option<Entry> {
         ),
         "for" => entry(
             "for",
-            "Iterates over an array or an Int range. The source is evaluated once. Loop bindings are immutable, and object slots remain nullable.",
-            "for (i, slot) in actors.Reversed() {\n    if slot == none { continue; }\n    Inspect(i, slot);\n}",
+            "Iterates over an array or an Int range. The source is evaluated once. Loop bindings are immutable. Use for let to skip empty object slots and keep the original indices.",
+            "for let (i, actor) in actors.Reversed() {\n    Inspect(i, actor);\n}",
         ),
         "in" => entry(
             "in",
@@ -354,6 +358,14 @@ pub(super) fn reverse() -> Entry {
     )
 }
 
+pub(super) fn guard() -> Entry {
+    entry(
+        "guard",
+        "Checks Bool conditions and let bindings in order. The first failure runs else, which must exit. Successful bindings are available to the following conditions and the rest of the block.",
+        "guard let actor = target, !actor.IsDead() else return;\nInspect(actor);",
+    )
+}
+
 pub(super) fn conditional_binding() -> Entry {
     entry(
         "if let",
@@ -362,10 +374,18 @@ pub(super) fn conditional_binding() -> Entry {
     )
 }
 
+pub(super) fn match_guard() -> Entry {
+    entry(
+        "if",
+        "Checks a Bool once after a pattern matches. The guard can use captured names. A false guard skips to the next arm. Guarded arms do not count toward exhaustiveness.",
+        "match items { [a, b] if a == player => b, _ => none }",
+    )
+}
+
 pub(super) fn pattern() -> Entry {
     entry(
         "[..]",
-        "Checks a present array's length before reading slots. A name binds, _ skips one slot and .. skips any number. Write (Code) or Mode.Auto to test a constant. Object slots remain nullable.",
+        "Checks a present array's length before reading slots. A name binds, _ skips one slot and .. skips any number. Write (player) to compare an existing local or parameter. Qualified constants such as Mode.Auto also compare values. Object slots remain nullable.",
         "let [1, _, .., current] = history else return;",
     )
 }
@@ -392,283 +412,4 @@ pub(super) fn interpolation() -> Entry {
         "Evaluates each expression once, from left to right, and converts its result to String. Double the braces to insert a literal brace.",
         r#"let message = $"Item {{ {index + 1} }}";"#,
     )
-}
-
-pub(super) fn operator(kind: K, parent: K) -> Option<Entry> {
-    Some(match kind {
-        K::Question => entry(
-            "?",
-            "Allows a script or array reference to hold none. For an array this suffix describes the array reference itself.",
-            "let owner: Actor? = none;",
-        ),
-        K::SafeDot => entry(
-            "?.",
-            "Evaluates the receiver once. If absent, skips the access and any arguments. Follow a scalar result with ?? and a default.",
-            "let count = items?.Length ?? 0;",
-        ),
-        K::CoalesceEq => entry(
-            "??=",
-            "Reads nullable storage once. Only evaluates and assigns the fallback when the stored value is none.",
-            "cachedPlayer ??= Game.GetPlayer();",
-        ),
-        K::NotIn => entry(
-            "!in",
-            "Negates membership in an array, FormList, flags mask or Int range. A value below the lower bound skips the upper bound.",
-            "if index !in 0..items.Length { return; }",
-        ),
-        K::Coalesce => entry(
-            "??",
-            "Uses the left value when present. Only evaluates the fallback if the reference is absent.",
-            "let actor = target ?? player;",
-        ),
-        K::At if parent == K::FormDecl => entry(
-            "@",
-            "Separates the .esp, .esm or .esl filename from a local FormID between 1 and 0xFFFFFF. Omit the load-order prefix.",
-            r#"form Shield: Spell = "Magic.esp" @ 0x801;"#,
-        ),
-        K::Arrow if parent == K::MatchArm => entry(
-            "=>",
-            "Separates the patterns from the expression, block or statement to run when an arm matches.",
-            "match choice { add => count += 1, _ => return, }",
-        ),
-        K::Pipe if parent == K::MatchPattern => entry(
-            "|",
-            "Separates alternatives in one match arm. Any alternative selects the arm. A pattern that introduces bindings needs its own arm.",
-            "let free = match cost { 0 | 1 => true, _ => false };",
-        ),
-        K::Pipe => entry(
-            "|",
-            "Combines bits of the same flags type. Runtime operands require skse = true in [languages.reed] and Math.LogicalOr.",
-            "let both = Access.Read | Access.Write;",
-        ),
-        K::Amp => entry(
-            "&",
-            "Keeps bits set in both masks of the same flags type. Runtime operands require skse = true in [languages.reed] and Math.LogicalAnd.",
-            "let shared = permissions & allowed;",
-        ),
-        K::Arrow => entry(
-            "=>",
-            "Introduces an expression body whose value becomes the result.",
-            "fn Next(i: Int): Int => i + 1;",
-        ),
-        K::DotDot if parent == K::ArrayPattern => pattern(),
-        K::DotDot => entry(
-            "..",
-            "Forms a half-open Int range for iteration or membership. Includes the lower bound and excludes the upper bound.",
-            "for i in 0..items.Length { Visit(i); }",
-        ),
-        K::DotDotEq => entry(
-            "..=",
-            "Forms a closed Int range for iteration or membership. Includes both bounds.",
-            "if level in 1..=10 { Reward(); }",
-        ),
-        K::Dot => entry(
-            ".",
-            "Selects a member from a receiver or an imported name from a module or script.",
-            "let size = items.Length;",
-        ),
-        K::LBracket | K::RBracket => match parent {
-            K::ArrayPattern => pattern(),
-            K::ArrayExpr => entry(
-                "Array literal",
-                "Creates a new array of 1 to 128 elements. Expressions run from left to right. An expected type can determine the element type.",
-                "let pair: Actor[] = [player, target];",
-            ),
-            K::TypeRef => entry(
-                "[]",
-                "A one-dimensional array type. Object slots can hold none even when the array itself is present.",
-                "let slots: Actor[] = [none, none];",
-            ),
-            K::NewArrayExpr => word("new")?,
-            _ => entry(
-                "[]",
-                "Reads or writes the zero-based slot at an Int index. Object slots can hold none.",
-                "let first = items[0];",
-            ),
-        },
-        _ => {
-            return comparison(kind)
-                .or_else(|| arithmetic(kind, parent))
-                .or_else(|| punctuation(kind, parent));
-        },
-    })
-}
-
-fn comparison(kind: K) -> Option<Entry> {
-    Some(match kind {
-        K::Bang => entry("!", "Negates a Bool value.", "if !ready { return; }"),
-        K::AndAnd => entry(
-            "&&",
-            "Logical AND. Skips the right operand when the left operand is false.",
-            "if actor != none && actor.IsDead() { return; }",
-        ),
-        K::OrOr => entry(
-            "||",
-            "Logical OR. Skips the right operand when the left operand is true.",
-            "if actor == none || actor.IsDead() { return; }",
-        ),
-        K::EqEq => entry(
-            "==",
-            "Checks whether two compatible values are equal.",
-            "if actor == none { return; }",
-        ),
-        K::NotEq => entry(
-            "!=",
-            "Checks whether two compatible values differ. Checking a local against none can establish that it is present.",
-            "if actor != none { actor.Enable(); }",
-        ),
-        K::Less => entry(
-            "<",
-            "Checks whether the left number is less than the right.",
-            "if i < count { Visit(i); }",
-        ),
-        K::LessEq => entry(
-            "<=",
-            "Checks whether the left number is less than or equal to the right.",
-            "if count <= 0 { return; }",
-        ),
-        K::Greater => entry(
-            ">",
-            "Checks whether the left number is greater than the right.",
-            "if count > 0 { Start(); }",
-        ),
-        K::GreaterEq => entry(
-            ">=",
-            "Checks whether the left number is greater than or equal to the right.",
-            "if count >= limit { return; }",
-        ),
-        _ => return None,
-    })
-}
-
-fn arithmetic(kind: K, parent: K) -> Option<Entry> {
-    Some(match kind {
-        K::Equals if parent == K::EventDecl => event_contract(),
-        K::Equals if parent == K::Argument => entry(
-            "=",
-            "Supplies an argument by its parameter name. Arguments run in written order.",
-            "SetAmount(amount = 2);",
-        ),
-        K::Equals if parent == K::LetCondition => conditional_binding(),
-        K::Equals => entry(
-            "=",
-            "Initializes a declaration or assigns a value to writable storage.",
-            "var count = 0;\ncount = 2;",
-        ),
-        K::PlusEq => entry(
-            "+=",
-            "Adds a number or appends a String and assigns the result back.",
-            "count += 1;",
-        ),
-        K::MinusEq => entry(
-            "-=",
-            "Subtracts a number and assigns the result back.",
-            "count -= 1;",
-        ),
-        K::StarEq => entry(
-            "*=",
-            "Multiplies by a number and assigns the result back.",
-            "cost *= 2;",
-        ),
-        K::SlashEq => entry(
-            "/=",
-            "Divides by a number and assigns the result back. Two Int operands use integer division.",
-            "cost /= 2;",
-        ),
-        K::PercentEq => entry(
-            "%=",
-            "Assigns the integer remainder back to the same location.",
-            "index %= size;",
-        ),
-        K::PipeEq => entry(
-            "|=",
-            "Adds the selected bits to a writable mask. Requires skse = true in [languages.reed] and Math.LogicalOr.",
-            "permissions |= Access.Write;",
-        ),
-        K::AmpEq => entry(
-            "&=",
-            "Retains only the selected bits in a writable mask. Requires skse = true in [languages.reed] and Math.LogicalAnd.",
-            "permissions &= Access.Read;",
-        ),
-        K::Plus if parent == K::UnaryExpr => entry(
-            "+",
-            "Preserves the value of a number.",
-            "let amount = +count;",
-        ),
-        K::Minus if parent == K::UnaryExpr => {
-            entry("-", "Negates a number.", "let change = -amount;")
-        },
-        K::Plus => entry(
-            "+",
-            "Adds numbers or joins two strings. Convert other values explicitly or use interpolation.",
-            r#"let message = "Hello " + name;"#,
-        ),
-        K::Minus => entry(
-            "-",
-            "Subtracts the right number from the left.",
-            "let remaining = total - used;",
-        ),
-        K::Star => entry("*", "Multiplies two numbers.", "let cost = price * count;"),
-        K::Slash => entry(
-            "/",
-            "Divides numbers. Two Int operands use integer division.",
-            "let average = (sum as Float) / count;",
-        ),
-        K::Percent => entry(
-            "%",
-            "Returns the remainder after integer division.",
-            "let slot = index % size;",
-        ),
-        _ => return None,
-    })
-}
-
-fn punctuation(kind: K, parent: K) -> Option<Entry> {
-    Some(match kind {
-        K::Colon if parent == K::ScriptDecl => entry(
-            ":",
-            "Introduces the parent script.",
-            "script Tracker : Quest {}",
-        ),
-        K::Colon if parent == K::EnumDecl => entry(
-            ":",
-            "Specifies the underlying Int representation of an enum or flags type.",
-            "enum Mode: Int { Manual = 0, Auto = 1 }",
-        ),
-        K::Colon if parent == K::FormDecl => word("form")?,
-        K::Colon => entry(
-            ":",
-            "Introduces the declared type of a binding, parameter, property or function result.",
-            "fn Next(i: Int): Int => i + 1;",
-        ),
-        K::Semicolon => entry(
-            ";",
-            "Terminates a statement or declaration. Omit it after a block's final expression to yield that value.",
-            "fn Twice(n: Int): Int { n * 2 }",
-        ),
-        K::LParen | K::RParen if parent == K::ForStmt => word("for")?,
-        K::LParen | K::RParen => entry(
-            "()",
-            "Groups an expression, declares parameters or supplies call arguments.",
-            "let result = Twice(n + 1);",
-        ),
-        K::LBrace | K::RBrace if parent == K::MatchExpr => word("match")?,
-        K::LBrace | K::RBrace if parent == K::ImportGroup => word("import")?,
-        K::LBrace | K::RBrace if parent == K::EnumDecl => entry(
-            "{}",
-            "Lists named variants and their Int values. Separate the variants with commas.",
-            "enum Mode: Int { Manual = 0, Auto = 1 }",
-        ),
-        K::LBrace | K::RBrace => entry(
-            "{}",
-            "Delimits a block. In a value-producing block the final expression supplies the result.",
-            "let cost = if active { 2 } else { 1 };",
-        ),
-        K::Comma => entry(
-            ",",
-            "Separates items in a list, such as arguments or array elements.",
-            "let pair = [first, second];",
-        ),
-        _ => return None,
-    })
 }

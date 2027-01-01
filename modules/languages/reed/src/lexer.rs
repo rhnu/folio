@@ -16,9 +16,9 @@ impl LexToken {
 /// Accessor names and the member introducers `enum`, `flags` and `form` are contextual.
 pub const KEYWORDS: &[&str] = &[
     "as", "auto", "break", "const", "continue", "defer", "else", "event", "export", "false", "fn",
-    "for", "global", "if", "impl", "import", "in", "inline", "let", "match", "module", "nameof",
-    "native", "new", "none", "override", "parent", "private", "property", "pub", "return",
-    "script", "self", "state", "stateof", "true", "var", "while",
+    "for", "global", "guard", "if", "impl", "import", "in", "inline", "let", "match", "module",
+    "nameof", "native", "new", "none", "override", "parent", "private", "property", "pub",
+    "return", "script", "self", "state", "stateof", "true", "var", "while",
 ];
 
 pub fn is_keyword(text: &str) -> bool { KEYWORDS.contains(&text) }
@@ -142,6 +142,7 @@ fn token(source: &str) -> (K, usize) {
     let pair = match bytes.get(..2) {
         Some(b"..") => K::DotDot,
         Some(b"?.") => K::SafeDot,
+        Some(b"?[") => K::SafeBracket,
         Some(b"??") => K::Coalesce,
         Some(b"=>") => K::Arrow,
         Some(b"==") => K::EqEq,

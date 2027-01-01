@@ -1,6 +1,6 @@
 use super::{K, Parser, declarations::fragment_keyword};
 use crate::{
-    ArrayPattern, ArraySlot, Block, ConditionalBinding, Expr, ExprKind, Pattern, Stmt, StmtKind,
+    ArrayPattern, ArraySlot, Block, ConditionClause, Expr, ExprKind, Pattern, Stmt, StmtKind,
     is_keyword,
 };
 
@@ -95,6 +95,7 @@ impl Parser<'_> {
                 StmtKind::Return(value)
             },
             "let" | "const" | "var" if context == Context::Block => self.local(remaining),
+            "guard" if context == Context::Block => self.guard_statement(remaining),
             "break" | "continue" => {
                 let (node, transfer) = if self.text() == "break" {
                     (K::BreakStmt, StmtKind::Break)
@@ -142,6 +143,7 @@ impl Parser<'_> {
     fn for_statement(&mut self, remaining: usize) -> StmtKind {
         self.begin(K::ForStmt);
         self.bump();
+        let skip_none = self.eat_word("let");
         let (index, item) = if self.eat(K::LParen) {
             let index = self.name("expected loop index name");
             self.expect(K::Comma, "expected ',' between loop bindings");
@@ -157,8 +159,11 @@ impl Parser<'_> {
         let iterable = self.expression(remaining);
         let body = self.block(remaining);
         StmtKind::For {
-            index,
-            item,
+            binding: crate::ForBinding {
+                index,
+                item,
+                skip_none,
+            },
             iterable,
             body,
         }
@@ -177,11 +182,11 @@ impl Parser<'_> {
                 self.expect(K::Semicolon, "expected ';' after local declaration");
                 return StmtKind::Local { name, binding };
             }
-            ConditionalBinding {
-                pattern: Pattern::Name {
+            ConditionClause {
+                pattern: Some(Pattern::Name {
                     name,
                     ty: binding.ty,
-                },
+                }),
                 value: binding.initializer.unwrap_or_else(|| Expr {
                     range: self.missing("expected an initializer for the binding"),
                     kind: ExprKind::Error,
@@ -203,7 +208,45 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn conditional_binding(&mut self, remaining: usize) -> ConditionalBinding {
+    fn guard_statement(&mut self, remaining: usize) -> StmtKind {
+        self.begin(K::GuardStmt);
+        self.bump();
+        let mut clauses = Vec::new();
+        loop {
+            let clause = if self.text() == "let" {
+                self.begin(K::LetCondition);
+                self.bump();
+                let binding = self.conditional_binding(remaining);
+                self.finish();
+                binding
+            } else {
+                let value = self.expression(remaining);
+                if self.at(K::Equals) {
+                    self.unexpected("start each guard binding with 'let'");
+                    self.expression(remaining);
+                }
+                ConditionClause {
+                    pattern: None,
+                    value,
+                }
+            };
+            clauses.push(clause);
+            if !self.eat(K::Comma) {
+                break;
+            }
+        }
+        if !self.eat_word("else") {
+            self.missing("expected 'else' after guard conditions");
+        }
+        let braced = self.at(K::LBrace);
+        let otherwise = self.failure_block(remaining);
+        if !braced {
+            self.expect(K::Semicolon, "expected ';' after guard exit");
+        }
+        StmtKind::Guard { clauses, otherwise }
+    }
+
+    pub(super) fn conditional_binding(&mut self, remaining: usize) -> ConditionClause {
         let pattern = if self.at(K::LBracket) {
             Pattern::Array(self.array_pattern(remaining))
         } else {
@@ -212,17 +255,17 @@ impl Parser<'_> {
             Pattern::Name { name, ty }
         };
         self.expect(K::Equals, "expected '=' after pattern");
-        ConditionalBinding {
-            pattern,
+        ConditionClause {
+            pattern: Some(pattern),
             value: self.expression(remaining),
         }
     }
 
     pub(super) fn conditional_bindings(
         &mut self,
-        first: ConditionalBinding,
+        first: ConditionClause,
         remaining: usize,
-    ) -> Vec<ConditionalBinding> {
+    ) -> Vec<ConditionClause> {
         let mut bindings = vec![first];
         while self.eat(K::Comma) {
             bindings.push(self.conditional_binding(remaining));
@@ -280,7 +323,7 @@ impl Parser<'_> {
             {
                 slots.push(ArraySlot::Binding(self.word()));
             } else {
-                slots.push(ArraySlot::Constant(self.expression(remaining)));
+                slots.push(ArraySlot::Value(self.expression(remaining)));
             }
             if !self.eat(K::Comma) {
                 break;

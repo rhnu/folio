@@ -42,6 +42,31 @@ fn iteration_preserves_nullable_slots_and_scopes_bindings_to_the_body() {
 }
 
 #[test]
+fn conditional_iteration_binds_present_objects_and_the_original_index() {
+    let source = "script Actor;
+        fn Inspect(index: Int, object: Actor);
+        fn Scan(items: Actor[]) {
+            for let (i, actor) in items.Reversed() {
+                defer { Inspect(i, actor); }
+                if i == 0 { continue; }
+                items[i] = none;
+                Inspect(i, actor);
+            }
+            for let actor in items { Inspect(0, actor); }
+        }";
+    let view = host(&[source]).view();
+    valid(&view);
+    assert_eq!(
+        view.type_at(FileId(0), source.find("actor)").unwrap()),
+        Some(Type::Script("Actor".into()))
+    );
+    assert_eq!(
+        view.type_at(FileId(0), source.find("i, actor").unwrap()),
+        Some(Type::Int)
+    );
+}
+
+#[test]
 fn inclusive_loops_accept_both_signed_endpoints_and_reverse_iteration() {
     let source = "script Counter;
         fn Visit(i: Int);
@@ -61,6 +86,10 @@ fn invalid_loop_sources_and_transfers_are_rejected() {
         ("for i in 1..3 {} break;", "reed.loop-required"),
         ("for i in 1 {}", "reed.not-iterable"),
         ("for i in maybe {}", "reed.nullable-receiver"),
+        ("for let i in 0..=2 {}", "reed.for-let-source"),
+        ("for let i in [1] {}", "reed.for-let-source"),
+        ("for let a in [self] { a = self; }", "reed.immutable"),
+        ("for let a in [self] {} a.Use();", "reed.unknown-name"),
         ("for i in 0..1.5 {}", "reed.type-mismatch"),
         ("let r = 0..3;", "reed.range-context"),
         ("for (k, i) in 1..2 {}", "reed.range-index"),

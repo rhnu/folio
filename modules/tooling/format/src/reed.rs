@@ -25,6 +25,7 @@ pub fn format_reed(source: &str) -> Result<String, FormatError> {
         newline: newline(&root, source),
         blocks: Vec::new(),
         parentheses: 0,
+        indent: 0,
     };
     let mut previous: Option<&SyntaxToken> = None;
     for current in &tokens {
@@ -88,19 +89,23 @@ fn newline(root: &SyntaxNode, source: &str) -> &'static str {
 struct Writer {
     text: String,
     newline: &'static str,
-    /// Each entry says whether the corresponding brace opens a multiline block.
-    blocks: Vec<bool>,
+    /// Expanded blocks remember the indentation of their opening line, which
+    /// can itself be a continuation such as a match after an expression arrow.
+    blocks: Vec<Option<usize>>,
     parentheses: usize,
+    indent: usize,
 }
 
 impl Writer {
     fn token(&mut self, token: &SyntaxToken, source: &str) {
         match token.kind() {
-            K::LBrace => self.blocks.push(!compact_block(token, source)),
+            K::LBrace => self
+                .blocks
+                .push((!compact_block(token, source)).then_some(self.indent)),
             K::RBrace => {
                 self.blocks.pop();
             },
-            K::LParen | K::LBracket => self.parentheses += 1,
+            K::LParen | K::LBracket | K::SafeBracket => self.parentheses += 1,
             K::RParen | K::RBracket => self.parentheses -= 1,
             _ => {},
         }
@@ -109,7 +114,8 @@ impl Writer {
 
     fn separator(&mut self, left: &SyntaxToken, right: &SyntaxToken, gap: &str) {
         let multiline = gap.contains(['\n', '\r']);
-        let expanded = self.blocks.last().copied().unwrap_or(false);
+        let opening = self.blocks.last().copied().flatten();
+        let expanded = opening.is_some();
         let closing = right.kind() == K::RBrace;
         let empty = closing && left.kind() == K::LBrace;
         let boundary = start_of_item(right);
@@ -125,16 +131,21 @@ impl Writer {
             boundary.is_some()
                 || annotation
                 || (comment && multiline)
-                || (multiline && right.text() == "else" && parent(right) == Some(K::LocalStmt))
+                || (multiline
+                    && right.text() == "else"
+                    && matches!(parent(right), Some(K::LocalStmt | K::GuardStmt)))
                 || (expanded && left.kind() == K::Comma && parent(left) == Some(K::ImportGroup))
         };
         let continuation = multiline
             && !hard_break
             && !empty
-            && (matches!(left.kind(), K::Arrow | K::LParen | K::Comma | K::LBracket)
+            && (matches!(
+                left.kind(),
+                K::Arrow | K::LParen | K::Comma | K::LBracket | K::SafeBracket
+            ) || (right.text() == "if" && parent(right) == Some(K::MatchGuard))
                 || matches!(right.kind(), K::RParen | K::RBracket));
         if hard_break || continuation {
-            let depth = self.blocks.len() - usize::from(closing);
+            let depth = opening.map_or(0, |indent| indent + usize::from(!closing));
             let hanging = if matches!(right.kind(), K::RParen | K::RBracket) {
                 self.parentheses - 1
             } else if continuation {
@@ -151,7 +162,8 @@ impl Writer {
             {
                 self.text.push_str(self.newline);
             }
-            for _ in 0..depth + hanging {
+            self.indent = depth + hanging;
+            for _ in 0..self.indent {
                 self.text.push_str(INDENT);
             }
         } else if !empty && space(left, right) {
@@ -197,7 +209,7 @@ fn start_of_item(token: &SyntaxToken) -> Option<K> {
         .ancestors()
         .take_while(|node| node.text_range().start() == at)
         // Direct arms and guard exits share a line with their introducer.
-        .filter(|node| node.parent().is_none_or(|owner| !matches!(owner.kind(), K::MatchArm | K::LocalStmt)))
+        .filter(|node| node.parent().is_none_or(|owner| !matches!(owner.kind(), K::MatchArm | K::LocalStmt | K::GuardStmt)))
         .map(|node| node.kind())
         .find(|kind| {
             matches!(
@@ -217,6 +229,7 @@ fn start_of_item(token: &SyntaxToken) -> Option<K> {
                     | K::StateDecl
                     | K::Accessor
                     | K::LocalStmt
+                    | K::GuardStmt
                     | K::AssignStmt
                     | K::ReturnStmt
                     | K::DeferStmt
@@ -267,8 +280,13 @@ fn space(left: &SyntaxToken, right: &SyntaxToken) -> bool {
     if b == K::Colon {
         return parent(right) == Some(K::ScriptDecl);
     }
-    if a == K::Question && matches!(b, K::Dot | K::SafeDot | K::DotDot | K::DotDotEq) {
-        // A nullable cast followed by a dot must not become `?.`.
+    if a == K::Question
+        && matches!(
+            b,
+            K::Dot | K::SafeDot | K::DotDot | K::DotDotEq | K::LBracket | K::SafeBracket
+        )
+    {
+        // A nullable cast followed by a postfix operator must keep its own '?'.
         return true;
     }
     if a == K::InterpolationOpen || b == K::InterpolationClose {
@@ -287,12 +305,21 @@ fn space(left: &SyntaxToken, right: &SyntaxToken) -> bool {
     }
     if matches!(
         b,
-        K::Comma | K::RParen | K::RBracket | K::Dot | K::SafeDot | K::Semicolon | K::Question
+        K::Comma
+            | K::RParen
+            | K::RBracket
+            | K::Dot
+            | K::SafeDot
+            | K::SafeBracket
+            | K::Semicolon
+            | K::Question
     ) {
         return false;
     }
-    if matches!(a, K::LParen | K::LBracket | K::Dot | K::SafeDot)
-        || (a == K::At && parent(left) == Some(K::Annotation))
+    if matches!(
+        a,
+        K::LParen | K::LBracket | K::SafeBracket | K::Dot | K::SafeDot
+    ) || (a == K::At && parent(left) == Some(K::Annotation))
         || (matches!(a, K::Plus | K::Minus | K::Bang) && parent(left) == Some(K::UnaryExpr))
     {
         return false;

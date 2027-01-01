@@ -115,11 +115,99 @@ fn single_choice_arms_share_the_bounds_test_and_value() {
 }
 
 #[test]
+fn a_rejected_guard_can_follow_an_alternative_that_skipped_the_slot_read() {
+    use folio_hir::{ExpressionKind, Place};
+    let source = "script S;
+        fn Read(xs: Int[], ok: Bool): Int => match xs {
+            [.., 2] | [1] if ok => 1,
+            [2] => 2,
+            _ => 0,
+        };";
+    let view = host(&[source]).view();
+    valid(&view);
+    let script = view.script("S").unwrap();
+    let second = source.find("[2] =>").unwrap() + 1;
+    assert!(script.expressions().any(|(_, fact)| {
+        fact.span.range.start == second
+            && matches!(fact.kind, ExpressionKind::Place(Place::Element { .. }))
+    }));
+}
+
+#[test]
+fn array_slots_compare_existing_values_and_share_captures_across_alternatives() {
+    let source = "script Actor;
+        fn Rank(): Int => 1;
+        fn Pick(xs: Actor[]?, player: Actor): Int => match xs {
+            [(player), partner] | [partner, (player)] if partner != none => partner.Rank(),
+            [a, b] if a == player => 0,
+            _ => -1,
+        };
+        fn Read(xs: Actor[]?, input: Actor?): Actor? {
+            let actor = input, [(actor), other] = xs else return none;
+            if let [(other), last] = xs { last } else { other }
+        }
+        fn Pair(xs: Int[]) => match xs {
+            [1, a, b] | [b, 2, a] if a > 0 => a - b,
+            _ => 0,
+        };";
+    let view = host(&[source]).view();
+    valid(&view);
+    let file = FileId(0);
+    let captured = source.find("partner").unwrap();
+    for (offset, _) in source.match_indices("partner") {
+        assert_eq!(view.definition(file, offset).unwrap().range.start, captured);
+    }
+    assert_eq!(
+        view.type_at(file, source.find("partner.Rank").unwrap()),
+        Some(Type::Script("Actor".into()))
+    );
+    for name in ["actor", "player", "other"] {
+        let at = source.find(&format!("({name})")).unwrap() + 1;
+        assert_eq!(
+            view.definition(file, at).unwrap().range.start,
+            source.find(name).unwrap()
+        );
+    }
+}
+
+#[test]
 fn invalid_array_patterns_reject_ambiguous_bindings_and_unchecked_access() {
     for (body, code) in [
         (
-            "match xs { [x] | [x] => 1, _ => 2 }",
+            "match xs { [x] | [y, _] => 1, _ => 2 }",
             "reed.alternative-binding",
+        ),
+        (
+            "match xs { none | [x] => 1, _ => 0 }",
+            "reed.alternative-binding",
+        ),
+        (
+            "match xs { [x] | [x, y] => 1, _ => 0 }",
+            "reed.alternative-binding",
+        ),
+        (
+            "match xs { [(arg)] => 1, [(arg)] => 2, _ => 0 }",
+            "reed.duplicate-pattern",
+        ),
+        (
+            "match xs { [x] if x > 0 => x, _ => x }",
+            "reed.unknown-name",
+        ),
+        (
+            "match xs { [x] if x > 0 => x, [_] if x > 1 => 1, _ => 0 }",
+            "reed.unknown-name",
+        ),
+        (
+            "match xs { [x] => x, [1] if true => 0, _ => 1 }",
+            "reed.unreachable-arm",
+        ),
+        (
+            "match xs { [..] if true => 0, none => 1 }",
+            "reed.non-exhaustive-match",
+        ),
+        (
+            "{ var y: Int; if let [(y)] = xs { 1 } else { 0 } }",
+            "reed.uninitialized",
         ),
         (
             "match xs { [x, .., x] => x, _ => 0 }",
@@ -162,10 +250,7 @@ fn invalid_array_patterns_reject_ambiguous_bindings_and_unchecked_access() {
             "match xs { [Read()] => 1, _ => 0 }",
             "reed.constant-required",
         ),
-        (
-            "match xs { [(arg)] => 1, _ => 0 }",
-            "reed.constant-required",
-        ),
+        ("match xs { [(xs)] => 1, _ => 0 }", "reed.type-mismatch"),
         ("if let [none] = xs { 1 } else { 0 }", "reed.constant-type"),
         ("match arg { [1] => 1, _ => 0 }", "reed.array-required"),
         ("match xs { [a] => { a = 2; a }, _ => 0 }", "reed.immutable"),

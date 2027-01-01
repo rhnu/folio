@@ -102,7 +102,11 @@ impl Binder<'_> {
                 let receiver = self.receiver(receiver);
                 self.member(receiver, name, at, access)
             },
-            ast::ExprKind::Index { receiver, index } => {
+            ast::ExprKind::Index {
+                receiver,
+                index,
+                safe: false,
+            } => {
                 let array = self.expr(receiver);
                 if self.exits(array) {
                     return array;

@@ -218,8 +218,8 @@ script RosterReader;
 
 fn Inspect(input: Actor[]?) {
     let actors = input else return;
-    for (index, slot) in actors.Reversed() {
-        let actor = slot else continue;
+    for let (index, actor) in actors.Reversed() {
+        guard actor.Is3DLoaded() else continue;
         if actor.IsDead() { break; }
         Debug.Trace($"Actor {index} is level {actor.GetLevel()}");
     }
@@ -234,6 +234,7 @@ fn Fill(values: Int[], limit: Int) {
 ```
 
 - Use `for value in items` for elements or `for (index, value) in items` for zero-based indices and elements. Loop bindings are immutable and visible only inside the body. Object slots remain nullable. Check an absent array before iteration.
+- Use `for let actor in actors` to skip `none` and bind a present `Actor`. The indexed form keeps the original array index even when skipping slots or traversing in reverse. `for let` requires a present array of objects. For scalar arrays and integer ranges use ordinary `for`.
 - Reed evaluates the array expression and length once. Each iteration reads the current slot of that array. Writes through aliases to later slots are visible. Reassigning the original variable does not redirect the loop.
 - `for i in start..end` evaluates both `Int` bounds once, from left to right. It includes `start`, excludes `end`, and skips the body if `start >= end`. Use `start..=end` to include both bounds. Equal bounds give one iteration in a closed range. Descending bounds give no iterations.
 - Use `items.Reversed()`, `(start..end).Reversed()` or `(start..=end).Reversed()` as the loop source to visit the same indices in reverse order. This preserves array indices and allocates no reversed copy. This use of `.Reversed()` is confined to a `for` header. A script method named `Reversed` remains an ordinary method call.
@@ -272,9 +273,11 @@ fn Apply(id: Int, add: Int, remove: Int, count: Int): Int {
 }
 ```
 
-A `match` evaluates its subject once and takes the first matching arm. Each pattern compares the saved value with a literal, constant, enum member, parameter or initialized local. Use a local for a menu ID obtained at runtime. Use `|` between alternatives and a final `_` for all remaining values. Duplicate patterns and arms after complete coverage are errors. For string patterns, duplicate detection ignores ASCII case, so `"Yes"` and `"yes"` cover the same value. Every match must cover its subject. A `Bool` or an ordinary enum can omit `_` when all values are listed. An arbitrary `Int` still needs a fallback even if its known values come from an enum.
+A `match` evaluates its subject once and takes the first matching arm. Each pattern compares the saved value with a literal, constant, enum member, parameter or initialized local. Use a local for a menu ID obtained at runtime. Use `|` between alternatives and a final `_` for all remaining values. Repeating a pattern already covered by an unguarded arm is an error, as is any arm after complete coverage. For string patterns, duplicate detection ignores ASCII case, so `"Yes"` and `"yes"` cover the same value. Every match must cover its subject. A `Bool` or an ordinary enum can omit `_` when all values are listed. An arbitrary `Int` still needs a fallback even if its known values come from an enum.
 
-An arm accepts an expression, a block, an assignment or a direct `return`, `break` or `continue`. Separate arms with commas. The comma after a braced body is optional. Continuing arms must have compatible results. A block with statements and no tail supplies no value. A loop transfer targets the enclosing loop. Matching a nullable local against `none` excludes that case from later arms.
+Put `if` before `=>` to test a `Bool` after a pattern succeeds. The first matching alternative supplies the bindings. A false guard continues at the next arm. A guarded arm never counts toward exhaustive coverage, even when its pattern is `_`. For example, `Choice.Add if count > 0 => count` can precede an unguarded `Choice.Add => 0`.
+
+An arm accepts an expression, a block, an assignment or a direct `return`, `break` or `continue`. Separate arms with commas. The comma after a braced body is optional. Continuing arms must have compatible results. A block with statements and no tail supplies no value. A loop transfer targets the enclosing loop. An unguarded `none` arm excludes that case from later arms for a nullable local that still holds the original subject.
 
 Each `enum` declares a distinct type. Specify `Int` and a unique value for each member using integer literals or constant arithmetic on them. A field without an initializer or an array created by `new` needs a zero member. Otherwise initialize it explicitly. Declare an enum, flags type or form in a `script`, `impl` or `module`. Use `pub` to share it. A caller can use `Menu.Choice.Add` or `import Menu.Choice;` to use `Choice` in types and expressions.
 
@@ -363,6 +366,16 @@ script StorageReader {
 
 A safe access evaluates its receiver once. A missing receiver skips the arguments as well as the call. Use `??` to supply a default. Only references and arrays can carry `none` on this target. Supply the default immediately when using the scalar result of a safe access. A call whose result is discarded needs no default.
 
+Use `items?[i]` to read from a present or nullable array. Reed evaluates the array once. An absent array skips the index. Otherwise the index runs once, and only an index in `0..items.Length` reads a slot. A missing array, a negative or out-of-bounds index, and an empty object slot all yield `none`. Supply an immediate `??` default for scalar elements. A default runs only when needed. Use ordinary `[]` for writes and for reads that rely on an already checked index.
+
+```text
+script RosterLookup;
+
+fn At(actors: Actor[]?, index: Int): Actor? => actors?[index];
+fn Score(scores: Int[]?, index: Int): Int => scores?[index] ?? 0;
+fn Level(actors: Actor[]?, index: Int): Int => actors?[index]?.GetLevel() ?? 0;
+```
+
 Use `??=` to fill a nullable variable, property or object array slot only when it holds `none`. The target must be readable and writable. Its receiver, index and current value are evaluated once. A present value skips both the fallback and the write. The operation is not atomic. If the fallback can return `none`, the stored result can still be absent.
 
 ```text
@@ -382,6 +395,24 @@ fn Fill(slots: Actor[], index: Int) {
 Use `if let` when both paths can continue. A single name tests a nullable reference and binds its present value only in the success block. The initializer runs once. You can chain `else if let` or return a value from the branches.
 
 Separate bindings with commas after a single `let` or `if let`. Each initializer runs at most once, from left to right. A successful binding is visible to later initializers. The first absent reference or failed pattern skips the remaining initializers and takes the common failure path. That path sees the outer scope. Names must be distinct within the list. A declaration with more than one binding requires an exiting `else`.
+
+Use `guard` to mix `Bool` conditions and bindings. Write `let` before each binding. Each clause runs only after all earlier clauses succeed, and each successful test can narrow what follows. The first failure takes the shared `else`. Every path in `else` must leave the current block by returning or transferring control to an enclosing loop. End a direct exit with `;`. A braced `guard` ends at `}`. The word `guard` is reserved.
+
+```text
+script PartyCheck;
+
+fn Eligible(actors: Actor[]?, index: Int, minimum: Int): Bool {
+    guard minimum > 0,
+        let actor = actors?[index],
+        actor.Is3DLoaded(),
+        !actor.IsDead()
+    else {
+        Debug.Trace("Cannot check this participant");
+        return false;
+    }
+    actor.GetLevel() >= minimum
+}
+```
 
 ```text
 script RosterReader;
@@ -409,9 +440,9 @@ fn Changed(history: String[]?): Bool {
 }
 ```
 
-Array patterns work in `let … else`, `if let` and `match`. A missing array fails an array pattern. Without `..`, the length must match exactly. A single `..` skips zero or more slots at the beginning, middle or end. For instance, `[first, .., last]` requires at least two slots. No slice is allocated. Reed checks the length before reading any slots. Each pattern reads the selected values once in source order.
+Array patterns work in `let … else`, `if let`, `guard let` and `match`. A missing array fails an array pattern. Without `..`, the length must match exactly. A single `..` skips zero or more slots at the beginning, middle or end. For instance, `[first, .., last]` requires at least two slots. No slice is allocated. Reed checks the length before reading any slots. Each pattern reads the selected values once in source order.
 
-Inside the brackets, a bare identifier introduces an immutable binding. Names must be distinct. Object slots keep their nullable type. Use `_` to skip one slot without reading it. A literal, a qualified constant such as `Action.Open` or a parenthesized constant such as `(Ok)` tests its value. The parentheses distinguish a constant from a new binding.
+Inside the brackets, a bare identifier introduces an immutable binding. Names must be distinct. Object slots keep their nullable type. Use `_` to skip one slot without reading it. A literal, a qualified constant such as `Action.Open` or a parenthesized constant such as `(Ok)` tests its value. A parenthesized parameter or initialized local such as `(player)` compares with the value in the surrounding scope. Only bare names introduce new bindings.
 
 ```text
 script MenuResult;
@@ -430,7 +461,16 @@ fn Selected(result: Int[]?): Int => match result {
 };
 ```
 
-With `let [_, id] = input else return;`, a successful match makes `id` available to the rest of the enclosing block. In `if let` and `match`, new names are visible only in the successful branch. An arm that introduces names must have just one pattern. `[..]` matches every present array, so `none` and `[..]` together cover a nullable array.
+With `let [_, id] = input else return;`, a successful match makes `id` available to the rest of the enclosing block. In `if let` and `match`, new names are visible only in the successful branch, including its arm guard. Alternatives joined with `|` must bind the same names with matching types. Their positions can differ. `[..]` matches every present array, so `none` and `[..]` together cover a nullable array.
+
+```text
+script PartyLookup;
+
+fn Partner(actors: Actor[]?, player: Actor): Actor? => match actors {
+    [(player), other] | [other, (player)] if other != player => other,
+    _ => none,
+};
+```
 
 ### Deferred cleanup
 

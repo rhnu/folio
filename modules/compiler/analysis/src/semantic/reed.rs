@@ -287,7 +287,6 @@ struct ScopedLocal {
     scope: TextRange,
     declaration: ReedOccurrence,
     mutable: bool,
-    constant: bool,
 }
 
 impl ScopedLocal {

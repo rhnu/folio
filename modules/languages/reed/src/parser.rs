@@ -221,7 +221,9 @@ impl<'a> Parser<'a> {
                 {
                     break;
                 },
-                K::LBrace | K::LParen | K::LBracket | K::InterpolationOpen => open += 1,
+                K::LBrace | K::LParen | K::LBracket | K::SafeBracket | K::InterpolationOpen => {
+                    open += 1;
+                },
                 K::RBrace | K::RParen | K::RBracket | K::InterpolationClose => open -= 1,
                 _ => {},
             }

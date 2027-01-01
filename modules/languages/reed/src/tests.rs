@@ -250,7 +250,7 @@ fn preserve_labels_safe_receivers_and_expression_precedence() {
 fn for_bindings_ranges_and_transfers_preserve_source_order() {
     let parsed = checked(
         "script X; fn Run() {
-            for (i, item) in [1, 2, 3,].Reversed() { continue; }
+            for let (i, item) in [self, none,].Reversed() { continue; }
             for n in -1..size + 2 { break; }
             for j in (0..size).Reversed() {}
         }",
@@ -262,8 +262,12 @@ fn for_bindings_ranges_and_transfers_preserve_source_order() {
         panic!()
     };
     let StmtKind::For {
-        index: Some(index),
-        item,
+        binding:
+            crate::ForBinding {
+                index: Some(index),
+                item,
+                skip_none: true,
+            },
         iterable,
         body,
     } = &block.statements[0].kind
@@ -279,9 +283,14 @@ fn for_bindings_ranges_and_transfers_preserve_source_order() {
         panic!()
     };
     assert_eq!(name.text, "Reversed");
-    assert!(matches!(&receiver.kind, ExprKind::Array(items) if items.len() == 3));
+    assert!(matches!(&receiver.kind, ExprKind::Array(items) if items.len() == 2));
     let StmtKind::For {
-        index: None,
+        binding:
+            crate::ForBinding {
+                index: None,
+                skip_none: false,
+                ..
+            },
         iterable,
         body,
         ..
@@ -349,9 +358,9 @@ fn pattern_bindings_keep_rest_position_and_source_ranges() {
     };
     assert_eq!(bindings.len(), 2);
     assert!(
-        matches!(&bindings[1].pattern, crate::Pattern::Name {name, ty: Some(ty)} if name.text == "next" && ty.name.text == "X")
+        matches!(&bindings[1].pattern, Some(crate::Pattern::Name {name, ty: Some(ty)}) if name.text == "next" && ty.name.text == "X")
     );
-    let crate::Pattern::Array(pattern) = &bindings[0].pattern else {
+    let Some(crate::Pattern::Array(pattern)) = &bindings[0].pattern else {
         panic!()
     };
     assert_eq!(pattern.rest, Some(1));
@@ -368,21 +377,49 @@ fn pattern_bindings_keep_rest_position_and_source_ranges() {
     else {
         panic!()
     };
-    let crate::IfCondition::Bindings(bindings) = condition.as_ref() else {
-        panic!()
-    };
-    assert_eq!(bindings.len(), 2);
+    assert_eq!(condition.len(), 2);
     assert!(
-        matches!(&bindings[0].pattern, crate::Pattern::Name { name, .. } if name.text == "value")
+        matches!(&condition[0].pattern, Some(crate::Pattern::Name { name, .. }) if name.text == "value")
     );
-    assert!(matches!(&bindings[1].pattern, crate::Pattern::Array(p) if p.rest == Some(1)));
+    assert!(matches!(&condition[1].pattern, Some(crate::Pattern::Array(p)) if p.rest == Some(1)));
     let ExprKind::If { condition, .. } = &other.kind else {
         panic!()
     };
-    let crate::IfCondition::Bindings(bindings) = condition.as_ref() else {
+    assert!(matches!(&condition[0].pattern, Some(crate::Pattern::Array(p)) if p.rest == Some(0)));
+}
+
+#[test]
+fn guards_keep_each_binding_distinct_from_boolean_clauses() {
+    let text = "script S; fn Read() {
+        guard Ready() else return;
+        guard enabled, let [slot, ..] = ReadPair(1, 2), let item: S = slot,
+              item.Valid() else { Warn(); return; }
+        guard let child = item.Next() else return;
+    }";
+    let parsed = checked(text);
+    assert!(!is_identifier("guard"));
+    let MemberKind::Function(function) = &parsed.fragments[0].members[0].kind else {
         panic!()
     };
-    assert!(matches!(&bindings[0].pattern, crate::Pattern::Array(p) if p.rest == Some(0)));
+    let Body::Block(block) = &function.body else {
+        panic!()
+    };
+    let StmtKind::Guard { clauses, otherwise } = &block.statements[1].kind else {
+        panic!()
+    };
+    assert_eq!(clauses.len(), 4);
+    assert!(clauses[0].pattern.is_none() && clauses[3].pattern.is_none());
+    assert!(
+        matches!(&clauses[1].pattern, Some(crate::Pattern::Array(pattern)) if pattern.rest == Some(1))
+    );
+    assert!(
+        matches!(&clauses[2].pattern, Some(crate::Pattern::Name { name, ty: Some(_) }) if name.text == "item")
+    );
+    assert!(matches!(
+        &otherwise.statements[1].kind,
+        StmtKind::Return(None)
+    ));
+    assert_eq!(block.statements.len(), 3);
 }
 
 #[test]
@@ -392,6 +429,11 @@ fn conditional_lists_require_an_initializer_per_entry_and_a_shared_exit() {
         "let a = arg, b else return;",
         "if let a = arg, b {}",
         "var a = arg, b = arg else return;",
+        "guard else return;",
+        "guard true;",
+        "guard true else return",
+        "guard let a = arg, b = arg else return;",
+        "guard true, else return;",
     ] {
         let text = format!("script S; fn F(arg: S?) {{ {statement} }} fn Next();");
         let parsed = parse(&text);
@@ -411,7 +453,7 @@ fn match_keeps_alternatives_distinct_from_combined_masks_and_preserves_exits() {
     let source = r"script Menu;
         fn Select() {
             match Read() {
-                a | b => total += 1,
+                a | b if ready && cost > 0 => total += 1,
                 c => { Reset(); }
                 d => break,
                 e => continue,
@@ -434,6 +476,12 @@ fn match_keeps_alternatives_distinct_from_combined_masks_and_preserves_exits() {
     };
     assert!(matches!(subject.kind, ExprKind::Call { .. }));
     assert_eq!(arms[0].patterns.len(), 2);
+    let guard = arms[0].guard.as_ref().unwrap();
+    assert_eq!(
+        &source[guard.range.start..guard.range.end],
+        "ready && cost > 0"
+    );
+    assert!(arms[1].guard.is_none());
     assert!(matches!(&arms[0].body.statements[0].kind, StmtKind::Assign { op, .. } if op == "+="));
     assert!(matches!(
         &arms[1].body.statements[0].kind,

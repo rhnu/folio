@@ -75,9 +75,73 @@ fn only_continuing_arms_contribute_flow_facts() {
 }
 
 #[test]
+fn guards_preserve_flow_on_selection_and_continue_at_the_next_arm_on_failure() {
+    let source = "script S;
+        fn Tick();
+        fn Check(ok: Bool, item: S?) {
+            match ok {
+                true if item != none => item.Tick(),
+                true => return,
+                false => return,
+            }
+            item.Tick();
+        }
+        fn Present(i: Int, item: S?) {
+            match i { _ if item == none => return, _ => item.Tick() }
+        }
+        fn Slot(items: Int[]): Int => match items {
+            [1] => 1,
+            [2] if { items[0] = 1; false } => 2,
+            [1] => 3,
+            _ => 0,
+        };
+        fn Rebind(n: Int): Int {
+            var x = n;
+            match n { x => 1, 1 if { x = n; false } => 0, x => 2, _ => 0 }
+        }
+        fn Exit(n: Int): Int => match n { 1 if { return 2; } => 1, _ => 3 };";
+    valid(&host(&[source]).view());
+    for (body, code) in [
+        (
+            "match opt { none if ok => return, _ => opt.Tick() }",
+            "reed.nullable-receiver",
+        ),
+        (
+            "var x = opt; match x { none => return, _ if { x = none; false } => return, _ => x.Tick() }",
+            "reed.nullable-receiver",
+        ),
+        (
+            "var n: Int; match ok { true if { n = 1; false } => return, _ => { n; } }",
+            "reed.uninitialized",
+        ),
+    ] {
+        let text = format!("script S; fn Tick(); fn Run(ok: Bool, opt: S?) {{ {body} }}");
+        let issues = codes(&host(&[&text]).view(), 0);
+        assert!(
+            issues.iter().any(|issue| issue == code),
+            "{text}: {issues:?}"
+        );
+    }
+}
+
+#[test]
 fn invalid_cases_are_diagnosed_even_with_a_valid_fallback() {
     for (expression, code) in [
         ("match n { 1 => 1 }", "reed.non-exhaustive-match"),
+        (
+            "match ok { true if ok => 1, false => 2 }",
+            "reed.non-exhaustive-match",
+        ),
+        ("match n { _ if ok => 1 }", "reed.non-exhaustive-match"),
+        ("match n { 1 if n => 1, _ => 0 }", "reed.type-mismatch"),
+        (
+            "match n { 1 => 1, 1 if ok => 0, _ => 2 }",
+            "reed.duplicate-pattern",
+        ),
+        (
+            "match n { 1 | 1 if ok => 1, _ => 2 }",
+            "reed.duplicate-pattern",
+        ),
         ("match ok { true => 1 }", "reed.non-exhaustive-match"),
         ("match n { _ => 1, 0 => 2 }", "reed.unreachable-arm"),
         (

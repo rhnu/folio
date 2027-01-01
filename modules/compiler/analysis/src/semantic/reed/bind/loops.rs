@@ -71,8 +71,7 @@ impl Binder<'_> {
     pub(super) fn for_loop(
         &mut self,
         at: SourceSpan,
-        index: Option<&ast::Name>,
-        item: &ast::Name,
+        binding: &ast::ForBinding,
         iterable: &ast::Expr,
         block: &ast::Block,
         statements: &mut Block,
@@ -106,7 +105,8 @@ impl Binder<'_> {
         if reverse && !inclusive {
             body.push(step);
         }
-        if let Some(index) = index {
+        let item = &binding.item;
+        if let Some(index) = &binding.index {
             if array.is_none() {
                 self.facts.error(
                     self.at(index.range),
@@ -129,7 +129,27 @@ impl Binder<'_> {
         } else {
             cursor
         };
-        self.bind_value(item, value, block.range.start, &mut body);
+        let filter = if binding.skip_none {
+            match self.ty(value) {
+                Type::Nullable(_) => self.snapshot(value),
+                Type::Error => None,
+                _ => {
+                    self.facts.error(
+                        self.at(iterable.range),
+                        "reed.for-let-source",
+                        "for let requires an array of objects. Use for to visit every value",
+                    );
+                    None
+                },
+            }
+        } else {
+            None
+        };
+        if let Some((store, ..)) = filter {
+            body.push(store);
+        } else {
+            self.bind_value(item, value, block.range.start, &mut body);
+        }
         // Advance after binding the current values but before user code, so even
         // a continue in a nested guard reaches the next iteration.
         let condition = if inclusive {
@@ -140,7 +160,16 @@ impl Binder<'_> {
             }
             self.bool_binary(at, Op::Less, start, end)
         };
-        self.loop_body(block, exit, &mut body);
+        if let Some((_, test, present)) = filter {
+            // The slot was read before stepping. Leave the original index
+            // untouched and only enter the user's scope for a present value.
+            let mut visit = Block::new();
+            self.bind_value(item, present, block.range.start, &mut visit);
+            self.loop_body(block, exit, &mut visit);
+            self.conditional_step(at, test, visit, &mut body);
+        } else {
+            self.loop_body(block, exit, &mut body);
+        }
         self.block_end = enclosing_end;
         self.locals = outer;
         statements.push(self.nodes.push_stmt(Statement::While {
@@ -171,11 +200,22 @@ impl Binder<'_> {
             value: remaining,
             compound: None,
         }));
-        let advance = self.push(
+        self.conditional_step(at, more, vec![step], body);
+        more
+    }
+
+    fn conditional_step(
+        &mut self,
+        at: SourceSpan,
+        condition: ExprId,
+        statements: Block,
+        body: &mut Block,
+    ) {
+        let then_branch = self.push(
             at,
             Type::Void,
             E::Block {
-                statements: vec![step],
+                statements,
                 tail: None,
             },
             None,
@@ -184,15 +224,14 @@ impl Binder<'_> {
             at,
             Type::Void,
             E::If {
-                condition: more,
-                then_branch: advance,
+                condition,
+                then_branch,
                 else_if: Vec::new(),
                 else_branch: None,
             },
             None,
         );
         body.push(self.nodes.push_stmt(Statement::Expression(guarded)));
-        more
     }
 
     /// Save both bounds in source order, including when evaluating the upper

@@ -37,11 +37,11 @@ Folio 始终识别 `.psc` 文件。开启 Reed 后还会读取 `.reed` 文件，
 
 Reed 在实验期内不承诺源码兼容。新版本可以替换或删除语法，无需保留旧写法。[语言设计原则](docs/reed.md#language-design-principles)强调用少量规则组合出常见操作，并沿用 Creation Kit 的命名习惯。
 
-Reed 支持[数组字面量和字符串插值](docs/reed.md#array-literals-and-interpolation)。用 [`for` 循环](docs/reed.md#iteration)可以正序或逆序遍历数组和整数范围。`for` 和 `while` 都支持 `break` 和 `continue`。
+Reed 支持[数组字面量和字符串插值](docs/reed.md#array-literals-and-interpolation)。用 [`for` 循环](docs/reed.md#iteration)可以正序或逆序遍历数组和整数范围。用 `for let` 跳过空的对象槽位，用 [`items?[i]`](docs/reed.md#nullable-references) 安全读取单个元素。`for` 和 `while` 都支持 `break` 和 `continue`。
 
 用 [`import extension`](docs/reed.md#extension-imports) 将模块函数或 Papyrus 全局函数的首个参数作为接收者。用 `in` 或 `!in` 做[成员判断](docs/reed.md#membership)，也可以判断整数是否在半开区间或闭区间内。用逗号串联多个[条件绑定](docs/reed.md#conditional-bindings-and-array-patterns)，用 [`??=`](docs/reed.md#nullable-references) 仅在当前值为空时赋值。
 
-在 `let … else`、`if let` 和 `match` 中用[数组模式](docs/reed.md#conditional-bindings-and-array-patterns)绑定元素、用 `_` 忽略槽位或匹配常量。[`defer`](docs/reed.md#deferred-cleanup) 在退出作用域时执行清理。[`nameof` 和 `stateof`](docs/reed.md#checked-runtime-names) 可检查 Reed 与所选 Papyrus 声明中的回调和状态名称。空事件和无返回值函数以 `;` 结尾时会生成空实现。
+[`guard`](docs/reed.md#conditional-bindings-and-array-patterns) 可以让 `let` 绑定和布尔条件共用一个提前退出分支。数组模式可以绑定元素、用 `_` 忽略槽位，或用 `(player)` 匹配已有变量。`match` 分支可用 `if` 检查绑定的值。[`defer`](docs/reed.md#deferred-cleanup) 在退出作用域时执行清理。[`nameof` 和 `stateof`](docs/reed.md#checked-runtime-names) 可检查 Reed 与所选 Papyrus 声明中的回调和状态名称。空事件和无返回值函数以 `;` 结尾时会生成空实现。
 
 用 [`match` 和枚举](docs/reed.md#match-and-enumerations)处理菜单选项，用 [`flags`](docs/reed.md#flags)组合和检查整数掩码。[有类型的 `form` 引用](docs/reed.md#typed-form-references)在每次读取时查询插件记录，结果可以为 `none`。
 

@@ -41,6 +41,25 @@ fn receiver_imports_binding_lists_and_membership_preserve_their_tokens() {
 }
 
 #[test]
+fn guard_clauses_and_checked_slots_format_in_their_own_context() {
+    let text = formatted(
+        "script S;fn Test(){guard let slots=Load(),\nlet owner=slots ?[ 0 ],\nowner.IsReady()\nelse return;for let(i,item)in slots{guard item!=owner else{continue;}Use(i,item);}match slots{[(owner),other]if other!=none=>Use(1,other),_=>return,}}",
+    );
+    assert!(text.contains("guard let slots = Load(),\n        let owner = slots?[0],\n        owner.IsReady()\n    else return;"));
+    assert!(
+        text.contains(
+            "for let (i, item) in slots {\n        guard item != owner else { continue; }"
+        )
+    );
+    assert!(text.contains("[(owner), other] if other != none => Use(1, other),"));
+    assert!(formatted("script S;fn X()=>xs as S[]? [0];").contains("S[]? [0]"));
+    let matched = formatted("script S;fn X()=>\nmatch xs{[x]if x>0=>x,_=>0,};");
+    assert!(
+        matched.contains("\n    match xs {\n        [x] if x > 0 => x,\n        _ => 0,\n    };")
+    );
+}
+
+#[test]
 fn short_exits_and_event_parameters_remain_on_their_owning_lines() {
     let text = formatted(
         r#"module Events{pub event Added(actor:Form?,threadId:Int)="PlayerTrack_Added";}

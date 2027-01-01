@@ -1,11 +1,14 @@
 //! Array patterns test a saved reference before reading its length or slots.
 //! The same short-circuit tests serve guards, conditional bindings and match arms.
-use folio_hir::{ConstantValue, StmtId};
+use folio_hir::StmtId;
 
 use super::{
     BTreeMap, Binder, Block, DeclarationFact, E, ExprId, Local, NameRef, Op, Place, SourceSpan,
-    Statement, Symbol, TextRange, Type, ast, base, check_type, constants, control::Condition,
-    display, matching::pattern_value, nullable,
+    Statement, Symbol, TextRange, Type, ast, base, check_type, constants,
+    control::Condition,
+    display,
+    matching::{Pattern, pattern_value},
+    nullable,
 };
 
 pub(super) type Bindings<'a> = Vec<(&'a ast::Name, ExprId)>;
@@ -19,14 +22,22 @@ pub(super) enum Success<'a> {
 
 /// Coverage depends on the length and constrained slots, never on capture names.
 /// A suffix constraint addresses a slot relative to the end of the array.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct ArrayShape {
     count: usize,
     exact: bool,
-    constraints: Vec<(Slot, ConstantValue)>,
+    constraints: Vec<(Slot, Pattern)>,
 }
 
 impl ArrayShape {
+    pub(super) fn constrained(&self) -> bool { !self.constraints.is_empty() }
+
+    pub(super) fn depends_on(&self, local: SourceSpan) -> bool {
+        self.constraints
+            .iter()
+            .any(|(_, value)| *value == Pattern::Frame(local))
+    }
+
     pub(super) fn all_present(&self) -> bool { !self.exact && self.count == 0 }
 
     /// For an exact later length a suffix has a known absolute position.
@@ -54,7 +65,7 @@ enum Slot {
     FromEnd(usize),
 }
 
-/// Exact single-constant arms are common for one-choice menus. Start sharing
+/// Exact single-value arms are common for one-choice menus. Start sharing
 /// only when there are two or more such tests for this saved subject.
 #[derive(Default)]
 pub(super) struct SharedChoice {
@@ -63,6 +74,11 @@ pub(super) struct SharedChoice {
 
 impl SharedChoice {
     pub(super) fn for_match(arms: &[ast::MatchArm]) -> Option<Self> {
+        // A guard can reject the arm after an earlier alternative bypassed
+        // the slot store. The next arm must then check and read its own slot.
+        if arms.iter().any(|arm| arm.guard.is_some()) {
+            return None;
+        }
         arms.iter().flat_map(|arm| &arm.patterns)
             .filter(|pattern| matches!(pattern, ast::MatchPattern::Array(array) if choice(array).is_some()))
             .nth(1)
@@ -72,7 +88,7 @@ impl SharedChoice {
 
 fn choice(pattern: &ast::ArrayPattern) -> Option<&ast::Expr> {
     match pattern.slots.as_slice() {
-        [ast::ArraySlot::Constant(expr)] if pattern.rest.is_none() => Some(expr),
+        [ast::ArraySlot::Value(expr)] if pattern.rest.is_none() => Some(expr),
         _ => None,
     }
 }
@@ -87,31 +103,36 @@ impl Binder<'_> {
     /// An earlier capture initializes on the true edge of its own test, before
     /// the next initializer can read or mutate the source. Only the last set of
     /// captures can wait until entry to the success block.
-    pub(super) fn binding_tests<'a>(
+    pub(super) fn clause_tests<'a>(
         &mut self,
-        clauses: &'a [ast::ConditionalBinding],
+        clauses: &'a [ast::ConditionClause],
         success: TextRange,
     ) -> (Condition, Success<'a>) {
         let (first, rest) = clauses
             .split_first()
-            .expect("a binding list has a first pattern");
-        let (initial, mut captures) = self.binding_test(first);
-        let mut tests = vec![initial];
+            .expect("a condition has a first clause");
+        let (mut result, mut captures) = self.clause_test(first);
+        if rest.is_empty() || self.exits(result.value) {
+            return (result, Success::Bind(captures));
+        }
+        let mut tests = vec![result.value];
         let mut following = TextRange {
             start: first.value.range.end,
             end: rest.last().unwrap_or(first).value.range.end,
         };
         let mut exit = None;
-        let mut failure = self.flow.clone();
         let mut seen = BTreeMap::new();
         for clause in rest {
-            if self.stopped() || self.exits(initial) {
+            if self.stopped() {
                 break;
             }
+            self.flow = result.yes;
             let pending = self.bind_prefix(&captures, following, success, &mut seen);
             following.start = clause.value.range.end;
-            let mut test;
-            (test, captures) = self.binding_test(clause);
+            let (next, bindings) = self.clause_test(clause);
+            captures = bindings;
+            result.yes = next.yes;
+            let mut test = next.value;
             if !pending.is_empty() {
                 test = self.push(
                     self.nodes[test].span,
@@ -130,7 +151,7 @@ impl Binder<'_> {
             tests.push(test);
             // The shared failure arm can rely only on facts proved at every
             // possible mismatch. Later initializers may have been skipped.
-            failure.intersect(&self.flow);
+            result.no.intersect(&next.no);
             for (name, _) in &captures {
                 if let Some(&earlier) = seen.get(name.text.as_str()) {
                     self.facts.conflict(
@@ -142,15 +163,8 @@ impl Binder<'_> {
                 }
             }
         }
-        let result = exit.map_or(Success::Bind(captures), Success::Exit);
-        (
-            Condition {
-                value: self.pattern_tests(Op::And, &tests),
-                yes: self.flow.clone(),
-                no: failure,
-            },
-            result,
-        )
+        result.value = self.pattern_tests(Op::And, &tests);
+        (result, exit.map_or(Success::Bind(captures), Success::Exit))
     }
 
     /// Earlier names have two visible regions. In a let statement the shared
@@ -179,17 +193,19 @@ impl Binder<'_> {
         pending
     }
 
-    fn binding_test<'a>(&mut self, clause: &'a ast::ConditionalBinding) -> (ExprId, Bindings<'a>) {
-        match &clause.pattern {
+    fn clause_test<'a>(&mut self, clause: &'a ast::ConditionClause) -> (Condition, Bindings<'a>) {
+        let Some(pattern) = &clause.pattern else {
+            return (self.condition(&clause.value), Vec::new());
+        };
+        let (value, bindings) = match pattern {
             ast::Pattern::Name { name, ty } => {
                 let declared = ty
                     .as_ref()
                     .map(|t| check_type(self.world, self.scope, self.file, t, &mut self.facts));
                 let value = self.expr_expected(&clause.value, declared.as_ref());
                 if self.exits(value) {
-                    return (value, Vec::new());
-                }
-                if let Some((store, test, present)) = self.snapshot(value) {
+                    (value, Vec::new())
+                } else if let Some((store, test, present)) = self.snapshot(value) {
                     if let Some(ty) = declared {
                         self.coerce(present, base(&ty));
                     }
@@ -202,26 +218,32 @@ impl Binder<'_> {
                 let value = self.expr(&clause.value);
                 self.array_pattern(pattern, value)
             },
-        }
+        };
+        (
+            Condition {
+                value,
+                yes: self.flow.clone(),
+                no: self.flow.clone(),
+            },
+            bindings,
+        )
     }
 
-    pub(super) fn let_else(
+    pub(super) fn guard(
         &mut self,
-        at: SourceSpan,
-        clauses: &[ast::ConditionalBinding],
+        statement: &ast::Stmt,
+        clauses: &[ast::ConditionClause],
         otherwise: &ast::Block,
         statements: &mut Block,
     ) -> bool {
-        let outer = (clauses.len() > 1).then(|| self.locals.clone());
+        let at = self.at(statement.range);
+        let outer = (clauses.len() > 1 && clauses.iter().any(|clause| clause.pattern.is_some()))
+            .then(|| self.locals.clone());
         let continuation = TextRange {
             start: at.range.end,
             end: self.block_end,
         };
-        let (test, passed) = self.binding_tests(clauses, continuation);
-        if self.exits(test.value) {
-            statements.push(self.nodes.push_stmt(Statement::Expression(test.value)));
-            return true;
-        }
+        let (test, passed) = self.clause_tests(clauses, continuation);
         let success = outer.map(|locals| std::mem::replace(&mut self.locals, locals));
         self.flow = test.no;
         let failure = self.block(otherwise);
@@ -230,11 +252,22 @@ impl Binder<'_> {
             self.locals = locals;
         }
         if !self.exits(failure) {
-            self.facts.error(
-                self.at(otherwise.range),
-                "reed.let-else-exit",
-                "the else block of let must exit on every path",
-            );
+            let (code, message) = if matches!(statement.kind, ast::StmtKind::Guard { .. }) {
+                (
+                    "reed.guard-exit",
+                    "the else block of guard must exit on every path",
+                )
+            } else {
+                (
+                    "reed.let-else-exit",
+                    "the else block of let must exit on every path",
+                )
+            };
+            self.facts.error(self.at(otherwise.range), code, message);
+        }
+        if self.exits(test.value) {
+            statements.push(self.nodes.push_stmt(Statement::Expression(test.value)));
+            return true;
         }
         let then_branch = match passed {
             Success::Bind(captures) => {
@@ -423,7 +456,7 @@ impl Binder<'_> {
         let last_test = pattern
             .slots
             .iter()
-            .rposition(|slot| matches!(slot, ast::ArraySlot::Constant(_)));
+            .rposition(|slot| matches!(slot, ast::ArraySlot::Value(_)));
         let mut seen = BTreeMap::new();
         let mut bindings = Vec::new();
         let mut pending = Vec::new();
@@ -460,7 +493,7 @@ impl Binder<'_> {
                     };
                     bindings.push((name, read));
                 },
-                ast::ArraySlot::Constant(expr) => {
+                ast::ArraySlot::Value(expr) => {
                     let at = self.at(expr.range);
                     let value = self.read_slot(at, array, index, length);
                     let equal = self.slot_test(expr, value, index, shape);
@@ -492,13 +525,26 @@ impl Binder<'_> {
     ) -> ExprId {
         let at = self.at(expr.range);
         let ty = self.ty(slot);
+        // A bare identifier was parsed as a capture. A parenthesized name
+        // refers to the frame before this pattern introduces any new names.
+        if let ast::ExprKind::Name(name) = &expr.kind
+            && let Some(local) = self.locals.get(&name.text)
+            && local.constant.is_none()
+        {
+            shape
+                .constraints
+                .push((index, Pattern::Frame(local.declaration.span)));
+            let expected = self.expr(expr);
+            self.coerce(expected, &ty);
+            return self.bool_binary(at, Op::Equal, slot, expected);
+        }
         let before = self.facts.diagnostics.len();
         let Some(folded) = self.local_constant(expr) else {
             if before == self.facts.diagnostics.len() {
                 self.facts.error(
                     at,
                     "reed.constant-required",
-                    "an array pattern tests a compile-time constant",
+                    "an array pattern tests a constant or a parenthesized local value",
                 );
             }
             return self.missing(at);
@@ -509,7 +555,7 @@ impl Binder<'_> {
         if let Some(constant) = value.value() {
             shape
                 .constraints
-                .push((index, pattern_value(constant, &ty)));
+                .push((index, Pattern::Literal(pattern_value(constant, &ty))));
         }
         let expected = self.push(at, ty, E::Literal(value), None);
         self.bool_binary(at, Op::Equal, slot, expected)
@@ -577,13 +623,26 @@ impl Binder<'_> {
         start: usize,
         body: &mut Block,
     ) {
+        let declaration = self.declare_capture(name, self.ty(value), start);
+        body.push(self.nodes.push_stmt(Statement::Variable {
+            declaration,
+            value: Some(value),
+        }));
+    }
+
+    pub(super) fn declare_capture(
+        &mut self,
+        name: &ast::Name,
+        ty: Type,
+        start: usize,
+    ) -> DeclarationFact {
         let declaration = DeclarationFact {
             symbol: Symbol::Local {
                 owner: Box::new(self.member.symbol.clone()),
                 name: name.text.clone(),
                 identity: name.range.start,
             },
-            ty: self.ty(value),
+            ty,
             span: self.at(name.range),
         };
         self.define(
@@ -596,9 +655,6 @@ impl Binder<'_> {
             start,
             true,
         );
-        body.push(self.nodes.push_stmt(Statement::Variable {
-            declaration,
-            value: Some(value),
-        }));
+        declaration
     }
 }

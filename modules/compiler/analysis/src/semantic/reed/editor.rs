@@ -318,9 +318,7 @@ impl Collector<'_> {
             else {
                 continue;
             };
-            if !self.usage.permits(true, binding.mutable)
-                || (self.array_pattern && !binding.constant)
-            {
+            if !self.usage.permits(true, binding.mutable) {
                 self.names.remove(name);
                 continue;
             }

@@ -1,5 +1,7 @@
 use super::{K, Parser};
-use crate::{Argument, Expr, ExprKind, IfCondition, LexToken, MatchArm, MatchPattern, is_keyword};
+use crate::{
+    Argument, ConditionClause, Expr, ExprKind, LexToken, MatchArm, MatchPattern, is_keyword,
+};
 
 const FLAG_UNION_POWER: u8 = 11;
 
@@ -8,7 +10,7 @@ fn extension(word: &str, range_power: u8) -> Option<(K, u8)> {
     Some(match word {
         "." | "?." => (K::MemberExpr, 23),
         "(" => (K::CallExpr, 23),
-        "[" => (K::IndexExpr, 23),
+        "[" | "?[" => (K::IndexExpr, 23),
         "as" => (K::CastExpr, 21),
         "*" | "/" | "%" => (K::BinaryExpr, 17),
         "+" | "-" => (K::BinaryExpr, 15),
@@ -93,6 +95,7 @@ impl Parser<'_> {
                 ExprKind::Index {
                     receiver: left,
                     index: Box::new(index),
+                    safe: op == "?[",
                 }
             },
             K::CastExpr => ExprKind::Cast {
@@ -260,6 +263,15 @@ impl Parser<'_> {
                 let start = self.start();
                 self.begin(K::MatchArm);
                 let patterns = self.match_patterns(remaining);
+                let guard = if self.text() == "if" {
+                    self.begin(K::MatchGuard);
+                    self.bump();
+                    let condition = self.expression(remaining);
+                    self.finish();
+                    Some(condition)
+                } else {
+                    None
+                };
                 self.expect(K::Arrow, "expected '=>' after match pattern");
                 let braced = self.at(K::LBrace);
                 let body = if braced {
@@ -270,6 +282,7 @@ impl Parser<'_> {
                 self.finish();
                 arms.push(MatchArm {
                     patterns,
+                    guard,
                     body,
                     range: self.range(start),
                 });
@@ -357,9 +370,12 @@ impl Parser<'_> {
             let first = self.conditional_binding(remaining);
             let bindings = self.conditional_bindings(first, remaining);
             self.finish();
-            IfCondition::Bindings(bindings)
+            bindings
         } else {
-            IfCondition::Expression(self.expression(remaining))
+            vec![ConditionClause {
+                pattern: None,
+                value: self.expression(remaining),
+            }]
         };
         let then_branch = self.block(remaining);
         let else_branch = if self.eat_word("else") {
@@ -377,7 +393,7 @@ impl Parser<'_> {
             None
         };
         ExprKind::If {
-            condition: Box::new(condition),
+            condition,
             then_branch,
             else_branch,
         }

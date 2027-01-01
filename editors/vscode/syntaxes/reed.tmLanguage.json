@@ -163,17 +163,18 @@
           }
         },
         {
-          "match": "\\b(for)\\s*(?:\\(\\s*([A-Za-z_][A-Za-z_0-9]*)\\s*,\\s*([A-Za-z_][A-Za-z_0-9]*)\\s*\\)|\\s+([A-Za-z_][A-Za-z_0-9]*))\\s+(in)\\b",
+          "match": "\\b(for)\\b(?:\\s+(let)\\b)?\\s*(?:\\(\\s*([A-Za-z_][A-Za-z_0-9]*)\\s*,\\s*([A-Za-z_][A-Za-z_0-9]*)\\s*\\)|\\s+([A-Za-z_][A-Za-z_0-9]*))\\s+(in)\\b",
           "captures": {
             "1": { "name": "keyword.control.reed" },
-            "2": { "name": "variable.other.constant.reed" },
+            "2": { "name": "keyword.declaration.reed" },
             "3": { "name": "variable.other.constant.reed" },
             "4": { "name": "variable.other.constant.reed" },
-            "5": { "name": "keyword.control.reed" }
+            "5": { "name": "variable.other.constant.reed" },
+            "6": { "name": "keyword.control.reed" }
           }
         },
         {
-          "begin": "(?:\\b(let)\\s*(\\[)|(\\[)(?=[^\\]\\r\\n]*\\]\\s*(?:=>|\\|)))",
+          "begin": "(?:\\b(let)\\s*(\\[)|(\\[)(?=[^\\]\\r\\n]*\\]\\s*(?:=>|\\||if\\b)))",
           "beginCaptures": {
             "1": { "name": "keyword.declaration.reed" },
             "2": { "name": "punctuation.section.brackets.begin.reed" },
@@ -218,7 +219,7 @@
     },
     "keywords": {
       "patterns": [
-        { "name": "keyword.control.reed", "match": "\\b(?:if|else|match|while|for|break|continue|defer|return|import|as|new)\\b" },
+        { "name": "keyword.control.reed", "match": "\\b(?:if|else|guard|match|while|for|break|continue|defer|return|import|as|new)\\b" },
         { "name": "keyword.operator.word.reed", "match": "(?:!|\\b)in\\b" },
         { "name": "keyword.control.reed", "match": "\\b_(?=\\s*=>)" },
         { "name": "keyword.operator.word.reed", "match": "\\b(?:nameof|stateof)\\b" },
@@ -245,7 +246,7 @@
     },
     "operators": {
       "patterns": [
-        { "name": "keyword.operator.reed", "match": "=>|\\.\\.=?|\\?\\?=?|\\?\\.|==|!=|<=|>=|&&|\\|\\||[-+*/%&|]=|[=+*/%<>!?&|@-]" },
+        { "name": "keyword.operator.reed", "match": "=>|\\.\\.=?|\\?\\?=?|\\?\\.|\\?\\[|==|!=|<=|>=|&&|\\|\\||[-+*/%&|]=|[=+*/%<>!?&|@-]" },
         { "name": "punctuation.terminator.statement.reed", "match": ";" },
         { "name": "punctuation.section.block.begin.reed", "match": "\\{" },
         { "name": "punctuation.section.block.end.reed", "match": "\\}" }

@@ -7,6 +7,7 @@ use super::token_range;
 use crate::{Hover, LanguageHelp, language_help::literal_value};
 
 mod catalog;
+mod operators;
 
 pub(crate) fn completion(word: &str) -> Option<String> {
     let entry = match word {
@@ -26,7 +27,7 @@ const MEMBER_KEYWORDS: &[&str] = &["enum", "flags", "form"];
 pub(crate) fn event_contract() -> &'static str { catalog::event_contract().description }
 
 /// A bare name in a slot captures a value. Insert parentheses when completing
-/// a constant there so accepting the hint actually compares the constant.
+/// a constant, local or parameter so accepting the hint compares its value.
 pub(crate) fn array_slots(
     pattern: &SyntaxNode,
     items: &mut [crate::CompletionItem],
@@ -47,7 +48,10 @@ pub(crate) fn array_slots(
         if item.target.as_ref().is_some_and(|target| {
             matches!(
                 target.symbol,
-                Symbol::Local { .. } | Symbol::Member { .. } | Symbol::Variant { .. }
+                Symbol::Local { .. }
+                    | Symbol::Parameter { .. }
+                    | Symbol::Member { .. }
+                    | Symbol::Variant { .. }
             )
         }) {
             item.insert_text = format!("({})", item.label);
@@ -161,6 +165,8 @@ pub(super) fn keyword(token: &SyntaxToken, parent: &SyntaxNode) -> bool {
 fn identifier(token: &SyntaxToken, parent: &SyntaxNode) -> Option<catalog::Entry> {
     let text = token.text();
     match (text, parent.kind()) {
+        ("if", K::MatchGuard) => Some(catalog::match_guard()),
+        ("let", K::ForStmt) => catalog::word("for"),
         ("if", K::IfExpr)
             if parent
                 .first_child()
@@ -208,7 +214,25 @@ pub(super) fn at(token: &SyntaxToken, file: FileId) -> Option<Hover> {
             range.end = token_range(&name).end;
             catalog::annotation(name.text())?
         },
+        K::Ident | K::Equals
+            if matches!(token.text(), "let" | "=")
+                && parent.kind() == K::LetCondition
+                && parent
+                    .parent()
+                    .is_some_and(|node| node.kind() == K::GuardStmt) =>
+        {
+            catalog::guard()
+        },
         K::Ident => identifier(token, &parent)?,
+        K::SafeBracket => operators::safe_index(),
+        K::RBracket
+            if parent.kind() == K::IndexExpr
+                && parent
+                    .children_with_tokens()
+                    .any(|child| child.kind() == K::SafeBracket) =>
+        {
+            operators::safe_index()
+        },
         K::Semicolon
             if matches!(parent.kind(), K::FunctionDecl | K::EventDecl)
                 && !parent.children_with_tokens().any(|child| {
@@ -231,7 +255,7 @@ pub(super) fn at(token: &SyntaxToken, file: FileId) -> Option<Hover> {
         | K::InterpolationOpen
         | K::InterpolationClose
         | K::StringChunk => catalog::interpolation(),
-        other => catalog::operator(other, parent.kind())?,
+        other => operators::operator(other, parent.kind())?,
     };
     let mut declaration = entry.title.to_owned();
     let mut details = Vec::new();

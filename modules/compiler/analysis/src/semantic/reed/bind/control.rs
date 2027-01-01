@@ -3,20 +3,44 @@
 use folio_hir::StmtId;
 
 use super::{
-    Binder, Binding, DeclarationFact, E, ExprId, NameRef, Op, Place, SourceSpan, Statement, Symbol,
-    TextRange, Type, ast, base, display, nullable, patterns::Success, places::Access, types,
+    Binder, Binding, DeclarationFact, E, ExprId, Flow, NameRef, Op, Place, SourceSpan, Statement,
+    Symbol, TextRange, Type, ast, base, display, nullable, patterns::Success, places::Access,
+    types,
 };
 
 #[derive(Clone, Copy)]
 pub(super) struct Safe<'a> {
     range: TextRange,
     receiver: &'a ast::Expr,
-    name: &'a ast::Name,
-    arguments: Option<&'a [ast::Argument]>,
+    access: SafeAccess<'a>,
+}
+
+#[derive(Clone, Copy)]
+enum SafeAccess<'a> {
+    Member(&'a ast::Name, Option<&'a [ast::Argument]>),
+    Index(&'a ast::Expr),
+}
+
+struct CheckedAccess {
+    store: StmtId,
+    test: ExprId,
+    success: ExprId,
+    miss: Flow,
 }
 
 pub(super) fn safe_operation(expr: &ast::Expr) -> Option<Safe<'_>> {
     let (member, arguments) = match &expr.kind {
+        ast::ExprKind::Index {
+            receiver,
+            index,
+            safe: true,
+        } => {
+            return Some(Safe {
+                range: expr.range,
+                receiver,
+                access: SafeAccess::Index(index),
+            });
+        },
         ast::ExprKind::Call { callee, arguments } => (&callee.kind, Some(arguments.as_slice())),
         member => (member, None),
     };
@@ -31,8 +55,7 @@ pub(super) fn safe_operation(expr: &ast::Expr) -> Option<Safe<'_>> {
     Some(Safe {
         range: expr.range,
         receiver,
-        name,
-        arguments,
+        access: SafeAccess::Member(name, arguments),
     })
 }
 
@@ -45,20 +68,14 @@ pub(super) struct Condition {
 impl Binder<'_> {
     pub(super) fn conditional(
         &mut self,
-        condition: &ast::IfCondition,
+        condition: &[ast::ConditionClause],
         yes: &ast::Block,
         no: Option<&ast::Expr>,
         at: SourceSpan,
         expected: Option<&Type>,
     ) -> ExprId {
-        let mut outer = None;
-        let (test, passed) = match condition {
-            ast::IfCondition::Expression(expr) => (self.condition(expr), Success::Bind(Vec::new())),
-            ast::IfCondition::Bindings(clauses) => {
-                outer = (clauses.len() > 1).then(|| self.locals.clone());
-                self.binding_tests(clauses, yes.range)
-            },
-        };
+        let outer = (condition.len() > 1).then(|| self.locals.clone());
+        let (test, passed) = self.clause_tests(condition, yes.range);
         self.flow = test.yes;
         let then_branch = match passed {
             Success::Bind(bindings) => self.block_with_bindings(yes, expected, &bindings),
@@ -388,6 +405,72 @@ impl Binder<'_> {
         self.guarded(at, store, test, present, Some(other), ty)
     }
 
+    /// The index runs only after the array is known to exist. Its writes
+    /// reach a bounds failure but may be skipped on a missing array.
+    fn checked_index(
+        &mut self,
+        value: ExprId,
+        index: &ast::Expr,
+        at: SourceSpan,
+    ) -> Result<CheckedAccess, ExprId> {
+        let ty = self.ty(value);
+        if !matches!(base(&ty), Type::Array(_)) {
+            return Err(if ty == Type::Error {
+                self.missing(at)
+            } else {
+                self.error(at, "reed.array-required", "only arrays can be indexed")
+            });
+        }
+        let (store, saved) = self.save(value, "array");
+        let (presence, array) = if matches!(ty, Type::Nullable(_)) {
+            let (test, array) = self.present_test(saved);
+            (Some((test, self.flow.clone())), array)
+        } else {
+            (None, saved)
+        };
+        let offset = self.expr(index);
+        self.coerce(offset, &Type::Int);
+        if self.exits(offset) {
+            if let Some((test, miss)) = presence {
+                return Ok(CheckedAccess {
+                    store,
+                    test,
+                    success: offset,
+                    miss,
+                });
+            }
+            return Err(self.push(
+                at,
+                Type::Never,
+                E::Block {
+                    statements: vec![store],
+                    tail: Some(offset),
+                },
+                None,
+            ));
+        }
+        let (save_index, index) = self.save(offset, "index");
+        let zero = self.literal(at, "0".into());
+        let nonnegative = self.bool_binary(at, Op::GreaterEqual, index, zero);
+        let length = self.array_length(at, array);
+        let below_length = self.bool_binary(at, Op::Less, index, length);
+        let in_bounds = self.bool_binary(at, Op::And, nonnegative, below_length);
+        let bounds = self.saved_test(save_index, in_bounds);
+        let mut miss = self.flow.clone();
+        let test = if let Some((present, absent)) = presence {
+            miss.intersect(&absent);
+            self.bool_binary(at, Op::And, present, bounds)
+        } else {
+            bounds
+        };
+        Ok(CheckedAccess {
+            store,
+            test,
+            success: self.array_slot(at, array, index),
+            miss,
+        })
+    }
+
     pub(super) fn safe(
         &mut self,
         operation: Safe<'_>,
@@ -399,19 +482,38 @@ impl Binder<'_> {
         if self.exits(value) {
             return value;
         }
-        let Some((store, test, present)) = self.snapshot(value) else {
-            return self.missing(at);
-        };
-        let before = self.flow.clone();
         // The guarded operation ends before a following ?? fallback.
         let site = self.at(operation.range);
-        let success = if let Some(args) = operation.arguments {
-            self.call(Some(present), operation.name, args, site)
-        } else {
-            self.member(present, operation.name, site, Access::Read)
+        let CheckedAccess {
+            store,
+            test,
+            success,
+            miss,
+        } = match operation.access {
+            SafeAccess::Member(name, arguments) => {
+                let Some((store, test, present)) = self.snapshot(value) else {
+                    return self.missing(at);
+                };
+                let miss = self.flow.clone();
+                let success = if let Some(args) = arguments {
+                    self.call(Some(present), name, args, site)
+                } else {
+                    self.member(present, name, site, Access::Read)
+                };
+                CheckedAccess {
+                    store,
+                    test,
+                    success,
+                    miss,
+                }
+            },
+            SafeAccess::Index(index) => match self.checked_index(value, index, site) {
+                Ok(access) => access,
+                Err(exit) => return exit,
+            },
         };
         let yes_ty = self.ty(success);
-        let yes_flow = std::mem::replace(&mut self.flow, before);
+        let yes_flow = std::mem::replace(&mut self.flow, miss);
         if let Some(other) = fallback
             && !matches!(yes_ty, Type::Nullable(_))
         {
@@ -427,7 +529,7 @@ impl Binder<'_> {
         if !self.exits(success) {
             self.flow.intersect(&yes_flow);
         }
-        if discard || yes_ty == Type::Void {
+        if (discard && matches!(operation.access, SafeAccess::Member(..))) || yes_ty == Type::Void {
             return self.guarded(at, store, test, success, None, Type::Void);
         }
         if !matches!(
@@ -437,7 +539,7 @@ impl Binder<'_> {
             return self.error(
                 at,
                 "reed.safe-value",
-                "use ?? to supply a default for a scalar safe call",
+                "use ?? to supply a default for a scalar safe access",
             );
         }
         let none = self.literal(at, "none".into());

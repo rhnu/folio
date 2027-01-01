@@ -270,7 +270,6 @@ impl<'a> Binder<'a> {
             },
             declaration: item.clone(),
             mutable: local.mutable,
-            constant: local.constant.is_some(),
         });
         self.facts
             .occurrences

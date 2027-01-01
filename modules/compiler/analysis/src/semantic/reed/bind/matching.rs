@@ -5,16 +5,21 @@ use std::collections::{HashMap, hash_map::Entry};
 use folio_hir::ConstantValue as Value;
 
 use super::{
-    Binder, E, ExprId, Flow, HashSet, Op, Place, SourceSpan, Type, World, ast, base, display,
+    Binder, Binding, Block, E, ExprId, Flow, HashSet, Op, Place, SourceSpan, Statement, Symbol,
+    Type, World, ast, base,
+    control::Condition,
+    display,
     patterns::{ArrayShape, Bindings, SharedChoice},
+    reference,
 };
 
-#[derive(PartialEq, Eq, Hash)]
-enum Pattern {
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum Pattern {
     Literal(Value),
     Frame(SourceSpan),
 }
 
+#[derive(Clone)]
 struct Coverage {
     // Only a closed set of values can be exhausted without a wildcard.
     remaining: Option<HashSet<Value>>,
@@ -64,6 +69,15 @@ impl Coverage {
     }
 }
 
+/// Facts retained on the unmatched path between consecutive arms.
+struct MatchState {
+    saved: ExprId,
+    local: Option<Symbol>,
+    coverage: Coverage,
+    choice: Option<SharedChoice>,
+    next: Flow,
+}
+
 impl Binder<'_> {
     pub(super) fn matching(
         &mut self,
@@ -92,9 +106,13 @@ impl Binder<'_> {
             _ => None,
         };
         let (store, saved) = self.save(value, "match");
-        let mut coverage = Coverage::new(self.world, &ty);
-        let mut choice = SharedChoice::for_match(arms);
-        let mut next = self.flow.clone();
+        let mut state = MatchState {
+            saved,
+            local,
+            coverage: Coverage::new(self.world, &ty),
+            choice: SharedChoice::for_match(arms),
+            next: self.flow.clone(),
+        };
         let mut joined: Option<Flow> = None;
         let mut result = Type::Never;
         let mut branches = Vec::new();
@@ -110,19 +128,7 @@ impl Binder<'_> {
                     "previous match arms cover every value",
                 );
             }
-            self.flow.clone_from(&next);
-            let (tests, bindings, present) =
-                self.arm_tests(arm, saved, &ty, &mut coverage, &mut choice);
-            // Only a stable local still names the saved value after the tests.
-            if let Some(local) = &local {
-                if coverage.seen.contains_key(&Pattern::Literal(Value::None)) {
-                    next.present.insert(local.clone());
-                }
-                if present {
-                    self.flow.present.insert(local.clone());
-                }
-            }
-            let body = self.block_with_bindings(&arm.body, expected, &bindings);
+            let (test, body) = self.match_arm(arm, &ty, expected, &mut state);
             if !self.exits(body) {
                 if let Some(joined) = &mut joined {
                     joined.intersect(&self.flow);
@@ -131,13 +137,13 @@ impl Binder<'_> {
                 }
                 result = self.branch_type(&result, &self.ty(body), self.nodes[body].span);
             }
-            if tests.is_empty() || coverage.complete() {
-                fallback = Some(body);
+            if let Some(test) = test {
+                branches.push((test, body));
             } else {
-                branches.push((self.pattern_tests(Op::Or, &tests), body));
+                fallback = Some(body);
             }
         }
-        self.flow = joined.unwrap_or(next);
+        self.flow = joined.unwrap_or(state.next);
         let Some(last) = fallback else {
             return self.error(
                 at,
@@ -160,6 +166,72 @@ impl Binder<'_> {
         )
     }
 
+    /// A missing test marks the unconditional final branch.
+    fn match_arm(
+        &mut self,
+        arm: &ast::MatchArm,
+        ty: &Type,
+        expected: Option<&Type>,
+        state: &mut MatchState,
+    ) -> (Option<ExprId>, ExprId) {
+        self.flow.clone_from(&state.next);
+        // Within a guarded arm earlier alternatives still exclude later
+        // alternatives. No guarded pattern covers a later arm.
+        let mut tentative = arm.guard.as_ref().map(|_| state.coverage.clone());
+        let current = tentative.as_mut().unwrap_or(&mut state.coverage);
+        let outer = (arm.guard.is_some() || arm.patterns.len() > 1).then(|| self.locals.clone());
+        let enclosing_end = std::mem::replace(&mut self.block_end, arm.body.range.end);
+        let (mut test, bindings, present) =
+            self.arm_tests(arm, state.saved, ty, current, &mut state.choice);
+        let total = test.is_none() || current.complete();
+        // Only a stable local still names the saved value after the tests.
+        if let Some(local) = &state.local {
+            if current.seen.contains_key(&Pattern::Literal(Value::None)) {
+                state.next.present.insert(local.clone());
+            }
+            if present {
+                self.flow.present.insert(local.clone());
+            }
+        }
+        let body = if let Some(guard) = &arm.guard {
+            let Condition {
+                value: check,
+                yes,
+                no,
+            } = self.arm_guard(guard, bindings, &mut state.coverage, &mut state.local);
+            self.flow = yes;
+            let body = self.block_expected(&arm.body, expected);
+            if self.exits(check) {
+                // The guard itself leaves this function or loop. Preserve
+                // the exit on the selected path without joining its body.
+                test.get_or_insert_with(|| self.literal(self.at(arm.range), "true".into()));
+                check
+            } else {
+                // Unless the patterns cover the entire remaining input,
+                // later arms may also be reached without running the guard.
+                if total {
+                    state.next = no;
+                } else {
+                    state.next.intersect(&no);
+                }
+                test = Some(test.map_or(check, |matched| {
+                    self.bool_binary(self.at(arm.range), Op::And, matched, check)
+                }));
+                body
+            }
+        } else {
+            self.block_with_bindings(&arm.body, expected, &bindings)
+        };
+        self.block_end = enclosing_end;
+        if let Some(outer) = outer {
+            self.locals = outer;
+        }
+        if total && arm.guard.is_none() {
+            test = None;
+        }
+        (test, body)
+    }
+
     fn arm_tests<'a>(
         &mut self,
         arm: &'a ast::MatchArm,
@@ -167,9 +239,9 @@ impl Binder<'_> {
         ty: &Type,
         coverage: &mut Coverage,
         choice: &mut Option<SharedChoice>,
-    ) -> (Vec<ExprId>, Bindings<'a>, bool) {
+    ) -> (Option<ExprId>, Bindings<'a>, bool) {
         let mut tests = Vec::with_capacity(arm.patterns.len());
-        let mut bindings = Vec::new();
+        let mut bindings = Vec::with_capacity(arm.patterns.len());
         let mut present = !arm.patterns.is_empty();
         for pattern in &arm.patterns {
             match pattern {
@@ -177,6 +249,7 @@ impl Binder<'_> {
                     let id = self.match_pattern(expr, ty, coverage);
                     present &= matches!(self.nodes[id].ty, Type::Script(_) | Type::Array(_));
                     tests.push(self.bool_binary(self.at(expr.range), Op::Equal, saved, id));
+                    bindings.push(Vec::new());
                 },
                 ast::MatchPattern::Array(pattern) => {
                     let before = self.facts.diagnostics.len();
@@ -188,20 +261,182 @@ impl Binder<'_> {
                     {
                         self.cover_array(shape, at, coverage);
                     }
-                    if !checked.bindings.is_empty() && arm.patterns.len() > 1 {
-                        self.facts.error(
-                            at,
-                            "reed.alternative-binding",
-                            "an array pattern with bindings must be the only pattern in its arm",
-                        );
-                    } else {
-                        bindings = checked.bindings;
-                    }
+                    bindings.push(checked.bindings);
                     tests.push(checked.test);
                 },
             }
         }
-        (tests, bindings, present)
+        if tests.len() > 1 && bindings.iter().any(|group| !group.is_empty()) {
+            let start = arm
+                .guard
+                .as_ref()
+                .map_or(arm.body.range.start, |g| g.range.start);
+            let test = self.alternative_captures(&mut tests, &bindings, start, self.at(arm.range));
+            return (Some(test), Vec::new(), present);
+        }
+        let test = (!tests.is_empty()).then(|| self.pattern_tests(Op::Or, &tests));
+        (test, bindings.pop().unwrap_or_default(), present)
+    }
+
+    /// Initialize captures on the matched edge, before testing the guard.
+    /// The arm then reads these same locals even if the guard changes a slot.
+    fn arm_guard(
+        &mut self,
+        guard: &ast::Expr,
+        bindings: Bindings<'_>,
+        coverage: &mut Coverage,
+        subject: &mut Option<Symbol>,
+    ) -> Condition {
+        let mut captures = Block::new();
+        for (name, value) in bindings {
+            self.bind_value(name, value, guard.range.start, &mut captures);
+        }
+        let begin = (
+            self.nodes.statements().len(),
+            self.nodes.expressions().len(),
+        );
+        let mut checked = self.condition(guard);
+        self.guard_effects(begin, coverage, subject);
+        if !captures.is_empty() {
+            checked.value = self.push(
+                self.at(guard.range),
+                self.ty(checked.value),
+                E::Block {
+                    statements: captures,
+                    tail: Some(checked.value),
+                },
+                None,
+            );
+        }
+        checked
+    }
+
+    /// A rejected guard can change previously tested frame values or mutate
+    /// a slot through an alias. The saved subject and its length remain stable.
+    fn guard_effects(
+        &self,
+        (statements, expressions): (usize, usize),
+        coverage: &mut Coverage,
+        subject: &mut Option<Symbol>,
+    ) {
+        let mut slots_changed = self
+            .nodes
+            .expressions()
+            .skip(expressions)
+            .any(|fact| matches!(fact.kind, E::Call { .. } | E::Place(Place::Property { .. })));
+        for statement in self.nodes.statements().skip(statements) {
+            let Statement::Assignment { target, .. } = statement else {
+                continue;
+            };
+            let target = &self.nodes[*target];
+            if matches!(target.kind, E::Place(Place::Element { .. })) {
+                slots_changed = true;
+            }
+            if let E::Place(Place::Frame) = target.kind
+                && let Some(binding) = &target.binding
+                && let Some(at) = binding.definition
+            {
+                if subject.as_ref() == Some(&binding.symbol) {
+                    *subject = None;
+                }
+                coverage.seen.remove(&Pattern::Frame(at));
+                coverage.arrays.retain(|(shape, _)| !shape.depends_on(at));
+            }
+        }
+        if slots_changed {
+            coverage.arrays.retain(|(shape, _)| !shape.constrained());
+        }
+    }
+
+    /// Allocate each binding once. A successful alternative writes its values
+    /// in source order, even when their names occur in a different order.
+    fn alternative_captures(
+        &mut self,
+        tests: &mut [ExprId],
+        groups: &[Bindings<'_>],
+        start: usize,
+        at: SourceSpan,
+    ) -> ExprId {
+        let mut targets = HashMap::new();
+        let mut declarations = Block::new();
+        for &(name, value) in &groups[0] {
+            let ty = self.ty(value);
+            let declaration = self.declare_capture(name, ty.clone(), start);
+            let target = self.push(
+                declaration.span,
+                ty,
+                E::Place(Place::Frame),
+                Some(Binding {
+                    name: reference(self.file, name),
+                    symbol: declaration.symbol.clone(),
+                    definition: Some(declaration.span),
+                }),
+            );
+            targets.insert(&name.text, target);
+            declarations.push(self.nodes.push_stmt(Statement::Variable {
+                declaration,
+                value: None,
+            }));
+        }
+        for (test, group) in tests.iter_mut().zip(groups) {
+            let site = self.nodes[*test].span;
+            let mut stores = Block::new();
+            for &(name, value) in group {
+                let Some(&target) = targets.get(&name.text) else {
+                    continue;
+                };
+                let declaration = &self.nodes[target];
+                if self.ty(value) != declaration.ty {
+                    continue;
+                }
+                let span = self.at(name.range);
+                if span != declaration.span {
+                    let binding = declaration.binding.as_ref().expect("declared capture");
+                    self.facts.record(
+                        span,
+                        binding.symbol.clone(),
+                        declaration.ty.clone(),
+                        binding.definition,
+                        true,
+                    );
+                }
+                stores.push(self.nodes.push_stmt(Statement::Assignment {
+                    span,
+                    target,
+                    value,
+                    compound: None,
+                }));
+            }
+            if stores.len() != targets.len() || stores.len() != group.len() {
+                self.facts.error(
+                    site,
+                    "reed.alternative-binding",
+                    "each alternative must bind the same names with matching types",
+                );
+                continue;
+            }
+            let success = self.literal(site, "true".into());
+            let capture = self.push(
+                site,
+                Type::Bool,
+                E::Block {
+                    statements: stores,
+                    tail: Some(success),
+                },
+                None,
+            );
+            *test = self.bool_binary(site, Op::And, *test, capture);
+        }
+        let selected = self.pattern_tests(Op::Or, tests);
+        self.push(
+            at,
+            Type::Bool,
+            E::Block {
+                statements: declarations,
+                tail: Some(selected),
+            },
+            None,
+        )
     }
 
     fn cover_array(&mut self, shape: ArrayShape, at: SourceSpan, coverage: &mut Coverage) {

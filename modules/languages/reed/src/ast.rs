@@ -176,7 +176,11 @@ pub enum StmtKind {
         binding: Binding,
     },
     LetElse {
-        bindings: Vec<ConditionalBinding>,
+        bindings: Vec<ConditionClause>,
+        otherwise: Block,
+    },
+    Guard {
+        clauses: Vec<ConditionClause>,
         otherwise: Block,
     },
     Assign {
@@ -192,14 +196,21 @@ pub enum StmtKind {
         body: Block,
     },
     For {
-        index: Option<Name>,
-        item: Name,
+        binding: ForBinding,
         iterable: Expr,
         body: Block,
     },
     Break,
     Continue,
     Expr(Expr),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ForBinding {
+    pub index: Option<Name>,
+    pub item: Name,
+    /// A conditional element binding skips empty object slots.
+    pub skip_none: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -227,8 +238,8 @@ pub struct ArrayPattern {
 pub enum ArraySlot {
     Binding(Name),
     Ignore(TextRange),
-    /// A bare identifier always binds. Parentheses select a named constant.
-    Constant(Expr),
+    /// A bare identifier binds. Parentheses select an existing value.
+    Value(Expr),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -238,21 +249,18 @@ pub enum Pattern {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConditionalBinding {
-    pub pattern: Pattern,
+pub struct ConditionClause {
+    /// A missing pattern tests the expression as a Bool.
+    pub pattern: Option<Pattern>,
     pub value: Expr,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum IfCondition {
-    Expression(Expr),
-    Bindings(Vec<ConditionalBinding>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MatchArm {
     /// A standalone wildcard has no tests. Other alternatives retain source order.
     pub patterns: Vec<MatchPattern>,
+    /// Runs after the first matching alternative and can see its captures.
+    pub guard: Option<Expr>,
     /// An unbraced expression is the tail of a single-expression block.
     pub body: Block,
     pub range: TextRange,
@@ -297,6 +305,7 @@ pub enum ExprKind {
     Index {
         receiver: Box<Expr>,
         index: Box<Expr>,
+        safe: bool,
     },
     Call {
         callee: Box<Expr>,
@@ -316,7 +325,7 @@ pub enum ExprKind {
         arms: Vec<MatchArm>,
     },
     If {
-        condition: Box<IfCondition>,
+        condition: Vec<ConditionClause>,
         then_branch: Block,
         else_branch: Option<Box<Expr>>,
     },

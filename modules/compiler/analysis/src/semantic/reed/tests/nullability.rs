@@ -3,6 +3,63 @@ use folio_format_declarations::{DeclarationBundle, decode};
 use super::{codes, edit, host, valid};
 
 #[test]
+fn safe_index_handles_missing_arrays_bounds_and_empty_slots() {
+    let code = r#"script Actor;
+        fn Level(): Int => 1;
+        fn Find(slots: Actor[]?, i: Int): Actor? => slots?[i];
+        fn First(slots: Actor[]): Actor => slots?[0] ?? self;
+        fn Score(slots: Actor[]?, i: Int): Int => slots?[i]?.Level() ?? 0;
+        fn Count(scores: Int[]?, i: Int): Int => scores?[i] ?? -1;
+        fn Label(names: String[]): String => names?[-1] ?? "Empty";
+        fn Visit(slots: Actor[]?) {
+            let actor = slots?[0] else return;
+            actor.Level();
+        }"#;
+    valid(&host(&[code]).view());
+    for (body, error) in [
+        ("let n = nums?[0];", "reed.safe-value"),
+        ("nums?[0] = 1;", "reed.not-assignable"),
+        ("items?[0] ??= self;", "reed.not-assignable"),
+        ("let n = nums?[false] ?? 0;", "reed.type-mismatch"),
+        ("let n = self?[0];", "reed.array-required"),
+        ("let n = nums[0];", "reed.nullable-receiver"),
+        ("let a: S = items?[0];", "reed.type-mismatch"),
+    ] {
+        let text = format!("script S; fn Use(items: S[], nums: Int[]?) {{ {body} }}");
+        let diagnostics = codes(&host(&[&text]).view(), 0);
+        assert!(
+            diagnostics.iter().any(|code| code == error),
+            "{text}: {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn safe_index_joins_only_reachable_subscript_and_default_writes() {
+    let check = |body: &str| {
+        let text =
+            format!("script S; fn Use(xs: Int[], maybe: Int[]?): Int {{ var i: Int; {body} i }}");
+        codes(&host(&[&text]).view(), 0)
+    };
+    assert_eq!(
+        check("let n = xs?[{ i = 1; 0 }] ?? i;"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        check("let n = maybe?[{ i = 1; 0 }] ?? { return -1; };"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        check("let n = maybe?[{ i = 1; 0 }] ?? 0;"),
+        ["reed.uninitialized"]
+    );
+    assert_eq!(
+        check("let n = xs?[0] ?? { i = 1; 0 };"),
+        ["reed.uninitialized"]
+    );
+}
+
+#[test]
 fn coalescing_assignment_checks_storage_and_merges_the_skipped_path() {
     let code = "script Cache;
         property Item: Cache?;

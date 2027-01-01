@@ -98,10 +98,11 @@ impl Binder<'_> {
                 return self.local_statement(stmt, name, binding, statements);
             },
             ast::StmtKind::LetElse {
-                bindings,
+                bindings: clauses,
                 otherwise,
-            } => {
-                return self.let_else(at, bindings, otherwise, statements);
+            }
+            | ast::StmtKind::Guard { clauses, otherwise } => {
+                return self.guard(stmt, clauses, otherwise, statements);
             },
             ast::StmtKind::Assign {
                 target,
@@ -111,12 +112,11 @@ impl Binder<'_> {
             } => self.assignment(stmt, target, op, self.at(*op_range), value, statements),
             ast::StmtKind::While { condition, body } => self.while_loop(at, condition, body),
             ast::StmtKind::For {
-                index,
-                item,
+                binding,
                 iterable,
                 body,
             } => {
-                return self.for_loop(at, index.as_ref(), item, iterable, body, statements);
+                return self.for_loop(at, binding, iterable, body, statements);
             },
             ast::StmtKind::Break | ast::StmtKind::Continue => {
                 self.loop_transfer(at, matches!(stmt.kind, ast::StmtKind::Break))
