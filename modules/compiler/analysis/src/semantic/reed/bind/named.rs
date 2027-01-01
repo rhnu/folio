@@ -4,7 +4,7 @@ use folio_hir::{Argument, CallTarget, Dispatch, NameRef, StmtId};
 
 use super::{
     Binder, Binding, E, Entry, ExprId, Op, ParameterDefault, SourceSpan, Symbol, Type, assignable,
-    ast, constants, display, nullable, places::Access,
+    ast, constants, control::Condition, display, nullable, places::Access,
 };
 
 impl Binder<'_> {
@@ -100,8 +100,9 @@ impl Binder<'_> {
         if matches!(ty, Type::Error) || matches!(other, Type::Error) {
             return self.missing(at);
         }
-        if op == "in" && !matches!(other, Type::Enum { flags: true, .. }) {
-            return self.membership(lhs, rhs, &other, site, at);
+        let membership = matches!(op, "in" | "!in");
+        if membership && !matches!(other, Type::Enum { flags: true, .. }) {
+            return self.membership(lhs, rhs, &other, op == "!in", site, at);
         }
         if ty != other || !matches!(ty, Type::Enum { flags: true, .. }) {
             return self.error(
@@ -117,7 +118,7 @@ impl Binder<'_> {
         if let (E::Literal(a), E::Literal(b)) = (&self.nodes[lhs].kind, &self.nodes[rhs].kind)
             && let Some(value) = constants::combine_flags(a, op, b)
         {
-            let result = if op == "in" { Type::Bool } else { ty };
+            let result = if membership { Type::Bool } else { ty };
             return self.push(at, result, E::Literal(value), None);
         }
         if !self.world.reed.skse {
@@ -140,14 +141,14 @@ impl Binder<'_> {
         };
         self.coerce(lhs, &Type::Int);
         self.coerce(rhs, &Type::Int);
-        if op == "in" {
+        if membership {
             let (store, bits) = self.needle(lhs);
             let common = self.sdk_call(api, None, [bits, rhs], site);
             let test = self.push(
                 at,
                 Type::Bool,
                 E::Binary {
-                    operator: Op::Equal.at(site),
+                    operator: if op == "in" { Op::Equal } else { Op::NotEqual }.at(site),
                     left: common,
                     right: bits,
                 },
@@ -160,7 +161,7 @@ impl Binder<'_> {
     }
 
     // A method evaluates its receiver first, but in 'item in collection' the
-    // item comes first. A flags test also reads that operand twice.
+    // item comes first. Flags and range tests also read that operand twice.
     fn needle(&mut self, value: ExprId) -> (Option<StmtId>, ExprId) {
         if matches!(self.nodes[value].kind, E::Literal(_)) {
             return (None, value);
@@ -180,11 +181,75 @@ impl Binder<'_> {
         store.map_or(test, |stmt| self.saved_test(stmt, test))
     }
 
+    /// The lower bound is required, but the upper bound runs only if the
+    /// item reaches the lower bound. Its writes are certain only on a hit.
+    pub(super) fn range_membership(
+        &mut self,
+        item: &ast::Expr,
+        start: &ast::Expr,
+        end: &ast::Expr,
+        inclusive: bool,
+        negated: bool,
+        at: SourceSpan,
+    ) -> Condition {
+        let item = self.expr(item);
+        self.coerce(item, &Type::Int);
+        let start = self.expr(start);
+        self.coerce(start, &Type::Int);
+        let skipped = self.flow.clone();
+        let end = self.expr(end);
+        self.coerce(end, &Type::Int);
+        if self.exits(end) {
+            self.flow = skipped.clone();
+        }
+        let hit = self.flow.clone();
+        let mut miss = skipped;
+        miss.intersect(&hit);
+        if self.exits(item) || self.exits(start) {
+            return Condition {
+                value: self.bool_binary(at, Op::GreaterEqual, item, start),
+                yes: hit,
+                no: miss,
+            };
+        }
+        let (store, item) = self.needle(item);
+        let (low, high, join, yes, no) = if negated {
+            (
+                Op::Less,
+                if inclusive {
+                    Op::Greater
+                } else {
+                    Op::GreaterEqual
+                },
+                Op::Or,
+                miss,
+                hit,
+            )
+        } else {
+            (
+                Op::GreaterEqual,
+                if inclusive { Op::LessEqual } else { Op::Less },
+                Op::And,
+                hit,
+                miss,
+            )
+        };
+        let lower = self.bool_binary(self.nodes[start].span, low, item, start);
+        let upper = self.bool_binary(self.nodes[end].span, high, item, end);
+        let test = self.bool_binary(at, join, lower, upper);
+        Condition {
+            value: self.finish_membership(store, test),
+            yes,
+            no,
+        }
+    }
+
     fn membership(
         &mut self,
         lhs: ExprId,
         rhs: ExprId,
         collection: &Type,
+        negated: bool,
         site: SourceSpan,
         at: SourceSpan,
     ) -> ExprId {
@@ -221,7 +286,7 @@ impl Binder<'_> {
                 at,
                 Type::Bool,
                 E::Binary {
-                    operator: Op::GreaterEqual.at(site),
+                    operator: if negated { Op::Less } else { Op::GreaterEqual }.at(site),
                     left: found,
                     right: zero,
                 },
@@ -234,7 +299,7 @@ impl Binder<'_> {
                 site,
                 "reed.membership-type",
                 format!(
-                    "in requires an array, FormList or flags value, found {}",
+                    "membership requires an array, FormList, flags value or integer range, found {}",
                     display(collection)
                 ),
             );
@@ -256,6 +321,19 @@ impl Binder<'_> {
         self.coerce(lhs, &api.info.parameters[0].1);
         let (store, item) = self.needle(lhs);
         let test = self.sdk_call(api, Some(rhs), [item], at);
+        let test = if negated {
+            self.push(
+                at,
+                Type::Bool,
+                E::Unary {
+                    operator: folio_hir::UnaryOperator::Not,
+                    operand: test,
+                },
+                None,
+            )
+        } else {
+            test
+        };
         self.finish_membership(store, test)
     }
 

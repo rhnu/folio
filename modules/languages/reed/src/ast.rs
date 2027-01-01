@@ -46,6 +46,8 @@ impl Modifiers {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Import {
+    /// Expose the named function only through receiver syntax.
+    pub extension: bool,
     pub path: Vec<Name>,
     pub alias: Option<Name>,
     /// Grouped imports share the same owner span. Each member's range covers
@@ -172,11 +174,9 @@ pub enum StmtKind {
     Local {
         name: Name,
         binding: Binding,
-        otherwise: Option<Block>,
     },
-    Destructure {
-        pattern: ArrayPattern,
-        value: Expr,
+    LetElse {
+        bindings: Vec<ConditionalBinding>,
         otherwise: Block,
     },
     Assign {
@@ -233,14 +233,20 @@ pub enum ArraySlot {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Pattern {
-    Name(Name),
+    Name { name: Name, ty: Option<TypeRef> },
     Array(ArrayPattern),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct IfCondition {
-    pub pattern: Option<Pattern>,
+pub struct ConditionalBinding {
+    pub pattern: Pattern,
     pub value: Expr,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IfCondition {
+    Expression(Expr),
+    Bindings(Vec<ConditionalBinding>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -271,6 +277,7 @@ pub enum ExprKind {
     Range {
         start: Box<Expr>,
         end: Box<Expr>,
+        inclusive: bool,
     },
     Unary {
         op: String,

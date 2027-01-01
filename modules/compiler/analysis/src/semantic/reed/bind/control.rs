@@ -4,7 +4,7 @@ use folio_hir::StmtId;
 
 use super::{
     Binder, Binding, DeclarationFact, E, ExprId, NameRef, Op, Place, SourceSpan, Statement, Symbol,
-    TextRange, Type, ast, base, display, nullable, places::Access, types,
+    TextRange, Type, ast, base, display, nullable, patterns::Success, places::Access, types,
 };
 
 #[derive(Clone, Copy)]
@@ -51,9 +51,22 @@ impl Binder<'_> {
         at: SourceSpan,
         expected: Option<&Type>,
     ) -> ExprId {
-        let (test, bindings) = self.if_condition(condition);
+        let mut outer = None;
+        let (test, passed) = match condition {
+            ast::IfCondition::Expression(expr) => (self.condition(expr), Success::Bind(Vec::new())),
+            ast::IfCondition::Bindings(clauses) => {
+                outer = (clauses.len() > 1).then(|| self.locals.clone());
+                self.binding_tests(clauses, yes.range)
+            },
+        };
         self.flow = test.yes;
-        let then_branch = self.block_with_bindings(yes, expected, &bindings);
+        let then_branch = match passed {
+            Success::Bind(bindings) => self.block_with_bindings(yes, expected, &bindings),
+            Success::Exit(exit) => exit,
+        };
+        if let Some(locals) = outer {
+            self.locals = locals;
+        }
         let yes_flow = std::mem::replace(&mut self.flow, test.no);
         let else_branch = no.map(|expr| self.expr_expected(expr, expected));
         let yes_ty = self.ty(then_branch);
@@ -132,11 +145,10 @@ impl Binder<'_> {
             op_range,
             right,
         } = &expr.kind
-            && matches!(op.as_str(), "&&" | "||")
+            && let Some(test) =
+                self.binary_condition(left, op, self.at(*op_range), right, self.at(expr.range))
         {
-            let token = self.at(*op_range);
-            let operator = if op == "&&" { Op::And } else { Op::Or };
-            return self.logical(left, operator, token, right, self.at(expr.range));
+            return test;
         }
         let value = self.expr(expr);
         self.coerce(value, &Type::Bool);
@@ -174,7 +186,32 @@ impl Binder<'_> {
         result
     }
 
-    pub(super) fn logical(
+    /// Branching operators preserve separate flow facts in conditions. In a
+    /// value context their continuing paths join after the expression.
+    pub(super) fn binary_condition(
+        &mut self,
+        left: &ast::Expr,
+        op: &str,
+        token: SourceSpan,
+        right: &ast::Expr,
+        at: SourceSpan,
+    ) -> Option<Condition> {
+        match (op, &right.kind) {
+            ("&&", _) => Some(self.logical(left, Op::And, token, right, at)),
+            ("||", _) => Some(self.logical(left, Op::Or, token, right, at)),
+            (
+                "in" | "!in",
+                ast::ExprKind::Range {
+                    start,
+                    end,
+                    inclusive,
+                },
+            ) => Some(self.range_membership(left, start, end, *inclusive, op == "!in", at)),
+            _ => None,
+        }
+    }
+
+    fn logical(
         &mut self,
         left: &ast::Expr,
         op: Op,
@@ -325,33 +362,6 @@ impl Binder<'_> {
             },
             None,
         )
-    }
-
-    pub(super) fn unwrap_or_exit(&mut self, value: ExprId, otherwise: &ast::Block) -> ExprId {
-        let at = self.nodes[value].span;
-        if self.exits(value) {
-            return value;
-        }
-        let snapshot = self.snapshot(value);
-        let no = self.failure_block(otherwise);
-        let Some((store, test, present)) = snapshot else {
-            return self.missing(at);
-        };
-        self.guarded(at, store, test, present, Some(no), self.ty(present))
-    }
-
-    pub(super) fn failure_block(&mut self, otherwise: &ast::Block) -> ExprId {
-        let before = self.flow.clone();
-        let no = self.block(otherwise);
-        self.flow = before;
-        if self.ty(no) != Type::Never {
-            self.facts.error(
-                self.at(otherwise.range),
-                "reed.let-else-exit",
-                "the else block of let must exit on every path",
-            );
-        }
-        no
     }
 
     pub(super) fn coalesce(

@@ -94,19 +94,14 @@ impl Binder<'_> {
                 }
                 Statement::Return { span: at, value }
             },
-            ast::StmtKind::Local {
-                name,
-                binding,
-                otherwise,
-            } => {
-                return self.local_statement(stmt, name, binding, otherwise.as_ref(), statements);
+            ast::StmtKind::Local { name, binding } => {
+                return self.local_statement(stmt, name, binding, statements);
             },
-            ast::StmtKind::Destructure {
-                pattern,
-                value,
+            ast::StmtKind::LetElse {
+                bindings,
                 otherwise,
             } => {
-                return self.destructure(at, pattern, value, otherwise, statements);
+                return self.let_else(at, bindings, otherwise, statements);
             },
             ast::StmtKind::Assign {
                 target,
@@ -171,7 +166,6 @@ impl Binder<'_> {
         stmt: &ast::Stmt,
         name: &ast::Name,
         binding: &ast::Binding,
-        otherwise: Option<&ast::Block>,
         statements: &mut Block,
     ) -> bool {
         let at = self.at(name.range);
@@ -197,16 +191,11 @@ impl Binder<'_> {
                     );
                 }
             } else {
-                let initial = self.expr_expected(expr, declared.as_ref());
-                let id = if let Some(block) = otherwise {
-                    self.unwrap_or_exit(initial, block)
-                } else {
-                    initial
-                };
+                let id = self.expr_expected(expr, declared.as_ref());
                 inferred = Some(self.ty(id));
                 value = Some(id);
             }
-        } else if !mutable || otherwise.is_some() {
+        } else if !mutable {
             self.facts.error(
                 at,
                 "reed.initializer-required",
@@ -288,6 +277,9 @@ impl Binder<'_> {
             },
         );
         let ty = self.ty(place);
+        if op == "??=" && !self.exits(place) {
+            return self.assign_if_absent(place, operator, expr, self.at(stmt.range), statements);
+        }
         let value = self.expr_expected(expr, Some(&ty));
         // A diverging receiver has no address. Its evaluation still happens
         // before the index and the right hand side.
@@ -295,7 +287,9 @@ impl Binder<'_> {
             return Statement::Expression(place);
         }
         let value = if matches!(symbol, "|" | "&") {
-            let old = self.read_for_update(place, statements);
+            self.capture_address(place, statements);
+            let (store, old) = self.save(place, "flags");
+            statements.push(store);
             self.set_operation(old, symbol, operator, value, self.at(stmt.range))
         } else {
             self.coerce(value, &ty);
@@ -328,9 +322,93 @@ impl Binder<'_> {
         }
     }
 
-    // Dynamic flags use an SDK call, so capture the address and current value
-    // before its right operand can change the target or its receiver.
-    fn read_for_update(&mut self, target: ExprId, statements: &mut Block) -> ExprId {
+    fn assign_if_absent(
+        &mut self,
+        target: ExprId,
+        operator: super::SourceSpan,
+        expr: &ast::Expr,
+        at: super::SourceSpan,
+        statements: &mut Block,
+    ) -> Statement {
+        let ty = self.ty(target);
+        if !matches!(ty, Type::Nullable(_) | Type::Error) {
+            self.facts.error(
+                operator,
+                "reed.expected-nullable",
+                format!("??= requires nullable storage, found {}", display(&ty)),
+            );
+        }
+        self.capture_address(target, statements);
+        // The comparison reads the place once. The assignment only needs its
+        // address, and neither the fallback nor the setter runs on a hit.
+        let none = self.literal(operator, "none".into());
+        let condition = self.bool_binary(operator, super::Op::Equal, target, none);
+        let mut skip = self.flow.clone();
+        let local = self.nodes[target]
+            .binding
+            .as_ref()
+            .filter(|_| matches!(self.nodes[target].kind, E::Place(Place::Frame)))
+            .map(|binding| binding.symbol.clone());
+        let already_present = local
+            .as_ref()
+            .is_some_and(|symbol| self.flow.present.contains(symbol));
+        if let Some(symbol) = &local {
+            skip.present.insert(symbol.clone());
+            self.flow.present.remove(symbol);
+        }
+        let value = self.expr_expected(expr, Some(&ty));
+        let present = matches!(self.ty(value), Type::Script(_) | Type::Array(_));
+        self.coerce(value, &ty);
+        if let Some(symbol) = local {
+            if let Some(writes) = &mut self.deferred_writes {
+                writes.insert(symbol.clone());
+            }
+            if present {
+                self.flow.present.insert(symbol);
+            } else {
+                self.flow.present.remove(&symbol);
+            }
+        }
+        if self.exits(value) || already_present {
+            self.flow = skip;
+        } else {
+            self.flow.intersect(&skip);
+        }
+        let write = self.nodes.push_stmt(Statement::Assignment {
+            span: at,
+            target,
+            value,
+            compound: None,
+        });
+        let then_branch = self.push(
+            at,
+            if self.exits(value) {
+                Type::Never
+            } else {
+                Type::Void
+            },
+            E::Block {
+                statements: vec![write],
+                tail: None,
+            },
+            None,
+        );
+        Statement::Expression(self.push(
+            at,
+            Type::Void,
+            E::If {
+                condition,
+                then_branch,
+                else_if: Vec::new(),
+                else_branch: None,
+            },
+            None,
+        ))
+    }
+
+    // Freeze the address before a conditional or SDK-based update can change
+    // the receiver, array or index. The read and write use the same place.
+    fn capture_address(&mut self, target: ExprId, statements: &mut Block) {
         let mut capture = |this: &mut Self, value, name| {
             let (store, saved) = this.save(value, name);
             statements.push(store);
@@ -352,6 +430,5 @@ impl Binder<'_> {
             },
             _ => {},
         }
-        capture(self, target, "flags")
     }
 }

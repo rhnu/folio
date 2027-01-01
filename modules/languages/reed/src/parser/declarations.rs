@@ -116,6 +116,17 @@ impl Parser<'_> {
         let start = self.start();
         self.begin(K::ImportDecl);
         self.bump();
+        // Contextual so an owner named `extension` can still be imported.
+        let extension = self.text() == "extension"
+            && self
+                .significant()
+                .nth(1)
+                .is_some_and(|t| t.kind == K::Ident && t.text(self.source) != "as");
+        if extension {
+            self.begin(K::ExtensionModifier);
+            self.bump();
+            self.finish();
+        }
         let owner = self.name("expected an import path");
         let qualified = self.eat(K::Dot);
         if qualified && self.at(K::LBrace) {
@@ -127,6 +138,7 @@ impl Parser<'_> {
                 let alias = self.import_alias();
                 if !member.text.is_empty() {
                     imports.push(Import {
+                        extension,
                         path: vec![owner.clone(), member],
                         alias,
                         range: self.range(start),
@@ -150,6 +162,7 @@ impl Parser<'_> {
             let alias = self.import_alias();
             self.expect(K::Semicolon, "expected ';' after import");
             imports.push(Import {
+                extension,
                 path,
                 alias,
                 range: self.range(start),

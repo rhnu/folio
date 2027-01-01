@@ -50,7 +50,7 @@ pub(super) fn check_type(
                 facts.reference(at, &entry);
                 entry.info.ty
             } else {
-                let name = match scope.imports.get(text) {
+                let name = match scope.imports.ordinary.get(text) {
                     Some(Import::Owner(owner)) => owner,
                     _ => text,
                 };

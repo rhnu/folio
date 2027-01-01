@@ -2,6 +2,48 @@ use folio_format_declarations::{DeclarationBundle, decode};
 
 use super::{codes, edit, host, valid};
 
+#[test]
+fn coalescing_assignment_checks_storage_and_merges_the_skipped_path() {
+    let code = "script Cache;
+        property Item: Cache?;
+        var array: Cache[]?;
+        fn Ready();
+        fn Get(other: Cache, arg: Cache?): Cache {
+            var local = arg;
+            local ??= other;
+            local.Ready();
+            other.Item ??= arg;
+            array ??= new Cache[2];
+            let slots = array else return local;
+            slots[0] ??= other;
+            var guarded = arg;
+            guarded ??= { return local; };
+            guarded
+        }";
+    valid(&host(&[code]).view());
+    for (body, error) in [
+        ("var x: Cache?; x ??= self;", "reed.uninitialized"),
+        ("let x = arg; x ??= self;", "reed.immutable"),
+        ("var x = 0; x ??= 1;", "reed.expected-nullable"),
+        ("var x = arg; x ??= 1;", "reed.type-mismatch"),
+        (
+            "var x = arg; x ??= arg; x.Ready();",
+            "reed.nullable-receiver",
+        ),
+        (
+            "var n: Int; var x = arg; x ??= { n = 1; self }; n;",
+            "reed.uninitialized",
+        ),
+        (
+            "var x = arg; var y = arg; if y != none { x ??= { y = none; self }; y.Ready(); }",
+            "reed.nullable-receiver",
+        ),
+    ] {
+        let code = format!("script Cache; fn Ready(); fn Use(arg: Cache?) {{ {body} }}");
+        assert_eq!(codes(&host(&[&code]).view(), 0), [error], "{body}");
+    }
+}
+
 fn sdk() -> DeclarationBundle {
     decode(br#"{
         "format":"folio-declarations","schema":2,"profile":"papyrus-skyrim","origin":{"source":"test"},

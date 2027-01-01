@@ -28,6 +28,24 @@ fn names(view: &AnalysisView, file: FileId, byte: usize, prefix: &str) -> Vec<St
 }
 
 #[test]
+fn conditional_names_complete_only_after_their_test_and_outside_shared_failure() {
+    let source = "script S; fn Read(arg: S?) {
+        let top = arg, tail = arg else { return; };
+        if let hit = arg, leaf = arg { hit; } else { top; }
+        tail;
+    }";
+    let facts = view(&[source]);
+    let at =
+        |needle: &str, prefix: &str| names(&facts, FileId(0), source.find(needle).unwrap(), prefix);
+    assert_eq!(at("arg else", "t"), ["top"]);
+    assert_eq!(at("return;", "t"), Vec::<String>::new());
+    assert_eq!(at("arg { hit", "h"), ["hit"]);
+    assert_eq!(at("hit;", "l"), ["leaf"]);
+    assert_eq!(at("top;", "h"), Vec::<String>::new());
+    assert_eq!(at("tail;", "t"), ["tail", "top"]);
+}
+
+#[test]
 fn owner_and_member_aliases_stay_in_the_importing_fragment() {
     let module = "module Tools; pub fn Add(x: Int): Int => x + 1; fn Hidden(): Int => 0;";
     let parts = "script S { import Tools as T; import Tools.Add as Increment; fn A() { T.Add(1); Increment(1); } } impl S { fn B() { Increment(2); } }";

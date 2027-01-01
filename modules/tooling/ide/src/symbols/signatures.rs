@@ -175,7 +175,8 @@ pub fn signature_help(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<S
             .then_some((body, fact, target))
     })?;
     let (member, arguments) = MemberIndex::new(&script).call(&view.analysis, body, call)?;
-    let active_parameter = active_parameter(site.argument, arguments, member.parameters.len());
+    let index = site.argument + usize::from(super::extension_call(body, call));
+    let active_parameter = active_parameter(index, arguments, member.parameters.len());
     let mut hover = if let Symbol::Intrinsic { name } = &member.symbol {
         presentation::intrinsic_in(name, intrinsic_receiver(body, &target.dispatch), language)
     } else {

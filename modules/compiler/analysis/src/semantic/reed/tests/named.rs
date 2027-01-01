@@ -164,6 +164,70 @@ fn membership_checks_the_container_and_the_selected_form_list_declaration() {
 }
 
 #[test]
+fn ranges_and_negated_masks_fold_at_their_boundaries() {
+    for (expression, expected) in [
+        ("-1 in -1..0", true),
+        ("4 in 0..Limit", false),
+        ("4 !in 0..Limit", true),
+        ("4 !in 0..=Limit", false),
+        ("4 in Limit..=Limit", true),
+        ("4 in Limit..=0", false),
+        ("2147483647 in -2147483648..=2147483647", true),
+        ("Tag.Empty !in Tag.Hand", false),
+        ("Tag.Hand | Tag.Foot !in Tag.Hand", true),
+    ] {
+        let source = format!(
+            "script S;
+            flags Tag: Int {{ Empty = 0, Hand = 1, Foot = 2 }}
+            const Found = {expression};
+            const Limit = 4;
+            fn Read(): Bool => Found;"
+        );
+        let view = host(&[&source]).view();
+        valid(&view);
+        let script = view.script("S").unwrap();
+        let (_, result) = script
+            .expression_at(FileId(0), source.rfind("Found").unwrap())
+            .unwrap();
+        assert!(
+            matches!(&result.kind, ExpressionKind::Literal(c) if c.value() == Some(&ConstantValue::Bool(expected))),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn negated_membership_uses_the_same_collection_contracts() {
+    let source = "script Search;
+        flags Tag: Int { Hand = 1 }
+        fn Check(items: Form[], forms: FormList, spell: Spell?, active: Tag): Bool =>
+            none !in items && spell !in forms && Tag.Hand !in active;";
+    let mut analysis = host(&[source, FORM, SPELL, LIST, MATH]);
+    assert_eq!(codes(&analysis.view(), 0), ["reed.skse-disabled"]);
+    analysis.set_reed_skse(true);
+    valid(&analysis.view());
+}
+
+#[test]
+fn range_membership_guarantees_upper_bound_writes_only_on_a_hit() {
+    let source = "script Ranges;
+        fn Check(i: Int): Int {
+            var low: Int;
+            var high: Int;
+            if i !in { low = 0; low }..={ high = 5; high } { return low; }
+            high
+        }
+        fn Early(i: Int): Bool => i in 0..{ return false; };";
+    valid(&host(&[source]).view());
+    let invalid = source.replace("i !in", "i in");
+    assert_eq!(codes(&host(&[&invalid]).view(), 0), ["reed.uninitialized"]);
+    for condition in ["1.0 in 0..3", "0 !in false..=1", "0 in 0..2.5"] {
+        let source = format!("script S; fn Check(): Bool => {condition};");
+        assert_eq!(codes(&host(&[&source]).view(), 0), ["reed.type-mismatch"]);
+    }
+}
+
+#[test]
 fn masks_test_all_requested_bits_and_only_runtime_operations_require_skse() {
     let source = "script Bits;
         flags Tag: Int { Empty = 0, Hand = 1, Foot = 2 }

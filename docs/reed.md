@@ -235,8 +235,8 @@ fn Fill(values: Int[], limit: Int) {
 
 - Use `for value in items` for elements or `for (index, value) in items` for zero-based indices and elements. Loop bindings are immutable and visible only inside the body. Object slots remain nullable. Check an absent array before iteration.
 - Reed evaluates the array expression and length once. Each iteration reads the current slot of that array. Writes through aliases to later slots are visible. Reassigning the original variable does not redirect the loop.
-- `for i in start..end` evaluates both `Int` bounds once, from left to right. It includes `start`, excludes `end`, and skips the body if `start >= end`.
-- Use `items.Reversed()` or `(start..end).Reversed()` as the loop source to visit the same indices in reverse order. This preserves array indices and allocates no reversed copy. Ranges and this use of `.Reversed()` are confined to a `for` header. A script method named `Reversed` remains an ordinary method call.
+- `for i in start..end` evaluates both `Int` bounds once, from left to right. It includes `start`, excludes `end`, and skips the body if `start >= end`. Use `start..=end` to include both bounds. Equal bounds give one iteration in a closed range. Descending bounds give no iterations.
+- Use `items.Reversed()`, `(start..end).Reversed()` or `(start..=end).Reversed()` as the loop source to visit the same indices in reverse order. This preserves array indices and allocates no reversed copy. This use of `.Reversed()` is confined to a `for` header. A script method named `Reversed` remains an ordinary method call.
 - Inside a `for` or `while` body, `break;` leaves the innermost loop and `continue;` starts its next iteration. Either can exit a `let ... else` guard. The words `for`, `in`, `break` and `continue` are reserved.
 
 ### Match and enumerations
@@ -312,13 +312,17 @@ Folio folds constant masks and membership tests without an SDK. Runtime masks re
 
 ### Membership
 
-`item in collection` produces a `Bool`. Each operand runs once, from left to right. Check a nullable collection before using it. The operation shares the precedence of equality.
+`item in collection` produces a `Bool`. Use `item !in collection` to negate the same test. Write `!in` as one token. Each operand runs once, from left to right. Check a nullable collection before using it. Both operators share the precedence of equality.
 
 | Example | Meaning |
 | --- | --- |
 | `none in actors` | An object array has an empty slot. The array search starts at index zero and succeeds when `Find` returns a nonnegative index. Use `Find` or `RFind` directly when the index matters. |
 | `spell in allowed` | For a `FormList`, call the selected CK instance method `allowed.HasForm(spell)`. The item must be assignable to `Form?`. |
 | `Both in mask` | The two operands share a flags type. All bits in `Both` must be present in `mask`. A zero mask on the left always matches. |
+| `index !in 0..items.Length` | The index is negative or at least the array length. |
+| `level in 1..=10` | The level is between 1 and 10, inclusive. |
+
+An integer range can appear in a [loop](#iteration) or on the right of a membership test. It allocates no object. Membership evaluates the item first, then the lower bound. If the item is below that bound, the upper bound is skipped for both operators. Otherwise the upper bound runs once. Parenthesize an endpoint that needs a fallback, as in `index in 0..(items?.Length ?? 0)`.
 
 ### Typed form references
 
@@ -359,15 +363,39 @@ script StorageReader {
 
 A safe access evaluates its receiver once. A missing receiver skips the arguments as well as the call. Use `??` to supply a default. Only references and arrays can carry `none` on this target. Supply the default immediately when using the scalar result of a safe access. A call whose result is discarded needs no default.
 
+Use `??=` to fill a nullable variable, property or object array slot only when it holds `none`. The target must be readable and writable. Its receiver, index and current value are evaluated once. A present value skips both the fallback and the write. The operation is not atomic. If the fallback can return `none`, the stored result can still be absent.
+
+```text
+script PartyCache;
+
+var cachedPlayer: Actor?;
+
+fn Fill(slots: Actor[], index: Int) {
+    if index !in 0..slots.Length { return; }
+    cachedPlayer ??= Game.GetPlayer();
+    slots[index] ??= cachedPlayer;
+}
+```
+
 ### Conditional bindings and array patterns
 
 Use `if let` when both paths can continue. A single name tests a nullable reference and binds its present value only in the success block. The initializer runs once. You can chain `else if let` or return a value from the branches.
+
+Separate bindings with commas after a single `let` or `if let`. Each initializer runs at most once, from left to right. A successful binding is visible to later initializers. The first absent reference or failed pattern skips the remaining initializers and takes the common failure path. That path sees the outer scope. Names must be distinct within the list. A declaration with more than one binding requires an exiting `else`.
 
 ```text
 script RosterReader;
 
 fn Describe(actor: Actor?): String =>
     if let member = actor { $"Level {member.GetLevel()}" } else { "Empty slot" };
+
+fn DescribeFirst(input: Actor[]?): String {
+    let [slot, ..] = input, actor = slot else return "Missing actor";
+    Describe(actor)
+}
+
+fn SameRace(left: Actor?, right: Actor?): Bool =>
+    if let a = left?.GetRace(), b = right?.GetRace() { a == b } else { false };
 
 fn ShowPair(actors: Actor[]?) {
     if let [first, second] = actors {
@@ -508,6 +536,31 @@ In VS Code, completion inside `nameof` uses the selected event contract. If the 
 A module can contain constants, enumerations, form references, functions and optional [event contracts](#typed-modevent-registrations). Use `pub` to make them available outside that module. Its functions run in the consuming script. Small calls normally expand in place. A larger or recursive helper can remain as one generated global function shared within that script.
 
 Use `inline` to require expansion. Mandatory expansion must have a statically known target and fit the compiler budget. Recursive mandatory calls, dynamic dispatch and state replacements are errors. On a script, this feature is restricted to private functions with bodies. Arguments are evaluated once, and a return in an expanded function returns to its caller.
+
+### Extension imports
+
+Use `import extension` to call an accessible module function or script global on its first argument. Papyrus globals work directly. The import applies only in its own `script`, `impl` or `module` fragment.
+
+```text
+module ActorTools {
+    pub fn Alive(actor: Actor): Bool => !actor.IsDead();
+    pub fn MeetsLevel(actor: Actor, minimum: Int = 1): Bool =>
+        actor.GetLevel() >= minimum;
+}
+
+script Recruitment {
+    import extension ActorTools.{Alive as IsAlive, MeetsLevel};
+
+    fn Eligible(actor: Actor): Bool =>
+        actor.IsAlive() && actor.MeetsLevel(minimum = 10);
+}
+```
+
+`actor.IsAlive()` calls `ActorTools.Alive(actor)`. A single import can use `import extension ActorTools.Alive as IsAlive;`. The static spelling stays available. To use a bare function name, add an ordinary import. No method is added to the receiver's PEX.
+
+The receiver runs once before the written arguments. Those arguments keep their original labels, defaults and evaluation order. Use `actor?.MeetsLevel() ?? false` for a nullable receiver. An absent receiver skips the call and its arguments. Use the static spelling to pass `none` deliberately to an API that accepts it.
+
+Instance methods and built-in operations take precedence. Reed selects an extension by the imported name and an assignable first parameter. If more than one matches, give them distinct aliases. The remaining arguments do not select between candidates.
 
 ### Sharing module sources
 

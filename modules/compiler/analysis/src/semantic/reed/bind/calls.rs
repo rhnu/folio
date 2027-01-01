@@ -12,6 +12,7 @@ struct Callable {
     symbol: Symbol,
     definition: Option<SourceSpan>,
     dispatch: Dispatch,
+    extension_receiver: Option<ExprId>,
     accepts_mod_event: bool,
     result: Type,
     parameters: Vec<(String, Type, ParameterDefault)>,
@@ -257,8 +258,19 @@ impl Binder<'_> {
         seen: &mut [bool],
     ) -> Vec<Argument> {
         let mut named = false;
-        let mut arguments = Vec::with_capacity(args.len());
-        for (ordinal, arg) in args.iter().enumerate() {
+        let offset = usize::from(target.extension_receiver.is_some());
+        let mut arguments = Vec::with_capacity(args.len() + offset);
+        if let Some(value) = target.extension_receiver {
+            self.coerce(value, &target.parameters[0].1);
+            seen[0] = true;
+            arguments.push(Argument {
+                value,
+                label: None,
+                parameter: Some(0),
+            });
+        }
+        for (index, arg) in args.iter().enumerate() {
+            let ordinal = index + offset;
             let location = self.at(arg.range);
             let parameter = if let Some(label) = &arg.label {
                 named = true;
@@ -369,7 +381,8 @@ impl Binder<'_> {
                 return None;
             }
             if entry.is_none()
-                && let Some(Import::Member(owner, member)) = self.scope.imports.get(&name.text)
+                && let Some(Import::Member(owner, member)) =
+                    self.scope.imports.ordinary.get(&name.text)
             {
                 imported = true;
                 entry = self.world.entry(owner, member, true);
@@ -379,9 +392,18 @@ impl Binder<'_> {
                 }
             }
         }
-        if let Some(entry) = entry {
-            return self.member_call(entry, receiver, receiver_kind, imported, here);
-        }
+        // Only an instance method claims a receiver call. A global with the
+        // same name remains available through its script qualifier.
+        let instance = matches!(
+            receiver_kind,
+            Some(ReceiverKind::Instance | ReceiverKind::SelfRef)
+        );
+        let entry = match entry {
+            Some(method) if !instance || (method.callable() && !method.info.global) => {
+                return self.member_call(method, receiver, receiver_kind, imported, here);
+            },
+            other => other,
+        };
         if let Some(Type::Script(owner)) = &receiver_ty
             && let Some(message) = self.world.unavailable_helper(owner, &name.text)
         {
@@ -398,6 +420,18 @@ impl Binder<'_> {
         {
             return self.intrinsic_call(intrinsic, receiver, receiver_kind, here);
         }
+        if instance
+            && let (Some(id), Some(ty)) = (receiver, &receiver_ty)
+            && *ty != Type::None
+        {
+            let mut matches = self.world.extensions(self.scope, &name.text, ty);
+            if let Some(first) = matches.next() {
+                return self.extension_call(id, first, matches.next(), here);
+            }
+        }
+        if let Some(entry) = entry {
+            return self.member_call(entry, receiver, receiver_kind, imported, here);
+        }
         let owner = receiver_ty.as_ref().map_or_else(|| caller.clone(), display);
         self.facts.error(
             here,
@@ -408,6 +442,33 @@ impl Binder<'_> {
             ),
         );
         None
+    }
+
+    fn extension_call(
+        &mut self,
+        receiver: ExprId,
+        first: Entry,
+        conflict: Option<Entry>,
+        at: SourceSpan,
+    ) -> Option<Callable> {
+        if let Some(other) = conflict {
+            self.facts.error(
+                at,
+                "reed.ambiguous-extension",
+                format!(
+                    "both {}.{} and {}.{} apply to {}. Use an import alias to select one",
+                    first.owner(),
+                    first.info.name,
+                    other.owner(),
+                    other.info.name,
+                    display(self.nodes[receiver].result_type())
+                ),
+            );
+            return None;
+        }
+        let mut target = self.member_call(first, None, None, true, at)?;
+        target.extension_receiver = Some(receiver);
+        Some(target)
     }
 
     fn intrinsic_call(
@@ -442,6 +503,7 @@ impl Binder<'_> {
                 name: intrinsic.name.clone(),
             },
             name: intrinsic.name,
+            extension_receiver: None,
             accepts_mod_event: false,
             definition: None,
             dispatch,
@@ -516,6 +578,7 @@ impl Binder<'_> {
         let foreign_result = entry.foreign_result(kind);
         Some(Callable {
             accepts_mod_event: entry.accepts_mod_event(),
+            extension_receiver: None,
             name: entry.runtime().to_owned(),
             symbol: entry.symbol,
             definition: entry.info.definition,

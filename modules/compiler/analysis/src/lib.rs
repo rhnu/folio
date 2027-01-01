@@ -26,6 +26,8 @@ pub use library::{ReedModule, reed_modules};
 pub struct CompletionCandidate {
     /// Original exact spelling or local import alias when distinct from the runtime name.
     pub spelling: Option<String>,
+    /// Declaring owner and original function name for a receiver-style import.
+    pub extension: Option<String>,
     pub symbol: folio_hir::Symbol,
     pub ty: Type,
     pub definition: Option<SourceSpan>,

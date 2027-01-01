@@ -15,7 +15,7 @@ macro_rules! syntax_kinds {
 }
 
 syntax_kinds! {
-    Root, ScriptDecl, ImplDecl, ModuleDecl, ImportDecl, ImportGroup, Annotation,
+    Root, ScriptDecl, ImplDecl, ModuleDecl, ImportDecl, ExtensionModifier, ImportGroup, Annotation,
     FunctionDecl, EventDecl, PropertyDecl, Accessor, BindingDecl, StateDecl, EnumDecl, Variant, FormDecl,
     ParameterList, Parameter, TypeRef, Block, LocalStmt, LetCondition, ArrayPattern, AssignStmt,
     ReturnStmt, DeferStmt, WhileStmt, ForStmt, BreakStmt, ContinueStmt, ExprStmt, TailExpr,
@@ -25,8 +25,8 @@ syntax_kinds! {
     Error, Missing,
     Whitespace, Comment, UnclosedComment, Ident, Number, String, UnclosedString, Unknown,
     InterpolationStart, InterpolationEnd, InterpolationOpen, InterpolationClose, StringChunk,
-    LParen, RParen, LBrace, RBrace, LBracket, RBracket, Dot, DotDot, SafeDot, Comma, Colon,
-    Semicolon, At, Question, Coalesce, Arrow, Equals, PlusEq, MinusEq, StarEq,
+    LParen, RParen, LBrace, RBrace, LBracket, RBracket, Dot, DotDot, DotDotEq, SafeDot, Comma, Colon,
+    Semicolon, At, Question, Coalesce, CoalesceEq, NotIn, Arrow, Equals, PlusEq, MinusEq, StarEq,
     SlashEq, PercentEq, PipeEq, AmpEq, EqEq, NotEq, LessEq, GreaterEq, AndAnd, OrOr,
     Plus, Minus, Star, Slash, Percent, Less, Greater, Bang, Pipe, Amp,
 }

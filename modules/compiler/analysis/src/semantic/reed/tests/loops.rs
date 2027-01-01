@@ -42,6 +42,18 @@ fn iteration_preserves_nullable_slots_and_scopes_bindings_to_the_body() {
 }
 
 #[test]
+fn inclusive_loops_accept_both_signed_endpoints_and_reverse_iteration() {
+    let source = "script Counter;
+        fn Visit(i: Int);
+        fn Run(items: Int[]?) {
+            for i in 0..items?.Length ?? 0 { Visit(i); }
+            for i in 2147483646..=2147483647 { Visit(i); continue; }
+            for i in (-2147483648..=-2147483647).Reversed() { Visit(i); }
+        }";
+    valid(&host(&[source]).view());
+}
+
+#[test]
 fn invalid_loop_sources_and_transfers_are_rejected() {
     for (body, diagnostic) in [
         ("break;", "reed.loop-required"),

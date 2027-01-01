@@ -29,6 +29,18 @@ fn grouped_imports_keep_single_line_lists_and_indent_multiline_members_once() {
 }
 
 #[test]
+fn receiver_imports_binding_lists_and_membership_preserve_their_tokens() {
+    let text = formatted(
+        "script S;import extension Tools . {Use as TryUse,Go};fn Test(){let a=One(),\nb=Two(a)\nelse return;cache??=b;if let x=a.Item,y=x.Item {if y.Level !in 1 ..= 8 {return;}y.Go();}}",
+    );
+    assert!(text.contains("import extension Tools.{Use as TryUse, Go};"));
+    assert!(text.contains("let a = One(),\n        b = Two(a)\n    else return;"));
+    assert!(text.contains("cache ??= b;"));
+    assert!(text.contains("if let x = a.Item, y = x.Item {"));
+    assert!(text.contains("if y.Level !in 1..=8 { return; }"));
+}
+
+#[test]
 fn short_exits_and_event_parameters_remain_on_their_owning_lines() {
     let text = formatted(
         r#"module Events{pub event Added(actor:Form?,threadId:Int)="PlayerTrack_Added";}

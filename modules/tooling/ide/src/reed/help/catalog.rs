@@ -43,6 +43,11 @@ fn declaration(text: &str) -> Option<Entry> {
             "Brings selected names into this script, impl or module fragment. Group members from the same owner in braces and use as to choose aliases.",
             "import Limits.{Min, Max as Limit};",
         ),
+        "extension" => entry(
+            "import extension",
+            "Makes a global function callable on its first argument in this fragment. Instance methods take precedence.",
+            "import extension ActorTools.IsAlive;\nif actor.IsAlive() { Report(); }",
+        ),
         "as" => entry(
             "as",
             "Converts a value to the specified type. A cast that can fail produces a nullable reference.",
@@ -147,8 +152,8 @@ fn control(text: &str) -> Option<Entry> {
         ),
         "let" => entry(
             "let",
-            "Binds a value once. A local can infer its type. To unwrap a nullable reference, add an else exit or a block that exits on every path.",
-            "let actor = target else return;",
+            "Binds a value once. Comma-separated conditional bindings run in order and share one else exit on the first failure.",
+            "let actor = target, race = actor.GetRace() else return;",
         ),
         "var" => entry(
             "var",
@@ -187,12 +192,12 @@ fn control(text: &str) -> Option<Entry> {
         ),
         "for" => entry(
             "for",
-            "Iterates over an array or a half-open Int range. The source is evaluated once. Loop bindings are immutable, and object slots remain nullable.",
+            "Iterates over an array or an Int range. The source is evaluated once. Loop bindings are immutable, and object slots remain nullable.",
             "for (i, slot) in actors.Reversed() {\n    if slot == none { continue; }\n    Inspect(i, slot);\n}",
         ),
         "in" => entry(
             "in",
-            "Introduces a loop's array or range. In an expression, tests membership in an array, FormList or flags mask.",
+            "Introduces a loop's array or range. In an expression, tests membership in a range, array, FormList or flags mask.",
             "for i in 0..count { Visit(i); }",
         ),
         "break" => entry(
@@ -336,7 +341,7 @@ pub(super) fn ignored_slot() -> Entry {
 pub(super) fn membership() -> Entry {
     entry(
         "in",
-        "Searches an array with Find, checks a FormList with HasForm or tests whether a mask contains all specified bits. Dynamic mask tests require skse = true in [languages.reed] and Math.LogicalAnd.",
+        "Tests an Int range, searches an array with Find, checks a FormList with HasForm or tests whether a mask contains all specified bits. Dynamic mask tests require skse = true in [languages.reed] and Math.LogicalAnd.",
         "if none in actors { return; }\nif (Extra.Hand | Extra.Foot) in mask { Report(); }",
     )
 }
@@ -352,8 +357,8 @@ pub(super) fn reverse() -> Entry {
 pub(super) fn conditional_binding() -> Entry {
     entry(
         "if let",
-        "Evaluates the input once. A present reference or matching array introduces immutable bindings only in the success branch.",
-        "if let actor = target {\n    actor.Enable();\n}",
+        "Evaluates each binding once in order until one fails. Earlier bindings are visible to later initializers and the success branch.",
+        "if let actor = target, race = actor.GetRace() {\n    Inspect(race);\n}",
     )
 }
 
@@ -401,6 +406,16 @@ pub(super) fn operator(kind: K, parent: K) -> Option<Entry> {
             "Evaluates the receiver once. If absent, skips the access and any arguments. Follow a scalar result with ?? and a default.",
             "let count = items?.Length ?? 0;",
         ),
+        K::CoalesceEq => entry(
+            "??=",
+            "Reads nullable storage once. Only evaluates and assigns the fallback when the stored value is none.",
+            "cachedPlayer ??= Game.GetPlayer();",
+        ),
+        K::NotIn => entry(
+            "!in",
+            "Negates membership in an array, FormList, flags mask or Int range. A value below the lower bound skips the upper bound.",
+            "if index !in 0..items.Length { return; }",
+        ),
         K::Coalesce => entry(
             "??",
             "Uses the left value when present. Only evaluates the fallback if the reference is absent.",
@@ -439,8 +454,13 @@ pub(super) fn operator(kind: K, parent: K) -> Option<Entry> {
         K::DotDot if parent == K::ArrayPattern => pattern(),
         K::DotDot => entry(
             "..",
-            "Forms a half-open Int range for a for loop. Includes the lower bound and excludes the upper bound. Evaluates each bound once.",
+            "Forms a half-open Int range for iteration or membership. Includes the lower bound and excludes the upper bound.",
             "for i in 0..items.Length { Visit(i); }",
+        ),
+        K::DotDotEq => entry(
+            "..=",
+            "Forms a closed Int range for iteration or membership. Includes both bounds.",
+            "if level in 1..=10 { Reward(); }",
         ),
         K::Dot => entry(
             ".",

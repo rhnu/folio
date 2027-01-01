@@ -95,6 +95,9 @@ pub(crate) fn keywords(
         .ok()
         .filter(|&offset| offset < root.text_range().end())
         .and_then(|offset| root.token_at_offset(offset).right_biased());
+    let import = std::iter::successors(before.clone(), SyntaxToken::prev_token)
+        .find(|t| !t.kind().is_trivia())
+        .is_some_and(|t| t.text() == "import");
     let mut access = false;
     let mut native = false;
     for token in
@@ -110,6 +113,7 @@ pub(crate) fn keywords(
         .iter()
         .chain(MEMBER_KEYWORDS)
         .copied()
+        .chain(import.then_some("extension"))
         .filter(move |&word| match word {
             "event" => !module || skse,
             "native" => !module && !access && !native,
@@ -146,6 +150,7 @@ pub(super) fn keyword(token: &SyntaxToken, parent: &SyntaxNode) -> bool {
     parent.kind() != K::Annotation
         && !matches!(token.text(), "none" | "true" | "false")
         && (folio_reed::is_keyword(token.text())
+            || parent.kind() == K::ExtensionModifier
             || introducer(token, parent)
             || (token.text() == "_"
                 && (matches!(parent.kind(), K::MatchPattern | K::ArrayPattern)

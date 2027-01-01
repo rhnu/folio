@@ -176,7 +176,7 @@ impl Binder<'_> {
                 ast::MatchPattern::Value(expr) => {
                     let id = self.match_pattern(expr, ty, coverage);
                     present &= matches!(self.nodes[id].ty, Type::Script(_) | Type::Array(_));
-                    tests.push(self.pattern_binary(self.at(expr.range), Op::Equal, saved, id));
+                    tests.push(self.bool_binary(self.at(expr.range), Op::Equal, saved, id));
                 },
                 ast::MatchPattern::Array(pattern) => {
                     let before = self.facts.diagnostics.len();
@@ -308,26 +308,7 @@ impl Binder<'_> {
         let (first, rest) = tests.split_at(tests.len() / 2);
         let left = self.pattern_tests(op, first);
         let right = self.pattern_tests(op, rest);
-        self.pattern_binary(self.nodes[left].span, op, left, right)
-    }
-
-    pub(super) fn pattern_binary(
-        &mut self,
-        at: SourceSpan,
-        op: Op,
-        left: ExprId,
-        right: ExprId,
-    ) -> ExprId {
-        self.push(
-            at,
-            Type::Bool,
-            E::Binary {
-                operator: op.at(at),
-                left,
-                right,
-            },
-            None,
-        )
+        self.bool_binary(self.nodes[left].span, op, left, right)
     }
 }
 

@@ -57,12 +57,7 @@ fn direct_guard_exits_share_the_declaration_terminator() {
         .statements
         .iter()
         .map(|s| {
-            let (StmtKind::Destructure { otherwise, .. }
-            | StmtKind::Local {
-                otherwise: Some(otherwise),
-                ..
-            }) = &s.kind
-            else {
+            let StmtKind::LetElse { otherwise, .. } = &s.kind else {
                 panic!()
             };
             &otherwise.statements[0].kind
@@ -113,6 +108,47 @@ fn membership_binds_after_flag_union_and_before_boolean_conjunction() {
 }
 
 #[test]
+fn negated_membership_takes_a_range_without_splitting_identifiers() {
+    let source = "script S; fn Check() => !input && i !in -1..=count - 1;";
+    let parsed = checked(source);
+    let MemberKind::Function(f) = &parsed.fragments[0].members[0].kind else {
+        panic!()
+    };
+    let Body::Expr(expr) = &f.body else { panic!() };
+    let ExprKind::Binary {
+        op, left, right, ..
+    } = &expr.kind
+    else {
+        panic!()
+    };
+    assert_eq!(op, "&&");
+    assert!(
+        matches!(&left.kind, ExprKind::Unary { operand, .. } if matches!(&operand.kind, ExprKind::Name(n) if n.text == "input"))
+    );
+    let ExprKind::Binary {
+        op,
+        op_range,
+        right,
+        ..
+    } = &right.kind
+    else {
+        panic!()
+    };
+    assert_eq!(op, "!in");
+    assert_eq!(&source[op_range.start..op_range.end], "!in");
+    let ExprKind::Range {
+        start,
+        end,
+        inclusive: true,
+    } = &right.kind
+    else {
+        panic!()
+    };
+    assert!(matches!(&start.kind, ExprKind::Unary { op, .. } if op == "-"));
+    assert!(matches!(&end.kind, ExprKind::Binary { op, .. } if op == "-"));
+}
+
+#[test]
 fn statements_keep_early_exit_and_tail_values_distinct() {
     let source = r"script Costs;
         fn Cost(actor: Actor?): Int {
@@ -132,9 +168,8 @@ fn statements_keep_early_exit_and_tail_values_distinct() {
     let Body::Block(block) = &cost.body else {
         panic!()
     };
-    let StmtKind::Local {
-        otherwise: Some(failure),
-        ..
+    let StmtKind::LetElse {
+        otherwise: failure, ..
     } = &block.statements[0].kind
     else {
         panic!()
@@ -254,7 +289,12 @@ fn for_bindings_ranges_and_transfers_preserve_source_order() {
     else {
         panic!()
     };
-    let ExprKind::Range { start, end } = &iterable.kind else {
+    let ExprKind::Range {
+        start,
+        end,
+        inclusive: false,
+    } = &iterable.kind
+    else {
         panic!()
     };
     assert!(matches!(start.kind, ExprKind::Unary { .. }));
@@ -294,8 +334,8 @@ fn interpolations_recover_quoted_chunks_and_locate_nested_expressions() {
 #[test]
 fn pattern_bindings_keep_rest_position_and_source_ranges() {
     let text = "script X; fn Run() {
-        let [first, /* keep */ .., last,] = items else { return; };
-        if let value = first {} else if let [.., recent] = more {}
+        let [first, /* keep */ .., last,] = items, next: X = Read(first, last) else { return; };
+        if let value = first, [key, ..] = value.Keys() {} else if let [.., recent] = more {}
     }";
     let parsed = checked(text);
     let MemberKind::Function(function) = &parsed.fragments[0].members[0].kind else {
@@ -304,7 +344,14 @@ fn pattern_bindings_keep_rest_position_and_source_ranges() {
     let Body::Block(block) = &function.body else {
         panic!()
     };
-    let StmtKind::Destructure { pattern, .. } = &block.statements[0].kind else {
+    let StmtKind::LetElse { bindings, .. } = &block.statements[0].kind else {
+        panic!()
+    };
+    assert_eq!(bindings.len(), 2);
+    assert!(
+        matches!(&bindings[1].pattern, crate::Pattern::Name {name, ty: Some(ty)} if name.text == "next" && ty.name.text == "X")
+    );
+    let crate::Pattern::Array(pattern) = &bindings[0].pattern else {
         panic!()
     };
     assert_eq!(pattern.rest, Some(1));
@@ -321,11 +368,42 @@ fn pattern_bindings_keep_rest_position_and_source_ranges() {
     else {
         panic!()
     };
-    assert!(matches!(&condition.pattern, Some(crate::Pattern::Name(name)) if name.text == "value"));
+    let crate::IfCondition::Bindings(bindings) = condition.as_ref() else {
+        panic!()
+    };
+    assert_eq!(bindings.len(), 2);
+    assert!(
+        matches!(&bindings[0].pattern, crate::Pattern::Name { name, .. } if name.text == "value")
+    );
+    assert!(matches!(&bindings[1].pattern, crate::Pattern::Array(p) if p.rest == Some(1)));
     let ExprKind::If { condition, .. } = &other.kind else {
         panic!()
     };
-    assert!(matches!(&condition.pattern, Some(crate::Pattern::Array(p)) if p.rest == Some(0)));
+    let crate::IfCondition::Bindings(bindings) = condition.as_ref() else {
+        panic!()
+    };
+    assert!(matches!(&bindings[0].pattern, crate::Pattern::Array(p) if p.rest == Some(0)));
+}
+
+#[test]
+fn conditional_lists_require_an_initializer_per_entry_and_a_shared_exit() {
+    for statement in [
+        "let a = arg, b = arg;",
+        "let a = arg, b else return;",
+        "if let a = arg, b {}",
+        "var a = arg, b = arg else return;",
+    ] {
+        let text = format!("script S; fn F(arg: S?) {{ {statement} }} fn Next();");
+        let parsed = parse(&text);
+        assert!(!parsed.errors.is_empty(), "{statement}");
+        assert_eq!(parsed.syntax().text().to_string(), text);
+        assert_eq!(
+            parsed.fragments[0].members.last().unwrap().name.text,
+            "Next",
+            "{statement}: {:?}",
+            parsed.errors
+        );
+    }
 }
 
 #[test]

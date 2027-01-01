@@ -421,6 +421,10 @@ fn present_candidates(
                 (_, Some(_), Type::Void) => "No return value".into(),
                 _ => crate::display_type(&candidate.ty),
             };
+            let detail = match &candidate.extension {
+                Some(source) => format!("{detail} (extension from {source})"),
+                None => detail,
+            };
             let label = candidate
                 .spelling
                 .unwrap_or_else(|| name(&candidate.symbol).to_owned());
@@ -615,7 +619,8 @@ pub fn parameter_hints(view: &AnalysisView, file: FileId, range: TextRange) -> V
             let Some((member, arguments)) = index.call(view, body, expression) else {
                 continue;
             };
-            for argument in arguments {
+            let offset = usize::from(symbols::extension_call(body, expression));
+            for argument in &arguments[offset..] {
                 let span = body[argument.value].span;
                 if span.file != file {
                     continue;

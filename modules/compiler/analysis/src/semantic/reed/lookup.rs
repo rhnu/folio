@@ -10,6 +10,29 @@ enum ValueSource<'a> {
 }
 
 impl World {
+    // Extensions occupy a separate namespace. An alias may select different
+    // functions on unrelated receiver types, but there is no overload ranking.
+    pub(super) fn extensions<'a>(
+        &'a self,
+        scope: &'a Scope,
+        name: &str,
+        receiver: &'a super::Type,
+    ) -> impl Iterator<Item = Entry> + 'a {
+        scope
+            .imports
+            .extensions
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter_map(|(owner, member)| self.entry(owner, member, true))
+            .filter(|entry| {
+                entry.visible(&scope.owner)
+                    && entry
+                        .extension_receiver()
+                        .is_some_and(|ty| super::assignable(self, receiver, ty))
+            })
+    }
+
     /// Name operators accept a script or its fragment-local alias, never a
     /// module or an expression that happens to have a script type.
     pub(super) fn runtime_owner(
@@ -19,7 +42,7 @@ impl World {
     ) -> Option<&ScriptInfo> {
         let owner = match qualifier {
             None => &scope.owner,
-            Some(name) => match scope.imports.get(name) {
+            Some(name) => match scope.imports.ordinary.get(name) {
                 Some(Import::Owner(alias)) => alias,
                 Some(Import::Member(..)) => return None,
                 None => name,
@@ -150,7 +173,7 @@ impl World {
             Some(ValueSource::Papyrus(..)) => return None,
             _ => {},
         }
-        Some(match scope.imports.get(name) {
+        Some(match scope.imports.ordinary.get(name) {
             Some(Import::Owner(alias)) => alias,
             _ => name,
         })
@@ -180,7 +203,7 @@ impl World {
             None => {},
         }
         if qualifier.is_none()
-            && let Some(Import::Member(owner, member)) = scope.imports.get(name)
+            && let Some(Import::Member(owner, member)) = scope.imports.ordinary.get(name)
         {
             return self.lookup_value(scope, Some(owner), member, pending);
         }

@@ -105,6 +105,13 @@ impl Entry {
 
     fn callable(&self) -> bool { self.info.kind.namespace() == MemberNamespace::Callable }
 
+    fn extension_receiver(&self) -> Option<&Type> {
+        if !self.info.global || self.info.kind != MemberKind::Function {
+            return None;
+        }
+        self.info.parameters.first().map(|(_, ty, _)| ty)
+    }
+
     fn external_callback(&self) -> bool {
         self.access == Access::Export && self.callable() && !self.info.global
     }
@@ -186,6 +193,13 @@ enum Import {
     Member(String, String),
 }
 
+/// A fragment can import the same extension spelling for different receiver types.
+#[derive(Default, Eq, PartialEq)]
+struct Imports {
+    ordinary: BTreeMap<String, Import>,
+    extensions: BTreeMap<String, Vec<(String, String)>>,
+}
+
 /// A value can hide a script qualifier before its signature or initializer
 /// is available. A function with the same name still permits qualification.
 #[derive(PartialEq, Eq)]
@@ -261,13 +275,14 @@ pub(super) struct Catalog {
 struct Scope {
     owner: String,
     file: FileId,
-    imports: BTreeMap<String, Import>,
+    imports: Imports,
     /// Bodies cannot overlap. Preserve declaration order within a body for shadowing.
     locals: BTreeMap<usize, Arc<[ScopedLocal]>>,
 }
 
 /// A local shadows declarations throughout its lexical extent, even when it
 /// cannot be written at an assignment site.
+#[derive(Clone)]
 struct ScopedLocal {
     scope: TextRange,
     declaration: ReedOccurrence,
@@ -539,7 +554,7 @@ impl<'a> Program<'a> {
                 Scope {
                     owner: name.clone(),
                     file,
-                    imports: BTreeMap::new(),
+                    imports: Imports::default(),
                     locals: BTreeMap::new(),
                 },
             );

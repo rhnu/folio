@@ -111,6 +111,11 @@ fn string_part(source: &str, depths: &mut Vec<usize>) -> (K, usize) {
 fn token(source: &str) -> (K, usize) {
     let bytes = source.as_bytes();
     match bytes {
+        [b'.', b'.', b'=', ..] => return (K::DotDotEq, 3),
+        [b'?', b'?', b'=', ..] => return (K::CoalesceEq, 3),
+        [b'!', b'i', b'n', rest @ ..] if !rest.first().is_some_and(|b| identifier_part(*b)) => {
+            return (K::NotIn, 3);
+        },
         [b'/', b'/', ..] => {
             return (
                 K::Comment,

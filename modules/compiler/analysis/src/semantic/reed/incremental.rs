@@ -145,11 +145,19 @@ impl<'a> Reuse<'a> {
                 }
                 // An inherited import records the declaring ancestor at the use.
                 // An intermediate script can redirect the lookup on the next edit.
-                let imports = before.imports.values().map(|import| {
+                let imports = before.imports.ordinary.values().map(|import| {
                     let (Import::Owner(owner) | Import::Member(owner, _)) = import;
                     owner.as_str()
                 });
-                let roots = std::iter::once(before.owner.as_str()).chain(imports);
+                let extensions = before
+                    .imports
+                    .extensions
+                    .values()
+                    .flatten()
+                    .map(|(owner, _)| owner.as_str());
+                let roots = std::iter::once(before.owner.as_str())
+                    .chain(imports)
+                    .chain(extensions);
                 dependencies(&previous.world, roots).is_disjoint(&self.changed)
             });
         same_scope.then_some(old)

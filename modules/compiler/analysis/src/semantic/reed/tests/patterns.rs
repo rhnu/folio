@@ -241,6 +241,81 @@ fn pattern_guards_observe_shadowing_initialization_and_loop_exits() {
 }
 
 #[test]
+fn conditional_chains_bind_in_order_and_share_one_failure_arm() {
+    use folio_hir::ExpressionKind;
+    let source = "script S;
+        native fn Read(): S[]?;
+        native fn Next(): S?;
+        native fn Miss(): S?;
+        fn Pick(input: S?): S? {
+            let root = input, [slot, ..] = root.Read(), item: S = slot
+            else return Miss();
+            if let child = item.Next(), found = child.Next() { found } else { item }
+        }";
+    let view = host(&[source]).view();
+    valid(&view);
+    let file = FileId(0);
+    for name in ["root", "slot", "item", "child", "found"] {
+        let at = source.rfind(name).unwrap();
+        assert_eq!(
+            view.definition(file, at).unwrap().range.start,
+            source.find(name).unwrap()
+        );
+        if name != "slot" {
+            assert_eq!(view.type_at(file, at), Some(Type::Script("S".into())));
+        }
+    }
+    let script = view.script("S").unwrap();
+    let calls = script
+        .expressions()
+        .filter(|(_, expr)| matches!(expr.kind, ExpressionKind::Call { .. }))
+        .count();
+    assert_eq!(calls, 4);
+}
+
+#[test]
+fn an_exiting_initializer_runs_only_after_previous_bindings_succeed() {
+    valid(
+        &host(&["script S;
+        fn Pick(arg: S?): Int {
+            let first = arg, other = { return 1; } else return 0;
+        }
+        fn Choose(arg: S?): Int =>
+            if let first = arg, other = { return 1; } {} else { 0 };"])
+        .view(),
+    );
+}
+
+#[test]
+fn successful_chain_keeps_its_flow_while_failure_sees_outer_names() {
+    let source = "script S;
+        fn Use();
+        fn Pick(input: S?): S? {
+            var assigned: Int;
+            let input = input, [slot] = { assigned = 1; [input] }, choice = slot
+            else { return input; };
+            assigned + 1;
+            choice
+        }
+        fn Run(items: S[]?) {
+            while true {
+                defer { Use(); }
+                let [first, ..] = items, value = first else continue;
+                let a = items, b = a[0] else break;
+                defer { b.Use(); }
+                value.Use();
+            }
+        }";
+    let view = host(&[source]).view();
+    valid(&view);
+    let at = source.find("return input").unwrap() + "return ".len();
+    assert_eq!(
+        view.definition(FileId(0), at).unwrap().range.start,
+        source.find("input:").unwrap()
+    );
+}
+
+#[test]
 fn invalid_pattern_guards_do_not_leak_bindings_or_flow_facts() {
     for (body, code) in [
         ("if let x = 3 {}", "reed.expected-nullable"),
@@ -254,6 +329,41 @@ fn invalid_pattern_guards_do_not_leak_bindings_or_flow_facts() {
         ("let [x] = xs else { x; return; };", "reed.unknown-name"),
         ("if let x = maybe {} else { x; }", "reed.unknown-name"),
         ("if let [x] = xs {} x;", "reed.unknown-name"),
+        (
+            "let a = maybe, b = maybe else { a; return; };",
+            "reed.unknown-name",
+        ),
+        (
+            "if let x = maybe, y = maybe {} else { x; }",
+            "reed.unknown-name",
+        ),
+        ("if let x = maybe, y = maybe {} y;", "reed.unknown-name"),
+        ("let x = y, y = maybe else return;", "reed.unknown-name"),
+        (
+            "let x = maybe, x = maybe else return;",
+            "reed.duplicate-pattern-binding",
+        ),
+        (
+            "if let a = maybe, [a] = xs {}",
+            "reed.duplicate-pattern-binding",
+        ),
+        (
+            "let a = maybe, b = a else return;",
+            "reed.expected-nullable",
+        ),
+        ("let a = maybe, b = maybe else {};", "reed.let-else-exit"),
+        (
+            "var n: Int; let a = maybe, b = { n = 1; maybe } else { n; return; };",
+            "reed.uninitialized",
+        ),
+        (
+            "var n: Int; if let a = maybe, b = { n = 1; maybe } {} else { n; }",
+            "reed.uninitialized",
+        ),
+        (
+            "var x = maybe; if x != none { if let a = maybe, b = { x = none; maybe } {} else { x.Use(); } }",
+            "reed.nullable-receiver",
+        ),
         ("if let [x] = [self] { x.Use(); }", "reed.nullable-receiver"),
         (
             "var y: Int; if let [x] = xs { y = x; } y;",

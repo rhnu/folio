@@ -7,6 +7,7 @@ use crate::{AnalysisHost, AnalysisView, InputEdit, SourceContent, SourceLanguage
 mod defer;
 mod events;
 mod exports;
+mod extensions;
 mod inference;
 mod library;
 mod literals;

@@ -622,6 +622,23 @@ pub struct SignatureInfo {
     pub symbol: Option<Symbol>,
 }
 
+/// A receiver used as argument zero belongs to the callee spelling. Its slot
+/// remains part of the original signature, outside the edited argument list.
+pub(crate) fn extension_call(body: &Body, fact: &ExpressionFact) -> bool {
+    let ExpressionKind::Call {
+        callee,
+        target: Some(target),
+        arguments,
+        ..
+    } = &fact.kind
+    else {
+        return false;
+    };
+    matches!(target.dispatch, Dispatch::Global { .. })
+        && matches!(body[*callee].kind, ExpressionKind::Member { owner, .. }
+            if arguments.first().is_some_and(|a| a.value == owner))
+}
+
 /// Compiler-inserted SDK calls have a zero-length callee span.
 /// Only calls with a spelled callee have arguments the user can edit.
 pub(crate) fn source_call(body: &Body, fact: &ExpressionFact) -> bool {

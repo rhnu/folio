@@ -65,6 +65,26 @@ pub(super) fn evaluate(
             // Discover all forward references in one pass. A pending left
             // operand must not hide dependencies in the right operand.
             let left = evaluate(left, resolve);
+            if matches!(op.as_str(), "in" | "!in")
+                && let E::Range {
+                    start,
+                    end,
+                    inclusive,
+                } = &right.kind
+            {
+                let start = evaluate(start, resolve);
+                let end = evaluate(end, resolve);
+                let (item, start, end) = (left?, start?, end?);
+                let (Value::Int(x), Value::Int(lo), Value::Int(hi)) = (
+                    item.value.value()?,
+                    start.value.value()?,
+                    end.value.value()?,
+                ) else {
+                    return None;
+                };
+                let found = lo <= x && if *inclusive { x <= hi } else { x < hi };
+                return Folded::literal(Constant::from((found == (op == "in")).to_string()));
+            }
             let right = evaluate(right, resolve);
             let (left, right) = (left?, right?);
             if matches!(left.ty, Type::Enum { .. }) || matches!(right.ty, Type::Enum { .. }) {
@@ -72,11 +92,15 @@ pub(super) fn evaluate(
                     return None;
                 }
                 if matches!(left.ty, Type::Enum { flags: true, .. })
-                    && matches!(op.as_str(), "|" | "&" | "in")
+                    && matches!(op.as_str(), "|" | "&" | "in" | "!in")
                 {
                     return Some(Folded {
                         value: combine_flags(&left.value, op, &right.value)?,
-                        ty: if op == "in" { Type::Bool } else { left.ty },
+                        ty: if matches!(op.as_str(), "in" | "!in") {
+                            Type::Bool
+                        } else {
+                            left.ty
+                        },
                     });
                 }
                 if !matches!(op.as_str(), "==" | "!=") {
@@ -159,6 +183,7 @@ pub(super) fn combine_flags(left: &Constant, op: &str, right: &Constant) -> Opti
         "|" => a | b,
         "&" => a & b,
         "in" => return Some(Constant::from(((a & b) == *a).to_string())),
+        "!in" => return Some(Constant::from(((a & b) != *a).to_string())),
         _ => return None,
     };
     Some(Constant::from(result.to_string()))

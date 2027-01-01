@@ -1,7 +1,7 @@
 //! Collect all source contracts before binding any executable expression.
 use super::{
-    Access, AnalysisCancelled, BTreeMap, Entry, Facts, HashSet, HirMemberKind, Implementation,
-    Import, InlinePolicy, Job, MemberFact, MemberId, MemberInfo, MemberKind, MemberNamespace,
+    Access, AnalysisCancelled, Entry, Facts, HashSet, HirMemberKind, Implementation, Import,
+    InlinePolicy, Job, MemberFact, MemberId, MemberInfo, MemberKind, MemberNamespace,
     ParameterDefault, ParameterFact, Part, Program, PropertyForm, Script, SourceSpan, StateFact,
     Symbol, Type, WorkingAnalysis, World, ast, check_type, checkpoint, constants, contracts,
     exports, internal, key, span,
@@ -145,8 +145,8 @@ pub(super) fn modifiers(
     }
 }
 
-fn imports(world: &World, part: Part<'_>, facts: &mut Facts) -> BTreeMap<String, Import> {
-    let mut result = BTreeMap::new();
+fn imports(world: &World, part: Part<'_>, facts: &mut Facts) -> super::Imports {
+    let mut result = super::Imports::default();
     let mut previous_owner = None;
     for import in &part.fragment.imports {
         let Some(first) = import.path.first() else {
@@ -178,6 +178,32 @@ fn imports(world: &World, part: Part<'_>, facts: &mut Facts) -> BTreeMap<String,
         if matches!(previous_owner, Some((_, false))) {
             continue;
         }
+        if import.extension {
+            let [_, member] = &import.path[..] else {
+                facts.error(
+                    span(part.file, import.range),
+                    "reed.import-path",
+                    "an extension import must name a function",
+                );
+                continue;
+            };
+            let alias = import.alias.as_ref().unwrap_or(member);
+            let candidates = result.extensions.entry(alias.text.clone()).or_default();
+            let candidate = (owner.clone(), member.text.clone());
+            if candidates.contains(&candidate) {
+                facts.error(
+                    part.at(alias),
+                    "reed.duplicate-import",
+                    format!(
+                        "extension {}.{} is already imported as {}",
+                        owner, member.text, alias.text
+                    ),
+                );
+            } else {
+                candidates.push(candidate);
+            }
+            continue;
+        }
         let (entry, last) = match &import.path[..] {
             [item] => (Import::Owner(owner.clone()), item),
             [_, item] => (Import::Member(owner.clone(), item.text.clone()), item),
@@ -191,7 +217,7 @@ fn imports(world: &World, part: Part<'_>, facts: &mut Facts) -> BTreeMap<String,
             },
         };
         let alias = import.alias.as_ref().unwrap_or(last);
-        if result.insert(alias.text.clone(), entry).is_some() {
+        if result.ordinary.insert(alias.text.clone(), entry).is_some() {
             facts.error(
                 part.at(alias),
                 "reed.duplicate-import",
@@ -233,7 +259,14 @@ fn check_imports(world: &World, part: Part<'_>, facts: &mut Facts) {
             );
             continue;
         };
-        if !entry.visible(part.name()) || (!entry.info.global && entry.constant.is_none()) {
+        if import.extension && entry.extension_receiver().is_none() {
+            facts.conflict(
+                part.at(member),
+                "reed.invalid-extension",
+                "an extension requires a global function with a receiver parameter",
+                entry.info.definition,
+            );
+        } else if !entry.visible(part.name()) || (!entry.info.global && entry.constant.is_none()) {
             facts.conflict(
                 part.at(member),
                 "reed.inaccessible-import",

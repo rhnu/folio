@@ -39,6 +39,8 @@ While Reed is experimental, releases may replace or remove syntax without keepin
 
 Reed supports [array literals and string interpolation](docs/reed.md#array-literals-and-interpolation). Use [`for` loops](docs/reed.md#iteration) to traverse arrays and integer ranges in either direction. Both `for` and `while` support `break` and `continue`.
 
+Use [`import extension`](docs/reed.md#extension-imports) to call a module function or Papyrus global on its first argument. Check [membership](docs/reed.md#membership) with `in` or `!in`, including half-open and closed integer ranges. Chain [conditional bindings](docs/reed.md#conditional-bindings-and-array-patterns) with commas and use [`??=`](docs/reed.md#nullable-references) to assign only when a value is absent.
+
 Use [array patterns](docs/reed.md#conditional-bindings-and-array-patterns) in `let … else`, `if let` and `match` to bind slots, skip them with `_` or test constants. [`defer`](docs/reed.md#deferred-cleanup) runs cleanup on scope exit. [`nameof` and `stateof`](docs/reed.md#checked-runtime-names) check callback and state names in Reed and selected Papyrus declarations. End an empty event or procedure with `;` to emit an empty implementation.
 
 Use [`match` and named enum values](docs/reed.md#match-and-enumerations) for menu choices and [`flags`](docs/reed.md#flags) for integer masks. A [typed `form` reference](docs/reed.md#typed-form-references) looks up a plugin record on each read and returns a nullable value.

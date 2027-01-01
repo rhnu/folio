@@ -150,7 +150,7 @@ impl Usage {
             if token.parent().is_some_and(|node| node.kind() == assignment) {
                 return match token.text() {
                     "=" => Self::Write,
-                    "+=" | "-=" | "*=" | "/=" | "%=" | "|=" | "&=" => Self::Compound,
+                    "+=" | "-=" | "*=" | "/=" | "%=" | "|=" | "&=" | "??=" => Self::Compound,
                     _ => Self::Read,
                 };
             }
@@ -274,6 +274,7 @@ impl<'a> CandidateCollector<'a> {
                 name_key,
                 vec![crate::CompletionCandidate {
                     spelling: None,
+                    extension: None,
                     symbol: declaration.symbol.clone(),
                     ty: declaration.ty.clone(),
                     definition: Some(declaration.span),
@@ -371,6 +372,7 @@ impl<'a> CandidateCollector<'a> {
                     };
                     crate::CompletionCandidate {
                         spelling: None,
+                        extension: None,
                         symbol,
                         ty: member.ty.clone(),
                         definition: member.definition,
@@ -395,6 +397,7 @@ impl<'a> CandidateCollector<'a> {
             self.names.entry(script_key.clone()).or_insert_with(|| {
                 vec![crate::CompletionCandidate {
                     spelling: None,
+                    extension: None,
                     symbol: Symbol::Script(script.name.clone()),
                     ty: Type::Script(script.name.clone()),
                     definition: script.definition,
@@ -443,6 +446,7 @@ impl<'a> CandidateCollector<'a> {
                 self.names.entry(name_key).or_insert_with(|| {
                     vec![crate::CompletionCandidate {
                         spelling: None,
+                        extension: None,
                         symbol: Symbol::Member {
                             namespace: member.kind.namespace(),
                             script: owner.name.clone(),

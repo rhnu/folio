@@ -61,6 +61,7 @@ pub(in super::super) fn completion_candidates(
         scope,
         prefix,
         usage,
+        extension_import: false,
         callbacks_only: false,
         array_pattern: parse.array_pattern_at(byte).is_some(),
         registration: None,
@@ -76,6 +77,10 @@ pub(in super::super) fn completion_candidates(
         // Import paths select the declared owner, even when an instance field
         // or a local alias shadows its name in ordinary expressions.
         if world.owner(owner.text()).is_some() {
+            collector.extension_import = owner.parent().is_some_and(|node| {
+                node.children()
+                    .any(|child| child.kind() == ast::SyntaxKind::ExtensionModifier)
+            });
             collector.members(owner.text(), None, Some(ReceiverKind::Script), true)?;
         }
     } else if let Some((operator, script)) = parse.name_argument(source.len()) {
@@ -137,6 +142,7 @@ struct Collector<'a> {
     scope: &'a Scope,
     prefix: &'a str,
     usage: Usage,
+    extension_import: bool,
     callbacks_only: bool,
     array_pattern: bool,
     registration: Option<&'a super::Registration>,
@@ -155,6 +161,7 @@ impl Collector<'_> {
                 self.names.entry(name.clone()).or_insert_with(|| {
                     vec![CompletionCandidate {
                         spelling: Some(name.clone()),
+                        extension: None,
                         symbol: Symbol::State {
                             script: script.name.clone(),
                             name: name.clone(),
@@ -230,7 +237,7 @@ impl Collector<'_> {
             };
             return Ok(Some((entry.info.ty, kind)));
         }
-        let resolved = match self.scope.imports.get(name) {
+        let resolved = match self.scope.imports.ordinary.get(name) {
             Some(Import::Owner(alias)) => alias,
             _ => name,
         };
@@ -256,6 +263,23 @@ impl Collector<'_> {
         }
         if !matches!(kind, ReceiverKind::Script | ReceiverKind::Parent) {
             self.intrinsics(ty);
+            if self.usage == Usage::Read && !self.array_pattern {
+                for (alias, _) in prefix_entries(&self.scope.imports.extensions, self.prefix) {
+                    self.cancel.check()?;
+                    if self.names.contains_key(alias) {
+                        continue;
+                    }
+                    let mut matching = self.world.extensions(self.scope, alias, ty);
+                    if let Some(entry) = matching.next()
+                        && matching.next().is_none()
+                    {
+                        let mut candidate = self.candidate(alias, &entry, None);
+                        candidate.extension =
+                            Some(format!("{}.{}", entry.owner(), entry.info.name));
+                        self.names.insert(alias.into(), vec![candidate]);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -304,6 +328,7 @@ impl Collector<'_> {
                 name.into(),
                 vec![CompletionCandidate {
                     spelling: Some(name.into()),
+                    extension: None,
                     symbol: local.symbol.clone(),
                     ty: local.ty.clone(),
                     definition: local.definition,
@@ -336,6 +361,7 @@ impl Collector<'_> {
         let is_global = entry.info.global || entry.constant.is_some();
         if !name.starts_with(self.prefix)
             || self.shadows(name, entry)
+            || (self.extension_import && entry.extension_receiver().is_none())
             || (self.array_pattern
                 && !matches!(entry.symbol, Symbol::Enum { .. })
                 && (entry.constant.is_none() || matches!(entry.symbol, Symbol::ModEvent { .. })))
@@ -358,6 +384,16 @@ impl Collector<'_> {
         {
             return;
         }
+        let candidate = self.candidate(name, entry, receiver);
+        self.names.entry(name.into()).or_default().push(candidate);
+    }
+
+    fn candidate(
+        &self,
+        name: &str,
+        entry: &Entry,
+        receiver: Option<ReceiverKind>,
+    ) -> CompletionCandidate {
         let mut ty = self
             .world
             .reed
@@ -367,15 +403,13 @@ impl Collector<'_> {
         if entry.foreign_result(receiver) {
             ty = nullable(ty);
         }
-        self.names
-            .entry(name.into())
-            .or_default()
-            .push(CompletionCandidate {
-                spelling: Some(name.into()),
-                symbol: entry.symbol.clone(),
-                ty,
-                definition: entry.info.definition,
-            });
+        CompletionCandidate {
+            spelling: Some(name.into()),
+            extension: None,
+            symbol: entry.symbol.clone(),
+            ty,
+            definition: entry.info.definition,
+        }
     }
 
     fn members(
@@ -428,7 +462,7 @@ impl Collector<'_> {
     }
 
     fn imports_and_owners(&mut self) -> Result<(), AnalysisCancelled> {
-        for (alias, import) in prefix_entries(&self.scope.imports, self.prefix) {
+        for (alias, import) in prefix_entries(&self.scope.imports.ordinary, self.prefix) {
             self.cancel.check()?;
             match import {
                 Import::Owner(name) => self.owner(alias, name),
@@ -459,6 +493,7 @@ impl Collector<'_> {
             self.names.entry(spelling.into()).or_insert_with(|| {
                 vec![CompletionCandidate {
                     spelling: Some(spelling.into()),
+                    extension: None,
                     symbol: owner.symbol,
                     ty: Type::Script(name.into()),
                     definition: owner.definition,

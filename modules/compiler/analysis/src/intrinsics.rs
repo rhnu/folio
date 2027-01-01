@@ -91,6 +91,7 @@ pub(crate) fn intrinsic_candidates(
         .filter_map(|name| intrinsic_signature(name, Some((receiver, language))))
         .map(|signature| super::CompletionCandidate {
             spelling: None,
+            extension: None,
             symbol: Symbol::Intrinsic {
                 name: signature.name,
             },

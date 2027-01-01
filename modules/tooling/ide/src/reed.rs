@@ -20,8 +20,8 @@ pub(crate) fn spelling(view: &AnalysisView, span: SourceSpan) -> Option<&str> {
 }
 
 /// A named import can deliberately pin the original spelling (`A.F as F`).
-/// Only its alias and bare uses keep that spelling. Qualified calls and the
-/// imported path still have to follow a rename of the underlying declaration.
+/// Preserve aliases at their uses, including receiver calls. A qualified
+/// static call still follows a rename of the underlying declaration.
 pub(crate) fn import_alias(view: &IdeSnapshot, at: SourceSpan, definition: SourceSpan) -> bool {
     let Some(parse) = view.analysis.reed_parse(at.file) else {
         return false;
@@ -36,28 +36,37 @@ pub(crate) fn import_alias(view: &IdeSnapshot, at: SourceSpan, definition: Sourc
     let Some(name) = spelling(&view.analysis, at) else {
         return false;
     };
-    let Some(alias) = fragment
-        .imports
-        .iter()
-        .filter_map(|i| i.alias.as_ref())
-        .find(|a| a.text == name)
-    else {
-        return false;
-    };
-    if alias.range == at.range {
-        return true;
-    }
-    let unqualified = at
+    let parent = at
         .range
         .start
         .try_into()
         .ok()
         .and_then(|offset| parse.syntax().token_at_offset(offset).right_biased())
         .and_then(|token| token.parent())
-        .is_some_and(|parent| matches!(parent.kind(), K::NameExpr | K::TypeRef));
-    unqualified
-        && crate::symbol_at(view, at.file, alias.range.start)
-            .is_some_and(|item| item.definition == Some(definition))
+        .map(|parent| parent.kind());
+    fragment.imports.iter().any(|import| {
+        let Some(alias) = &import.alias else {
+            return false;
+        };
+        alias.text == name
+            && (alias.range == at.range
+                || (if import.extension {
+                    parent == Some(K::MemberExpr) && extension_at(view.analysis(), at)
+                } else {
+                    matches!(parent, Some(K::NameExpr | K::TypeRef))
+                }) && view.analysis().definition(at.file, alias.range.start) == Some(definition))
+    })
+}
+
+fn extension_at(view: &AnalysisView, at: SourceSpan) -> bool {
+    view.script_at(at.file, at.range.start)
+        .is_some_and(|script| {
+            script.expressions().any(|(body, expr)| {
+                matches!(expr.kind, ExpressionKind::Call { callee, .. }
+                if body[callee].binding.as_ref().is_some_and(|b| b.name.span == at))
+                    && crate::symbols::extension_call(body, expr)
+            })
+        })
 }
 
 /// Extract a declaration without rewriting source identifiers into backend names.
@@ -129,9 +138,37 @@ fn header(node: &folio_reed::SyntaxNode, source: &str) -> Option<String> {
     Some(result)
 }
 
+/// Each binding in a shared let has its own header and optional annotation.
+/// Selecting a slot returns the enclosing array pattern as its declaration.
+fn let_header(
+    node: &folio_reed::SyntaxNode,
+    at: SourceSpan,
+) -> Option<(std::ops::Range<usize>, bool)> {
+    if !matches!(node.kind(), K::LetCondition | K::LocalStmt) || node.first_token()?.text() != "let"
+    {
+        return None;
+    }
+    let pattern = node.child_or_token_at_range(rowan::TextRange::new(
+        at.range.start.try_into().ok()?,
+        at.range.end.try_into().ok()?,
+    ))?;
+    let annotation = std::iter::successors(
+        pattern.next_sibling_or_token(),
+        folio_reed::SyntaxElement::next_sibling_or_token,
+    )
+    .take_while(|item| !matches!(item.kind(), K::Equals | K::Comma | K::Semicolon))
+    .find(|item| item.kind() == K::TypeRef);
+    let start = usize::from(pattern.text_range().start());
+    let end = usize::from(annotation.as_ref().unwrap_or(&pattern).text_range().end());
+    Some((start..end, annotation.is_some()))
+}
+
 /// Unannotated declarations that have a source-level type to show. Parameter
 /// types and types nested inside initializers belong to separate syntax nodes.
 fn inferred_position(node: &folio_reed::SyntaxNode, at: SourceSpan) -> Option<usize> {
+    if let Some((_, annotated)) = let_header(node, at) {
+        return (!annotated).then_some(at.range.end);
+    }
     if node.children().any(|c| c.kind() == K::TypeRef) {
         return None;
     }
@@ -254,7 +291,12 @@ pub(crate) fn source_hover(
         .iter()
         .find(|item| item.span == at && item.declaration);
     let node = declaration_node(parse, at.range)?;
-    let mut declaration = header(&node, view.analysis.text(at.file)?)?;
+    let source = view.analysis.text(at.file)?;
+    let mut declaration = if let Some((range, _)) = let_header(&node, at) {
+        format!("let {}", source.get(range)?)
+    } else {
+        header(&node, source)?
+    };
     let owner_script = parse
         .fragments
         .iter()
@@ -347,6 +389,16 @@ pub(crate) fn hover(view: &IdeSnapshot, file: FileId, byte: usize) -> Option<Hov
     };
     if let Some(ty) = view.analysis.type_at(file, byte) {
         at_use(&mut result, &view.analysis, &ty);
+    }
+    if token
+        .parent()
+        .is_some_and(|node| node.kind() == K::MemberExpr)
+        && let Some(owner) = &result.owner_script
+        && extension_at(view.analysis(), item.span)
+    {
+        result.details.push(format!(
+            "Extension from {owner}. The receiver supplies the first argument."
+        ));
     }
     view.execution()
         .describe(view, &item, &token, &mut result.details);

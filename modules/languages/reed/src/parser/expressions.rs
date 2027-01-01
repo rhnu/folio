@@ -1,12 +1,10 @@
 use super::{K, Parser};
-use crate::{
-    Argument, Expr, ExprKind, IfCondition, LexToken, MatchArm, MatchPattern, Pattern, is_keyword,
-};
+use crate::{Argument, Expr, ExprKind, IfCondition, LexToken, MatchArm, MatchPattern, is_keyword};
 
 const FLAG_UNION_POWER: u8 = 11;
 
 /// High binding powers attach first. Null coalescing associates to the right.
-fn extension(word: &str) -> Option<(K, u8)> {
+fn extension(word: &str, range_power: u8) -> Option<(K, u8)> {
     Some(match word {
         "." | "?." => (K::MemberExpr, 23),
         "(" => (K::CallExpr, 23),
@@ -17,11 +15,11 @@ fn extension(word: &str) -> Option<(K, u8)> {
         "&" => (K::BinaryExpr, 13),
         "|" => (K::BinaryExpr, FLAG_UNION_POWER),
         "<" | "<=" | ">" | ">=" => (K::BinaryExpr, 9),
-        "==" | "!=" | "in" => (K::BinaryExpr, 7),
+        ".." | "..=" => (K::RangeExpr, range_power),
+        "==" | "!=" | "in" | "!in" => (K::BinaryExpr, 7),
         "&&" => (K::BinaryExpr, 5),
         "||" => (K::BinaryExpr, 3),
         "??" => (K::BinaryExpr, 1),
-        ".." => (K::RangeExpr, 0),
         _ => return None,
     })
 }
@@ -31,14 +29,21 @@ impl Parser<'_> {
         self.subexpression(0, remaining)
     }
 
+    fn subexpression(&mut self, min_power: u8, remaining: usize) -> Expr {
+        self.operand(min_power, remaining, false)
+    }
+
     /// Both recursive operands and iterative postfix/left-associative chains add
     /// to tree depth. Sibling arguments and independent statements do not.
-    fn subexpression(&mut self, min_power: u8, remaining: usize) -> Expr {
+    fn operand(&mut self, min_power: u8, remaining: usize, collection: bool) -> Expr {
+        // Bind the range to the right of `in` before a following && or ||.
+        // A standalone loop range still permits `0..items?.Length ?? 0`.
+        let range_power = if collection { min_power } else { 0 };
         let siblings = std::mem::take(&mut self.height);
         let start = self.start();
         let checkpoint = self.mark();
         let mut left = self.prefix(remaining);
-        while let Some((node, power)) = extension(self.text()) {
+        while let Some((node, power)) = extension(self.text(), range_power) {
             if power < min_power {
                 break;
             }
@@ -97,12 +102,17 @@ impl Parser<'_> {
             K::RangeExpr => ExprKind::Range {
                 start: left,
                 end: Box::new(self.subexpression(power + 1, remaining)),
+                inclusive: op == "..=",
             },
             _ => ExprKind::Binary {
                 left,
                 op: op.into(),
                 op_range: token.range,
-                right: Box::new(self.subexpression(power + u8::from(op != "??"), remaining)),
+                right: Box::new(self.operand(
+                    power + u8::from(op != "??"),
+                    remaining,
+                    matches!(op, "in" | "!in"),
+                )),
             },
         }
     }
@@ -341,24 +351,16 @@ impl Parser<'_> {
     }
 
     fn conditional(&mut self, remaining: usize) -> ExprKind {
-        let pattern = if self.text() == "let" {
+        let condition = if self.text() == "let" {
             self.begin(K::LetCondition);
             self.bump();
-            let pattern = if self.at(K::LBracket) {
-                Pattern::Array(self.array_pattern(remaining))
-            } else {
-                Pattern::Name(self.name("expected a binding name or array pattern"))
-            };
-            self.expect(K::Equals, "expected '=' after pattern");
-            Some(pattern)
-        } else {
-            None
-        };
-        let value = self.expression(remaining);
-        if pattern.is_some() {
+            let first = self.conditional_binding(remaining);
+            let bindings = self.conditional_bindings(first, remaining);
             self.finish();
-        }
-        let condition = Box::new(IfCondition { pattern, value });
+            IfCondition::Bindings(bindings)
+        } else {
+            IfCondition::Expression(self.expression(remaining))
+        };
         let then_branch = self.block(remaining);
         let else_branch = if self.eat_word("else") {
             if matches!(self.text(), "if" | "{") {
@@ -375,7 +377,7 @@ impl Parser<'_> {
             None
         };
         ExprKind::If {
-            condition,
+            condition: Box::new(condition),
             then_branch,
             else_branch,
         }

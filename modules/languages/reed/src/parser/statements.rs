@@ -1,5 +1,8 @@
 use super::{K, Parser, declarations::fragment_keyword};
-use crate::{ArrayPattern, ArraySlot, Block, Expr, ExprKind, Stmt, StmtKind, is_keyword};
+use crate::{
+    ArrayPattern, ArraySlot, Block, ConditionalBinding, Expr, ExprKind, Pattern, Stmt, StmtKind,
+    is_keyword,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Context {
@@ -165,31 +168,66 @@ impl Parser<'_> {
         self.begin(K::LocalStmt);
         let keyword = self.text();
         self.bump();
-        if keyword == "let" && self.at(K::LBracket) {
-            let pattern = self.array_pattern(remaining);
-            self.expect(K::Equals, "expected '=' after array pattern");
-            let value = self.expression(remaining);
-            if !self.eat_word("else") {
-                self.missing("array destructuring requires an 'else' exit");
+        let first = if self.at(K::LBracket) {
+            self.conditional_binding(remaining)
+        } else {
+            let name = self.name("expected local name");
+            let binding = self.binding(keyword, remaining);
+            if !self.at(K::Comma) && self.text() != "else" {
+                self.expect(K::Semicolon, "expected ';' after local declaration");
+                return StmtKind::Local { name, binding };
             }
-            let otherwise = self.failure_block(remaining);
-            self.expect(K::Semicolon, "expected ';' after local declaration");
-            return StmtKind::Destructure {
-                pattern,
-                value,
-                otherwise,
-            };
+            ConditionalBinding {
+                pattern: Pattern::Name {
+                    name,
+                    ty: binding.ty,
+                },
+                value: binding.initializer.unwrap_or_else(|| Expr {
+                    range: self.missing("expected an initializer for the binding"),
+                    kind: ExprKind::Error,
+                }),
+            }
+        };
+        if keyword != "let" {
+            self.missing("use 'let' for conditional bindings");
         }
-        let name = self.name("expected local name");
-        let binding = self.binding(keyword, remaining);
-        let otherwise =
-            (keyword == "let" && self.eat_word("else")).then(|| self.failure_block(remaining));
+        let bindings = self.conditional_bindings(first, remaining);
+        if !self.eat_word("else") {
+            self.missing("conditional bindings require an 'else' exit");
+        }
+        let otherwise = self.failure_block(remaining);
         self.expect(K::Semicolon, "expected ';' after local declaration");
-        StmtKind::Local {
-            name,
-            binding,
+        StmtKind::LetElse {
+            bindings,
             otherwise,
         }
+    }
+
+    pub(super) fn conditional_binding(&mut self, remaining: usize) -> ConditionalBinding {
+        let pattern = if self.at(K::LBracket) {
+            Pattern::Array(self.array_pattern(remaining))
+        } else {
+            let name = self.name("expected a binding name or array pattern");
+            let ty = self.eat(K::Colon).then(|| self.type_ref(true));
+            Pattern::Name { name, ty }
+        };
+        self.expect(K::Equals, "expected '=' after pattern");
+        ConditionalBinding {
+            pattern,
+            value: self.expression(remaining),
+        }
+    }
+
+    pub(super) fn conditional_bindings(
+        &mut self,
+        first: ConditionalBinding,
+        remaining: usize,
+    ) -> Vec<ConditionalBinding> {
+        let mut bindings = vec![first];
+        while self.eat(K::Comma) {
+            bindings.push(self.conditional_binding(remaining));
+        }
+        bindings
     }
 
     fn failure_block(&mut self, remaining: usize) -> Block {
@@ -267,7 +305,7 @@ impl Parser<'_> {
         let expr = self.expression(remaining);
         if matches!(
             self.text(),
-            "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "|=" | "&="
+            "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "|=" | "&=" | "??="
         ) {
             self.wrap(checkpoint, K::AssignStmt);
             let token = self.current().expect("assignment operator");

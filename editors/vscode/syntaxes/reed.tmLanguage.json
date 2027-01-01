@@ -97,7 +97,7 @@
           ]
         },
         {
-          "begin": "\\b(import)\\s+([A-Za-z_][A-Za-z_0-9]*)\\s*\\.\\s*(\\{)",
+          "begin": "\\b(import(?:\\s+extension)?)\\s+([A-Za-z_][A-Za-z_0-9]*)\\s*\\.\\s*(\\{)",
           "beginCaptures": {
             "1": { "name": "keyword.control.import.reed" },
             "2": { "name": "entity.name.namespace.reed" },
@@ -118,7 +118,7 @@
           ]
         },
         {
-          "match": "\\b(import)\\s+([A-Za-z_][A-Za-z_0-9]*)(?:\\s*\\.\\s*([A-Za-z_][A-Za-z_0-9]*))?(?:\\s+(as)\\s+([A-Za-z_][A-Za-z_0-9]*))?",
+          "match": "\\b(import(?:\\s+extension(?=\\s+[A-Za-z_][A-Za-z_0-9]*\\s*\\.))?)\\s+([A-Za-z_][A-Za-z_0-9]*)(?:\\s*\\.\\s*([A-Za-z_][A-Za-z_0-9]*))?(?:\\s+(as)\\s+([A-Za-z_][A-Za-z_0-9]*))?",
           "captures": {
             "1": { "name": "keyword.control.import.reed" },
             "2": { "name": "entity.name.namespace.reed" },
@@ -219,7 +219,7 @@
     "keywords": {
       "patterns": [
         { "name": "keyword.control.reed", "match": "\\b(?:if|else|match|while|for|break|continue|defer|return|import|as|new)\\b" },
-        { "name": "keyword.operator.word.reed", "match": "\\bin\\b" },
+        { "name": "keyword.operator.word.reed", "match": "(?:!|\\b)in\\b" },
         { "name": "keyword.control.reed", "match": "\\b_(?=\\s*=>)" },
         { "name": "keyword.operator.word.reed", "match": "\\b(?:nameof|stateof)\\b" },
         { "name": "keyword.declaration.reed", "match": "\\b(?:script|impl|module|state|event|fn|property|const|let|var)\\b" },
@@ -245,7 +245,7 @@
     },
     "operators": {
       "patterns": [
-        { "name": "keyword.operator.reed", "match": "=>|\\.\\.|\\?\\?|\\?\\.|==|!=|<=|>=|&&|\\|\\||[-+*/%&|]=|[=+*/%<>!?&|@-]" },
+        { "name": "keyword.operator.reed", "match": "=>|\\.\\.=?|\\?\\?=?|\\?\\.|==|!=|<=|>=|&&|\\|\\||[-+*/%&|]=|[=+*/%<>!?&|@-]" },
         { "name": "punctuation.terminator.statement.reed", "match": ";" },
         { "name": "punctuation.section.block.begin.reed", "match": "\\{" },
         { "name": "punctuation.section.block.end.reed", "match": "\\}" }

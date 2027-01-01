@@ -119,6 +119,35 @@ fn type_hints_only_annotate_implicit_physical_bindings_and_results() {
 }
 
 #[test]
+fn each_conditional_binding_has_its_own_header_and_type_hint() {
+    let source = "script S; fn Run(input: S[]?, arg: S?) {
+        let root: S = arg, [slot, ..] = input, leaf = slot else return;
+        if let parentItem = arg, next: S = slot { next; leaf; }
+    }";
+    let view = sources(&[source]);
+    assert!(!view.analysis().has_errors());
+    let file = FileId(0);
+    let declaration = |name: &str| {
+        hover(&view, file, source.rfind(name).unwrap())
+            .unwrap()
+            .declaration
+    };
+    assert_eq!(declaration("slot"), "let [slot, ..]");
+    assert_eq!(declaration("leaf"), "let leaf");
+    assert_eq!(declaration("next"), "let next: S");
+    let hints = crate::inferred_type_hints(
+        view.analysis(),
+        file,
+        folio_source::TextRange {
+            start: 0,
+            end: source.len(),
+        },
+    );
+    let ends = ["slot", "leaf", "parentItem"].map(|name| source.find(name).unwrap() + name.len());
+    assert_eq!(hints.iter().map(|hint| hint.byte).collect::<Vec<_>>(), ends);
+}
+
+#[test]
 fn completion_explains_types_annotations_and_accessors_in_context() {
     let source =
         "script Demo; @editor export property Total: Int; property Other: Int { private set; }";

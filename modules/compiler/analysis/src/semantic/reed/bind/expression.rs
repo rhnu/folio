@@ -20,8 +20,6 @@ pub(super) fn binary_operator(op: &str) -> Option<Op> {
         ">" => Op::Greater,
         "<=" => Op::LessEqual,
         ">=" => Op::GreaterEqual,
-        "&&" => Op::And,
-        "||" => Op::Or,
         _ => return None,
     })
 }
@@ -57,7 +55,7 @@ impl Binder<'_> {
             X::Range { .. } => self.error(
                 at,
                 "reed.range-context",
-                "an integer range is only valid as a for loop source",
+                "use an integer range as a for loop source or the right operand of in or !in",
             ),
             X::Name(_) | X::Member { .. } | X::Index { .. } => self.place(expr, Access::Read),
             X::Block(block) => self.block_expected(block, expected),
@@ -204,6 +202,26 @@ impl Binder<'_> {
         )
     }
 
+    /// Build a comparison or logical operation for already-checked operands.
+    pub(super) fn bool_binary(
+        &mut self,
+        at: SourceSpan,
+        op: Op,
+        left: ExprId,
+        right: ExprId,
+    ) -> ExprId {
+        self.push(
+            at,
+            Type::Bool,
+            E::Binary {
+                operator: op.at(at),
+                left,
+                right,
+            },
+            None,
+        )
+    }
+
     fn binary(
         &mut self,
         left: &ast::Expr,
@@ -212,7 +230,12 @@ impl Binder<'_> {
         right: &ast::Expr,
         at: SourceSpan,
     ) -> ExprId {
-        if matches!(token, "|" | "&" | "in") {
+        if let Some(test) = self.binary_condition(left, token, location, right, at) {
+            self.flow = test.yes;
+            self.flow.intersect(&test.no);
+            return test.value;
+        }
+        if matches!(token, "|" | "&" | "in" | "!in") {
             let lhs = self.expr(left);
             let rhs = self.expr(right);
             return self.set_operation(lhs, token, location, rhs, at);
@@ -220,12 +243,6 @@ impl Binder<'_> {
         let Some(op) = binary_operator(token) else {
             return self.missing(at);
         };
-        if matches!(op, Op::And | Op::Or) {
-            let test = self.logical(left, op, location, right, at);
-            self.flow = test.yes;
-            self.flow.intersect(&test.no);
-            return test.value;
-        }
         let left = self.expr(left);
         let right = self.expr(right);
         if self.exits(left) || self.exits(right) {

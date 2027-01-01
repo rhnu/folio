@@ -64,7 +64,7 @@ impl Binder<'_> {
             let Some(super::super::Owner { symbol, definition }) = self.world.owner(qualifier)
             else {
                 if let Some(message) = self.world.disabled_module(qualifier)
-                    && !self.scope.imports.contains_key(&name.text)
+                    && !self.scope.imports.ordinary.contains_key(&name.text)
                 {
                     return self.error(at, "reed.skse-disabled", message);
                 }

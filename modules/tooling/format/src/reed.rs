@@ -121,10 +121,12 @@ impl Writer {
             expanded
         } else if right.kind() == K::Comment {
             multiline
-        } else if expanded && left.kind() == K::Comma && parent(left) == Some(K::ImportGroup) {
-            true
         } else {
-            boundary.is_some() || annotation || (comment && multiline)
+            boundary.is_some()
+                || annotation
+                || (comment && multiline)
+                || (multiline && right.text() == "else" && parent(right) == Some(K::LocalStmt))
+                || (expanded && left.kind() == K::Comma && parent(left) == Some(K::ImportGroup))
         };
         let continuation = multiline
             && !hard_break
@@ -265,7 +267,7 @@ fn space(left: &SyntaxToken, right: &SyntaxToken) -> bool {
     if b == K::Colon {
         return parent(right) == Some(K::ScriptDecl);
     }
-    if a == K::Question && matches!(b, K::Dot | K::SafeDot | K::DotDot) {
+    if a == K::Question && matches!(b, K::Dot | K::SafeDot | K::DotDot | K::DotDotEq) {
         // A nullable cast followed by a dot must not become `?.`.
         return true;
     }
@@ -278,8 +280,8 @@ fn space(left: &SyntaxToken, right: &SyntaxToken) -> bool {
     }
     if matches!(
         a,
-        K::InterpolationStart | K::StringChunk | K::InterpolationClose | K::DotDot
-    ) || matches!(b, K::InterpolationEnd | K::DotDot)
+        K::InterpolationStart | K::StringChunk | K::InterpolationClose | K::DotDot | K::DotDotEq
+    ) || matches!(b, K::InterpolationEnd | K::DotDot | K::DotDotEq)
     {
         return false;
     }

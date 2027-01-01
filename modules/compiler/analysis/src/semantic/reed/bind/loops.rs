@@ -1,5 +1,7 @@
-//! Bind iteration to a preheader and an ordinary HIR while. Only the hidden
-//! cursor changes. Values exposed to user code are immutable per iteration.
+//! Bind iteration to a preheader and an ordinary HIR while. Values exposed
+//! to user code are immutable per iteration.
+use folio_hir::StmtId;
+
 use super::{Binder, Block, E, ExprId, Flow, Op, SourceSpan, Statement, Type, ast, base, display};
 
 struct Bounds {
@@ -7,6 +9,7 @@ struct Bounds {
     end: ExprId,
     array: Option<ExprId>,
     reverse: bool,
+    inclusive: bool,
 }
 
 impl Binder<'_> {
@@ -74,26 +77,17 @@ impl Binder<'_> {
         block: &ast::Block,
         statements: &mut Block,
     ) -> bool {
-        let Some(Bounds {
+        let Some(bounds) = self.bounds(iterable, statements) else {
+            return true;
+        };
+        let Bounds {
             start,
             end,
             array,
             reverse,
-        }) = self.bounds(iterable, statements)
-        else {
-            return true;
-        };
+            inclusive,
+        } = bounds;
         let cursor = if reverse { end } else { start };
-        let condition = self.push(
-            at,
-            Type::Bool,
-            E::Binary {
-                operator: Op::Less.at(at),
-                left: start,
-                right: end,
-            },
-            None,
-        );
         let one = self.literal(at, "1".into());
         let step = self.nodes.push_stmt(Statement::Assignment {
             span: at,
@@ -107,9 +101,9 @@ impl Binder<'_> {
         self.forget_mutable_presence();
         let exit = self.flow.clone();
         let mut body = Block::new();
-        // The test proves start < end. Decrement before reading on the reverse
-        // path, including at Int::MIN. Never compute a potentially overflowing size.
-        if reverse {
+        // A half-open range excludes its upper bound, so start < end proves
+        // the reverse step is safe before binding the current value.
+        if reverse && !inclusive {
             body.push(step);
         }
         if let Some(index) = index {
@@ -138,9 +132,14 @@ impl Binder<'_> {
         self.bind_value(item, value, block.range.start, &mut body);
         // Advance after binding the current values but before user code, so even
         // a continue in a nested guard reaches the next iteration.
-        if !reverse {
-            body.push(step);
-        }
+        let condition = if inclusive {
+            self.inclusive_step(at, &bounds, step, statements, &mut body)
+        } else {
+            if !reverse {
+                body.push(step);
+            }
+            self.bool_binary(at, Op::Less, start, end)
+        };
         self.loop_body(block, exit, &mut body);
         self.block_end = enclosing_end;
         self.locals = outer;
@@ -150,6 +149,50 @@ impl Binder<'_> {
             body,
         }));
         false
+    }
+
+    /// An inclusive loop can end at `Int::MAX` or `Int::MIN`. Keep a separate
+    /// continuation flag so the cursor never steps past the final value.
+    fn inclusive_step(
+        &mut self,
+        at: SourceSpan,
+        bounds: &Bounds,
+        step: StmtId,
+        statements: &mut Block,
+        body: &mut Block,
+    ) -> ExprId {
+        let initial = self.bool_binary(at, Op::LessEqual, bounds.start, bounds.end);
+        let (store, more) = self.save(initial, "more");
+        statements.push(store);
+        let remaining = self.bool_binary(at, Op::Less, bounds.start, bounds.end);
+        body.push(self.nodes.push_stmt(Statement::Assignment {
+            span: at,
+            target: more,
+            value: remaining,
+            compound: None,
+        }));
+        let advance = self.push(
+            at,
+            Type::Void,
+            E::Block {
+                statements: vec![step],
+                tail: None,
+            },
+            None,
+        );
+        let guarded = self.push(
+            at,
+            Type::Void,
+            E::If {
+                condition: more,
+                then_branch: advance,
+                else_if: Vec::new(),
+                else_branch: None,
+            },
+            None,
+        );
+        body.push(self.nodes.push_stmt(Statement::Expression(guarded)));
+        more
     }
 
     /// Save both bounds in source order, including when evaluating the upper
@@ -169,7 +212,12 @@ impl Binder<'_> {
         };
         let source = reversed.map_or(iterable, |(receiver, _)| receiver);
         let mut reverse = reversed.is_some();
-        if let X::Range { start, end } = &source.kind {
+        if let X::Range {
+            start,
+            end,
+            inclusive,
+        } = &source.kind
+        {
             let start = self.expr(start);
             self.coerce(start, &Type::Int);
             let start = self.loop_input(start, "start", statements)?;
@@ -181,6 +229,7 @@ impl Binder<'_> {
                 end,
                 array: None,
                 reverse,
+                inclusive: *inclusive,
             });
         }
 
@@ -222,6 +271,7 @@ impl Binder<'_> {
             end,
             array: Some(array),
             reverse,
+            inclusive: false,
         })
     }
 
