@@ -13,7 +13,7 @@ The extension requires VS Code 1.150.0 or later. To build the VSIX, use Node.js 
 ```powershell
 npm ci
 npm run package
-code --install-extension .\folio-vscode-0.8.0.vsix
+code --install-extension .\folio-vscode-0.9.0.vsix
 ```
 
 Packaging compiles TypeScript and generates `folio-vscode-<version>.vsix`, with the version taken from `package.json`. Use that filename if the package version differs from the example. VS Code also supports **Install from VSIX** in the Extensions view. Repackage and install a new VSIX after changes.
